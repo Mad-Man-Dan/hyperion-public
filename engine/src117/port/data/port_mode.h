@@ -64,6 +64,7 @@ struct PortModeDecl {
   // (Melee). The two words are the mode's own language keys, filled in like the rest.
   std::string typeName, typeTag;
   int typePlays = 2;
+  bool bOwn = false;            // one of Hyperion's own game types, listed with no mod's name
   std::string needs;            // "any race", or a mod's id
   int playersMin = 1, playersMax = 8;
   bool enemyPlayer = false;     // "enemy_player": the mode plays an enemy player itself

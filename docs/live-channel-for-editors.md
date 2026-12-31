@@ -102,7 +102,8 @@ script, on the east, every unit and tech available, the map explored but fogged 
 | field | |
 |---|---|
 | `tileset` | `badlands`, `platform`, `install`, `ashworld`, `jungle`, `desert`, `ice` or `twilight`, or `"0"` to `"7"`; badlands when left out |
-| `width`, `height` | in tiles, each 64, 96, 128, 192 or 256; 64 when left out |
+| `width`, `height` | in tiles, each 64, 96, 128, 192, 256 or 512; 64 when left out |
+| `start` | `[x, y]` in tiles, where the player starts; by the middle when left out |
 | `tiles` | the map's MTXM values (group × 16 + variation), a row at a time, width × height of them |
 | `tiles_b64` | the same as base64 of little-endian 16-bit values, which is the MTXM section's own bytes; better for big maps |
 | `fill` | one MTXM value for every cell, in place of `tiles` |
@@ -127,7 +128,7 @@ start, `status` gives `map_swap_error` and Hyperion stays on its menus; for an `
 in its data folder, then the StarCraft folder (so `maps\(2)Volcanis.scm` finds the install's),
 then each folder given with `--maps`, and failing that by the file's name alone in any folder
 under those, so `(4)Lost Temple.scm` finds the one in `maps\ladder\`. A pushed map is 64, 96,
-128, 192 or 256 tiles a side; a larger one is played with `map_load`.
+128, 192, 256 or 512 tiles a side; another size is played with `map_load`.
 
     {"cmd": "maps", "filter": "temple"}
     {"cmd": "map_info", "path": "(4)Lost Temple.scm"}

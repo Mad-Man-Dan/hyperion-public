@@ -22,6 +22,9 @@ void __fastcall PortCellCopyScrollbufRow(int nRow, int nX, int nWidth, int nOfs)
 void __fastcall PortRleDrawInvis(int nX, int nY, const void *pGraphic, const void *pClip, ULONG_PTR dwUnused);
 void __fastcall PortRleDrawInvisHflip(int nX, int nY, const void *pGraphic, const void *pClip,
                                       ULONG_PTR dwUnused);
+// What PortRleDrawInvis does in the pass being drawn: 0 the distortion, 1 nothing (a far view),
+// 2 a shade of darkness (a far view with HYPERION_SCENE_FAR_CLOAK).
+int PortRleInvisFar(void);
 void __fastcall PortRleDrawEmp(int nX, int nY, const void *pGraphic, const void *pClip, ULONG_PTR dwUnused);
 void __fastcall PortRleDrawEmpHflip(int nX, int nY, const void *pGraphic, const void *pClip, ULONG_PTR dwUnused);
 

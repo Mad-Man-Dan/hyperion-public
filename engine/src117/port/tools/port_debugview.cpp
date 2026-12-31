@@ -305,7 +305,7 @@ void ClockColumn(const Pen &p, float x, float y, float h, const PortClockNow &c,
   fy += 30.0f;
   Heading(p, x, fy, "SETTINGS");
   fy += 22.0f;
-  const char *const apszRows[] = {"Game frame timing", "Frame rate", "Vertical sync", "Game speed", "Smooth minimap drag"};
+  const char *const apszRows[] = {"Frame rate", "Vertical sync", "Game speed", "Smooth minimap drag"};
   for (const char *pszRow : apszRows) {
     float f = 0.0f;
     std::string word = PortSettingLiveWord(pszRow, &f);

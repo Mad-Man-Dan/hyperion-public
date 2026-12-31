@@ -6,6 +6,9 @@
 // TU reproduces that for free, and __declspec(noinline) is the lever when one must live
 // here.
 
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include "oc_data.h"  // Hyperion: OC_VA
 #include "../h/CUnitPathUtil.h"
 #include "../h/CUnit.h"
@@ -21,6 +24,8 @@
                               // src117/h/sai_Contours.h does not declare yet
 #include "../h/sai_PathCreate.h"  // ours: ep_glob_t -- epGlob's pContours at +0x97A1C
 #include "../gen/globals117.h"
+#include "../h/finderidx.h"  // Hyperion: FinderIdx, the finder's indices
+#include "../port/gameplay/port_pathwork.h"  // Hyperion: PathFilter
 
 // The iscript cursor this TU keeps at 0x665B48. CUnit::sub_42DFF0 copies it
 // whole out of a CImage with two dword moves off image +0x10 and +0x14, so the
@@ -35,9 +40,10 @@ OC_X86_LAYOUT(offsetof(iscript_state_t, bAnim)          == 0x06, "iscript_state_
 OC_X86_LAYOUT(offsetof(iscript_state_t, bWait)          == 0x07, "iscript_state_t::bWait          [0x665B4F]");
 
 // Hyperion: on 64 bits the cursor is wider than 1.17's 8 bytes at 0x665B48, so it is
-// a variable of its own; each user fills it from an image before running it.
+// a variable of its own; each user fills it from an image before running it, so each thread
+// has one (a cell's walk predicts on its own thread, cells.h).
 #if !defined(_M_IX86)
-static iscript_state_t g_hxPathScript;
+static thread_local iscript_state_t g_hxPathScript;
 #define sgPathScript_g g_hxPathScript
 #endif
 
@@ -91,20 +97,23 @@ extern WORD  *sg_vf4_map_g;   // 0x66644C, registered, type withheld
 extern rect16_t gUnitBoundBox[228] OC_UNALIGNED;  // 0x522C38, registered
 extern DWORD  dword_69B578;   // 0x69B578, registered
 extern CUnit *sgpResolveCollisionUnit_g;  // 0x69B57C, registered
+#ifndef sgPathScript_g  // Hyperion: its own variable on 64 bits, above
 extern iscript_state_t sgPathScript_g;    // 0x665B48, sheet name, unregistered
+#endif
 extern pos_sort_ent_t g_pos_sort_x[POOL_FINDER_STORE];  // 0x5C99B8, registered, type withheld
 extern pos_sort_ent_t g_pos_sort_y[POOL_FINDER_STORE];  // 0x5D03F8, registered, type withheld
 extern void  *epGlob;         // 0x69B584, sheet name; void * as in sai.cpp
 extern CUnit *gpImageUnit;    // 0x543300, sheet name, unregistered
 #endif
+#include "../h/cellglobals.h"  // Hyperion: the step's globals are a thread's own in a cell's walk
 
 // CUnit +0x13C/+0x140/+0x144/+0x148, the four indices into those arrays.
 // CUnit.h still spells the range _unmapped_138, so they are reached by offset
 // exactly as src117/lang/collide.cpp reaches them.
-#define UNIT_BOUND_LEFT(u)   (*reinterpret_cast<int *>(reinterpret_cast<BYTE *>(u) + offsetof(CUnit, _unmapped_138) + 0x04))
-#define UNIT_BOUND_RIGHT(u)  (*reinterpret_cast<int *>(reinterpret_cast<BYTE *>(u) + offsetof(CUnit, _unmapped_138) + 0x08))
-#define UNIT_BOUND_TOP(u)    (*reinterpret_cast<int *>(reinterpret_cast<BYTE *>(u) + offsetof(CUnit, _unmapped_138) + 0x0C))
-#define UNIT_BOUND_BOTTOM(u) (*reinterpret_cast<int *>(reinterpret_cast<BYTE *>(u) + offsetof(CUnit, _unmapped_138) + 0x10))
+#define UNIT_BOUND_LEFT(u)   FinderIdx(u, 0)  // Hyperion: finderidx.h
+#define UNIT_BOUND_RIGHT(u)  FinderIdx(u, 1)  // Hyperion: finderidx.h
+#define UNIT_BOUND_TOP(u)    FinderIdx(u, 2)  // Hyperion: finderidx.h
+#define UNIT_BOUND_BOTTOM(u) FinderIdx(u, 3)  // Hyperion: finderidx.h
 
 // CUnit +0x27, the movement type. src117/h/CFlingy.h names it bMovementType at
 // this offset and CUnit is that class's layout prefix, but CUnit.h still spells
@@ -217,7 +226,7 @@ BOOL sub_42E130(intptr_t nArg0, intptr_t nArg1)
       && !(pUnit->dwFlags & 0x200000)
       && (pExclude == NULL
           || (pUnit != pExclude
-              && sub_42EBF0((intptr_t)pUnit, (intptr_t)pExclude)))
+              && CanCollideWith((intptr_t)pUnit, (intptr_t)pExclude)))
       && g_pos_sort_x[UNIT_BOUND_RIGHT(pUnit)].nCoord >= pCtx->rc.left
       && g_pos_sort_x[UNIT_BOUND_LEFT(pUnit)].nCoord <= pCtx->rc.right
       && g_pos_sort_y[UNIT_BOUND_BOTTOM(pUnit)].nCoord >= pCtx->rc.top)
@@ -231,7 +240,7 @@ BOOL sub_42E130(intptr_t nArg0, intptr_t nArg1)
 // the excluded unit, and stops at nArg2 of them.
 // The increment is written in both arms; MSVC merges them after register
 // allocation, and the extra reference gives nCount EBX over the excluded unit.
-intptr_t sub_42E1C0(intptr_t nArg0, int nArg1, int nArg2, void *pArg3)
+intptr_t GetCollidingUnits(intptr_t nArg0, int nArg1, int nArg2, void *pArg3)
 {
   int nCount = 0;
 
@@ -247,7 +256,7 @@ intptr_t sub_42E1C0(intptr_t nArg0, int nArg1, int nArg2, void *pArg3)
         && (pUnit->bPathingFlags & 1)
         && !(pUnit->dwFlags & 0x200000)
         && ((CUnit *)nArg0 == NULL
-            || (pUnit != (CUnit *)nArg0 && sub_42EBF0((intptr_t)pUnit, nArg0))))
+            || (pUnit != (CUnit *)nArg0 && CanCollideWith((intptr_t)pUnit, nArg0))))
     {
       *ppOut = *pp;
       if (nCount & 1) nCount++; else nCount++;
@@ -287,7 +296,7 @@ intptr_t sub_42E280(intptr_t nArg0, intptr_t nArg1)
         && (pUnit->bPathingFlags & 1)
         && !(pUnit->dwFlags & 0x200000)
         && (pExclude == NULL
-            || (pUnit != pExclude && sub_42EBF0((intptr_t)pUnit, (intptr_t)pExclude))))
+            || (pUnit != pExclude && CanCollideWith((intptr_t)pUnit, (intptr_t)pExclude))))
     {
       *ppOut = *pp;
       ppOut++;
@@ -358,19 +367,28 @@ BOOL CUnit::IntersectsTypeAt(upos_t wX, upos_t wY, int nType, upos_t wOtherX, up
 
 // 0x42E490, 142 B. Whether a unit is a candidate for a collision test at all:
 // live, pathable, not a door, and not excluded by the caller's own unit.
+// Hyperion: a search on a worker takes the two the request carried (PathFilterUse).
+static thread_local const PathFilter *t_pFilter;
+
+void PathFilterUse(const PathFilter *p)
+{
+  t_pFilter = p;
+}
+
 BOOL IsIntersectable(intptr_t nArg0, intptr_t nArg1)
 {
   CUnit *pUnit  = (CUnit *)nArg0;
   CUnit *pOther = (CUnit *)nArg1;
+  const PathFilter *pFilter = t_pFilter;
 
   if ((at_move_target(pUnit)
-       || pUnit == sgpResolveCollisionUnit_g
-       || dword_69B578 != 0)
+       || pUnit == (pFilter ? pFilter->pResolve : sgpResolveCollisionUnit_g)
+       || (pFilter ? pFilter->dwMovers : dword_69B578) != 0)
       && !pUnit->IsDoor()
       && (pUnit->bPathingFlags & 1)
       && !(pUnit->dwFlags & 0x200000)
       && (pOther == NULL
-          || (pUnit != pOther && sub_42EBF0((intptr_t)pUnit, (intptr_t)pOther))))
+          || (pUnit != pOther && CanCollideWith((intptr_t)pUnit, (intptr_t)pOther))))
     return TRUE;
 
   return FALSE;
@@ -451,11 +469,61 @@ BOOL update_unit_to_unit_collision(intptr_t nArg0, void *pArg1)
   return 0;
 }
 
+// Hyperion: a walk script's steps in a prediction, kept by the state they start from. Run
+// dry, a script reads only its own bytes, its cursor, whether the image is its sprite's main
+// one (pwrupcondjmp) and the unit's speed modifier at each move; so the move bytes it gives at
+// each step, and the cursor it ends at, are the same for every unit that starts it there, but
+// for a draw of a random number, which the kept steps never stand in for. Kept for the game:
+// its scripts do not change while it runs.
+namespace {
+enum { PATH_STEPS_MOST = 30, PATH_STEPS_TABLE = 4096 };
+struct path_steps_t {
+  iscript_state_t start;      // the cursor it starts from
+  int nSteps;                 // 0 none kept
+  bool bParent;               // pwrupcondjmp's test
+  short nFirst;               // the first call's move byte, -1 none
+  short anByte[PATH_STEPS_MOST];
+  iscript_state_t end;
+};
+// a table for each thread, as the cells' walks predict on several; g_nPathStepsGame says which
+// game a thread's table is of
+thread_local path_steps_t g_pathSteps[PATH_STEPS_TABLE];
+thread_local unsigned t_nPathStepsGame;
+unsigned g_nPathStepsGame = 1;
+
+// the cursor's fields, not its bytes: its offsets are wider in a 64-bit build, which pads it
+bool PathStepsSame(const iscript_state_t &a, const iscript_state_t &b)
+{
+  return a.wIscriptHeader == b.wIscriptHeader && a.wIscriptOffset == b.wIscriptOffset &&
+         a.wUnk04 == b.wUnk04 && a.bAnim == b.bAnim && a.bWait == b.bWait;
+}
+
+path_steps_t &PathStepsSlot(const iscript_state_t &s, bool bParent, int nSteps)
+{
+  unsigned long long q = (static_cast<unsigned long long>(s.wIscriptOffset) << 32) ^
+                         (static_cast<unsigned long long>(s.wIscriptHeader) << 16) ^
+                         (static_cast<unsigned long long>(s.wUnk04) << 40) ^ (s.bAnim << 8) ^ s.bWait;
+  unsigned long long h = (q ^ (bParent ? 0x9E3779B97F4A7C15ull : 0) ^ (static_cast<unsigned long long>(nSteps) << 56)) * 0xFF51AFD7ED558CCDull;
+  if (t_nPathStepsGame != g_nPathStepsGame) {
+    memset(g_pathSteps, 0, sizeof g_pathSteps);
+    t_nPathStepsGame = g_nPathStepsGame;
+  }
+  return g_pathSteps[(h >> 40) & (PATH_STEPS_TABLE - 1)];
+}
+
+const bool g_bPathStepsCheck = getenv("HYPERION_STEPS_CHECK") != NULL;
+}  // namespace
+
+void PathStepsGameStart()
+{
+  ++g_nPathStepsGame;
+}
+
 // 0x42E6C0, 738 B. Simulates this unit's movement nArg0 samples ahead, nArg1
 // steps per sample, and writes each sample's pixel position to pArg2.
 // One return after the if/else; separate returns merge the empty-loop exits
 // and lose the oracle's `mov eax, edx` epilogue.
-int CUnit::sub_42E6C0(int nArg0, int nArg1, mpoint_t *pOut)
+int CUnit::PredictMovement(int nArg0, int nArg1, mpoint_t *pOut)
 {
   CFlingy *pFlingy = reinterpret_cast<CFlingy *>(this);
   BYTE bTarget = AngleBetween(PosS(pSprite->wPosX), pSprite->wPosY,
@@ -472,14 +540,125 @@ int CUnit::sub_42E6C0(int nArg0, int nArg1, mpoint_t *pOut)
   int nDy = 0;
 
   if (UNIT_MOVEMENT_TYPE(this) == 2) {
-    sgPathScript_g = *reinterpret_cast<const iscript_state_t *>(&pSprite->pMainImage->wIscriptHeader);
+    // Hyperion: the walk script's steps kept from a unit that started it where this one does
+    const iscript_state_t start = *reinterpret_cast<const iscript_state_t *>(&pSprite->pMainImage->wIscriptHeader);
+    const CImage *pImage = pSprite->pMainImage;
+    const bool bParent = pImage->pParentSprite && pImage->pParentSprite->pMainImage != pImage;
+    const int nSteps = nArg0 * nArg1;
+    path_steps_t *pKept = NULL;
+    if (nArg0 > 0 && nArg1 > 0 && nSteps <= PATH_STEPS_MOST) {
+      pKept = &PathStepsSlot(start, bParent, nSteps);
+      if (pKept->nSteps != nSteps || !PathStepsSame(pKept->start, start) || pKept->bParent != bParent)
+        pKept->nSteps = 0;
+    }
+    if (pKept != NULL && pKept->nSteps != 0) {
+      mpoint_t aOut[PATH_STEPS_MOST];
+      mpoint_t *pTo = g_bPathStepsCheck ? aOut : pOut;
+      int nKeptSpeed = nSpeed;
+      // the speed byte a move gives, through the modifier as the move does; the last one
+      // asked is kept, as a walk's moves are mostly the same
+      int nByteLast = -1, nSpeedLast = 0;
+      auto speedOf = [&](int nByte) {
+        if (nByte < 0)
+          return 0;
+        if (nByte != nByteLast) {
+          nByteLast = nByte;
+          nSpeedLast = ModifyGivenMovementSpeed(static_cast<DWORD>(nByte << 8));
+        }
+        return nSpeedLast;
+      };
+      if (start.bAnim != 0x0B && pKept->nFirst >= 0)
+        nKeptSpeed = speedOf(pKept->nFirst);
+      BYTE bC = bCur;
+      BOOL bT = bTurned;
+      int nX2 = nX, nY2 = nY, nDx2 = 0, nDy2 = 0, k = 0;
+      for (int i = 0; i < nArg0; i++) {
+        for (int j = nArg1; j > 0; j--) {
+          if (bTarget != bC) {
+            bC += TurnDelta(bC, bTarget, nTurn);
+            bT = TRUE;
+          }
+          if (bC == bTarget && nKeptSpeed != 0) {
+            if (bT) {
+              bT = FALSE;
+              nDx2 = (DIRECTIONS[bC * 2] * nKeptSpeed) >> 8;
+              nDy2 = (DIRECTIONS[bC * 2 + 1] * nKeptSpeed) >> 8;
+            }
+            nX2 += nDx2;
+            nY2 += nDy2;
+          }
+          nKeptSpeed = speedOf(pKept->anByte[k++]);
+        }
+        pTo[i].x = PosS(nX2 >> 8);
+        pTo[i].y = PosS(nY2 >> 8);
+      }
+      if (!g_bPathStepsCheck) {
+        sgPathScript_g = pKept->end;
+        return TRUE;
+      }
+      // HYPERION_STEPS_CHECK=1: the script run as well, which draws nothing from a state
+      // whose steps were kept, and the two compared
+      static unsigned long s_nChecked, s_nDiffer;
+      sgPathScript_g = start;
+      if (sgPathScript_g.bAnim != 0x0B) {
+        SetPathScript(0x0B);
+        CUnit *pSave = gpImageUnit;
+        gpImageUnit = this;
+        pSprite->pMainImage->RunScript(&sgPathScript_g, 1, (intptr_t)&nSpeed);
+        gpImageUnit = pSave;
+      }
+      for (int i = 0; i < nArg0; i++) {
+        for (int j = nArg1; j > 0; j--) {
+          if (bTarget != bCur) {
+            bCur += TurnDelta(bCur, bTarget, nTurn);
+            bTurned = TRUE;
+          }
+          if (bCur == bTarget && nSpeed != 0) {
+            if (bTurned) {
+              bTurned = FALSE;
+              nDx = (DIRECTIONS[bCur * 2] * nSpeed) >> 8;
+              nDy = (DIRECTIONS[bCur * 2 + 1] * nSpeed) >> 8;
+            }
+            nX += nDx;
+            nY += nDy;
+          }
+          CUnit *pSave = gpImageUnit;
+          gpImageUnit = this;
+          nSpeed = 0;
+          pSprite->pMainImage->RunScript(&sgPathScript_g, 1, (intptr_t)&nSpeed);
+          gpImageUnit = pSave;
+        }
+        pOut[i].x = PosS(nX >> 8);
+        pOut[i].y = PosS(nY >> 8);
+      }
+      bool bSame = PathStepsSame(sgPathScript_g, pKept->end);
+      for (int i = 0; i < nArg0; i++)
+        bSame = bSame && aOut[i].x == pOut[i].x && aOut[i].y == pOut[i].y;
+      ++s_nChecked;
+      if (!bSame)
+        ++s_nDiffer;
+      if (!bSame || (s_nChecked & 0xFFFF) == 0)
+        if (FILE *f = fopen("hyperion_steps_check.log", "a")) {
+          fprintf(f, "%lu kept predictions checked, %lu differ\n", s_nChecked, s_nDiffer);
+          fclose(f);
+        }
+      return TRUE;
+    }
+    // the script run, its steps noted to be kept
+    path_steps_t note = {};
+    g_bScriptDrew = false;
+    g_nScriptMoveByte = -1;
+    sgPathScript_g = start;
+    note.nFirst = -1;
     if (sgPathScript_g.bAnim != 0x0B) {
       SetPathScript(0x0B);
       CUnit *pSave = gpImageUnit;
       gpImageUnit = this;
       pSprite->pMainImage->RunScript(&sgPathScript_g, 1, (intptr_t)&nSpeed);
       gpImageUnit = pSave;
+      note.nFirst = static_cast<short>(g_nScriptMoveByte);
     }
+    int nStep = 0;
     for (int i = 0; i < nArg0; i++) {
       for (int j = nArg1; j > 0; j--) {
         if (bTarget != bCur) {
@@ -498,11 +677,21 @@ int CUnit::sub_42E6C0(int nArg0, int nArg1, mpoint_t *pOut)
         CUnit *pSave = gpImageUnit;
         gpImageUnit = this;
         nSpeed = 0;
+        g_nScriptMoveByte = -1;
         pSprite->pMainImage->RunScript(&sgPathScript_g, 1, (intptr_t)&nSpeed);
         gpImageUnit = pSave;
+        if (nStep < PATH_STEPS_MOST)
+          note.anByte[nStep++] = static_cast<short>(g_nScriptMoveByte);
       }
       pOut[i].x = PosS(nX >> 8);
       pOut[i].y = PosS(nY >> 8);
+    }
+    if (pKept != NULL && !g_bScriptDrew) {
+      note.start = start;
+      note.nSteps = nSteps;
+      note.bParent = bParent;
+      note.end = sgPathScript_g;
+      *pKept = note;
     }
   } else {
     for (int i = 0; i < nArg0; i++) {
@@ -630,7 +819,7 @@ intptr_t CUnit::sub_42EAB0(mpoint_t pt)
 // ownership, the 0x23 type and the two order ids are taken into account.
 // Both type guards read pOther->wType at the use: a cached local lets MSVC
 // thread the second test away, where the oracle keeps it as `cmp eax, eax`.
-int sub_42EBF0(intptr_t nArg0, intptr_t nArg1)
+int CanCollideWith(intptr_t nArg0, intptr_t nArg1)
 {
   CUnit *pUnit  = (CUnit *)nArg0;
   CUnit *pOther = (CUnit *)nArg1;
@@ -677,7 +866,7 @@ int sub_42EC70(spos_t x, spos_t y, int nArg2, int nArg3)
 {
   if (box_fits_on_land(x, y, nArg2, nArg3))
   {
-    contours_t *pContours = ((ep_glob_t *)epGlob)->pContours;
+    contours_t *pContours = CellContours(((ep_glob_t *)epGlob)->pContours);  // Hyperion
 
     pContours->SetSearchParameters((WORD)((nArg2 - 1) / 2), (WORD)((nArg3 - 1) / 2),
                                    (WORD)(nArg2 - nArg2 / 2 - 1), (WORD)(nArg3 - nArg3 / 2 - 1));
@@ -697,7 +886,7 @@ int sub_42ED50(int nType, spos_t x, spos_t y)
       && gUnitBoundBox[(WORD)nType].bottom + y < gwMapPixHeight
       && is_land_pixel(x, y))
   {
-    contours_t *pContours = ((ep_glob_t *)epGlob)->pContours;
+    contours_t *pContours = CellContours(((ep_glob_t *)epGlob)->pContours);  // Hyperion
 
     pContours->SetSearchUnit(nType);
     return pContours->sub_48B780(x, y) != 0;

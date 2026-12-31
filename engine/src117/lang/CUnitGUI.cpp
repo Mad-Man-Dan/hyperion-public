@@ -723,6 +723,35 @@ int CUnit::sub_423150(int a1)
 // or MSVC narrows the load itself, wY comes before wX because arguments evaluate right to
 // left, nFlag comes before pSprite to put `this` in ESI, and nVision is BYTE or the
 // shared-vision merge is recomputed rather than merged in place.
+// Hyperion: the stamp sub_423260 makes in a game with slots past 7, from the unit's own
+// records, its owner's and its type's; false where the unit stamps none.
+bool UnitSightStampHx(CUnit *pUnit, int *pnPixelX, int *pnPixelY, int *pbAir, PlayerSet *pq, int *pnRange)
+{
+  const PlayerSet qParasite = UnitParasite(pUnit);
+  if (pUnit->bPlayer == PLAYER_NEUTRAL && !qParasite.Any())
+    return false;
+  if (pUnit->wType == 0x0E)
+    return false;
+  PlayerSet q;
+  if (pUnit->HasFlag() || (pUnit->wType == 0xD7 && pUnit->bOrderId == 0x11)) {
+    q = PlayerSet::All();
+  } else {
+    q = qParasite;
+    if (pUnit->bPlayer != PLAYER_NEUTRAL)
+      q |= PlayerVision(pUnit->bPlayer);
+    if (qParasite.Any())  // almost always empty: then the walk adds nothing
+      for (int i = 0; i < PlayerSlots(); i++)
+        if (qParasite.Has(i))
+          q |= PlayerVision(i);
+  }
+  *pq = q;
+  *pnRange = pUnit->sub_423150(0);
+  *pbAir = (pUnit->dwFlags >> 2) & 1;
+  *pnPixelX = PosS(pUnit->pSprite->wPosX);
+  *pnPixelY = PosS(pUnit->pSprite->wPosY);
+  return true;
+}
+
 void CUnit::sub_423260()
 {
   int nMask;
@@ -731,29 +760,16 @@ void CUnit::sub_423260()
   // bits past 7 stamped by MaskStampHx; a lobby slot's units see for it, and neutral's
   // only through a parasite, as in 1.17
   if (g_hxPlayers) {
-    const PlayerSet qParasite = UnitParasite(this);
-    if (this->bPlayer == PLAYER_NEUTRAL && !qParasite.Any())
-      return;
-    if (this->wType == 0x0E)
-      return;
     PlayerSet q;
-    if (this->HasFlag() || (this->wType == 0xD7 && this->bOrderId == 0x11)) {
-      q = PlayerSet::All();
-    } else {
-      q = qParasite;
-      if (this->bPlayer != PLAYER_NEUTRAL)
-        q |= PlayerVision(this->bPlayer);
-      if (qParasite.Any())  // almost always empty: then the walk adds nothing
-        for (int i = 0; i < PlayerSlots(); i++)
-          if (qParasite.Has(i))
-            q |= PlayerVision(i);
-    }
-    const int nRange = this->sub_423150(0);
-    const int bAir = (this->dwFlags >> 2) & 1;
+    int nPixelX, nPixelY, bAir, nRange;
+    if (!UnitSightStampHx(this, &nPixelX, &nPixelY, &bAir, &q, &nRange))
+      return;
+    // the sight a game of cells put off is kept whole, to be made on every thread (mask.h)
+    if (MaskStampHxBoth(nPixelX, nPixelY, bAir, q, nRange))
+      return;
     if (q.Low8() != 0)
-      sub_46BBB0(PosS(this->pSprite->wPosX), PosS(this->pSprite->wPosY), bAir,
-                 static_cast<int>(q.Low8()), nRange, 0);
-    MaskStampHx(PosS(this->pSprite->wPosX), PosS(this->pSprite->wPosY), bAir, q, nRange);
+      sub_46BBB0(nPixelX, nPixelY, bAir, static_cast<int>(q.Low8()), nRange, 0);
+    MaskStampHx(nPixelX, nPixelY, bAir, q, nRange);
     return;
   }
 

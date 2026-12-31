@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -47,6 +48,13 @@ struct Pool {
 
 Pool *g_pool;
 std::once_flag g_started;
+
+#if defined(_WIN32)
+// The cores the game's thread is held to, for the workers, and the count of its changes: a
+// worker holds itself there before its next item when the count has moved (PortCoresFit).
+std::atomic<unsigned long long> g_qCoresMask{0};
+std::atomic<unsigned> g_nCoresChanges{0};
+#endif
 
 // Wakes a worker for each of n items, as many as are waiting; the lock held.
 void Wake(int n) {
@@ -109,11 +117,24 @@ void Run(std::unique_lock<std::mutex> &lock, Batch *b, int nItem) {
 }
 
 void Worker(void) {
+#if defined(_WIN32)
+  unsigned nCoresSeen = 0;
+#endif
   std::unique_lock<std::mutex> lock(g_pool->m);
   for (;;) {
     Batch *b;
     int nItem;
     if (Take(&b, &nItem)) {
+#if defined(_WIN32)
+      // a large game's items read the records the game's thread has in its cache
+      const unsigned nChanges = g_nCoresChanges.load(std::memory_order_acquire);
+      if (nChanges != nCoresSeen) {
+        nCoresSeen = nChanges;
+        const unsigned long long qMask = g_qCoresMask.load(std::memory_order_relaxed);
+        if (qMask != 0)
+          SetThreadAffinityMask(GetCurrentThread(), static_cast<DWORD_PTR>(qMask));
+      }
+#endif
       Run(lock, b, nItem);
     } else {
       ++g_pool->nIdle;
@@ -262,6 +283,12 @@ namespace {
 
 int g_nCoresChoice = -1;  // 0 Auto, 1 Large cache, 2 Any, 3 the other cores (measuring)
 int g_nCoresOn = -1;      // what the thread is held to: 0 nothing, 1 the large cache, 3 the others
+#if defined(_WIN32)
+HANDLE g_hCoresTick;      // the tick thread, held with it (PortCoresThreadHere)
+HANDLE g_hCoresWindow;    // and the window's, which draws the game the tick thread stepped
+HANDLE g_ahCoresWith[8];  // threads that work beside the game's (PortCoresThreadWith)
+int g_nCoresWith;
+#endif
 
 int CoresChoice(void) {
   if (g_nCoresChoice < 0) {
@@ -334,10 +361,59 @@ void PortCoresFit(unsigned int nUnits) {
   DWORD_PTR process = 0, system = 0;
   GetProcessAffinityMask(GetCurrentProcess(), &process, &system);
   const KAFFINITY mask = nWant == 1 ? largest & process : nWant == 3 ? others & process : process;
-  if (mask != 0 && SetThreadAffinityMask(GetCurrentThread(), mask) != 0)
+  if (mask != 0 && SetThreadAffinityMask(GetCurrentThread(), mask) != 0) {
     g_nCoresOn = nWant;
+    // the two threads the game goes between stay on one cache: the fit is asked from the game's
+    // frame, which is on the tick thread where there is one
+    if (g_hCoresTick != NULL)
+      SetThreadAffinityMask(g_hCoresTick, mask);
+    if (g_hCoresWindow != NULL)
+      SetThreadAffinityMask(g_hCoresWindow, mask);
+    for (int i = 0; i < g_nCoresWith; i++)
+      SetThreadAffinityMask(g_ahCoresWith[i], mask);
+    g_qCoresMask.store(mask, std::memory_order_relaxed);
+    g_nCoresChanges.fetch_add(1, std::memory_order_release);
+  }
 #else
   (void)nUnits;
+#endif
+}
+
+void PortCoresThreadWith(void *hThread) {
+#if defined(_WIN32)
+  HANDLE h = NULL;
+  if (g_nCoresWith >= 8 ||
+      !DuplicateHandle(GetCurrentProcess(), static_cast<HANDLE>(hThread), GetCurrentProcess(), &h, 0, FALSE, DUPLICATE_SAME_ACCESS))
+    return;
+  g_ahCoresWith[g_nCoresWith++] = h;
+  KAFFINITY largest, others;
+  CoresRead(&largest, &others);
+  DWORD_PTR process = 0, system = 0;
+  GetProcessAffinityMask(GetCurrentProcess(), &process, &system);
+  const KAFFINITY mask = g_nCoresOn == 1 ? largest & process : g_nCoresOn == 3 ? others & process : 0;
+  if (mask != 0)
+    SetThreadAffinityMask(h, mask);
+#else
+  (void)hThread;
+#endif
+}
+
+void PortCoresThreadHere(void) {
+#if defined(_WIN32)
+  HANDLE h = NULL;
+  if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &h, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+    g_hCoresTick = h;
+    g_nCoresOn = -1;  // fitted again at the next call, this thread with it
+  }
+#endif
+}
+
+void PortCoresThreadWindow(void) {
+#if defined(_WIN32)
+  HANDLE h = NULL;
+  if (g_hCoresWindow == NULL &&
+      DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &h, 0, FALSE, DUPLICATE_SAME_ACCESS))
+    g_hCoresWindow = h;
 #endif
 }
 

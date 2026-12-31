@@ -13,10 +13,11 @@ void PortViewFullRows(bool bFull, bool bInGame);
 // The view (port_view.cpp, docs/renderer.md R3): the size of the screen the game
 // draws, in game pixels, and the sizes that follow from it. 1.17's is 640x480
 // with the map in the 400 rows above the console; the places that used those
-// numbers read them here. A view's width is a multiple of 16, so the dirty
-// grid's cells are whole; the widest is 32:9 at 480 rows, rounded to 1712.
+// numbers read them here. A view's sides are multiples of 16, so the dirty
+// grid's cells are whole. A screen wider than 4:3 widens the view at 480 rows, the widest 32:9,
+// rounded to 1712; a narrower one, a foldable's, makes it taller at 640, the tallest square.
 #define PORT_VIEW_MAX_WIDTH 1712
-#define PORT_VIEW_MAX_HEIGHT 480
+#define PORT_VIEW_MAX_HEIGHT 640
 // The scroll ring's megatiles for the widest view, and its bytes (gamemap_init
 // allocates it once).
 #define PORT_VIEW_RING_TILES_X_MAX ((PORT_VIEW_MAX_WIDTH + 31) / 32 + 1)
@@ -31,8 +32,10 @@ struct PortView {
   int nHeight;      // its height: 480
   int nMapRows;     // the rows the map is drawn in, from the top: 400 in 1.17
   int nViewRows;    // the rows of map that count as on screen, above the console:
-                    // 400, since a wider view shows more only to the sides
+                    // 400, since a wider view shows more only to the sides, and
+                    // a taller one's more
   int nConsoleX;    // the left edge of the 640-wide console: 0 in 1.17
+  int nConsoleY;    // the top of its 480 rows, whose last are the screen's: 0 but in a taller view
   int nRingTilesX;  // megatiles in a row of the scroll ring (_gfpScrollBuf): 21
   int nRingTilesY;  // rows of megatiles in it: 14
   int nRingPitch;   // bytes from one row of the ring to the next: 672
@@ -43,29 +46,31 @@ struct PortView {
 };
 extern PortView g_portView;
 void PortViewClearGrid(void);
-// Sets the view to nWidth game pixels across, rounded to a multiple of 16 and
-// held between 640 and the widest, and resizes what was sized from it: the draw
+// Sets the view to nWidth by nHeight game pixels, rounded to multiples of 16 and
+// held between 640 by 480 and the widest and tallest, and resizes what was sized from it: the draw
 // buffer's and the dialog layer's extents, the screen rectangles, the mouse's
 // cage and the dirty grid, all marked for redraw. The buffers behind them are
 // the widest view's already, so nothing is reallocated. main_game_run sets the
 // game's width before a game and 640 after it, so the menus stay 640x480.
-void PortViewSet(int nWidth);
-// The width a game is played at: --view, as a width or a shape (16:9 is 848),
+void PortViewSet(int nWidth, int nHeight);
+// The size a game is played at: --view, as a width or a shape (16:9 is 848 by 480),
 // or without it Settings' View shape, until a game switches it (PortViewApply).
-int PortViewGameWidth(void);
+void PortViewGameSize(int *pnWidth, int *pnHeight);
 // Settings' View shape, the "view" setting: the original's 4:3 at 640, the display's
 // shape, or widescreen 16:9. The display's shape when none is kept (the user, 2026-10-19;
-// 4:3 before). Choosing one keeps it, and it is the next game's width unless --view gives one.
+// 4:3 before). Choosing one keeps it, and unless --view gives one it is the size of the game
+// being played, at once, and of the next.
 enum { PORT_VIEW_4_3 = 0, PORT_VIEW_FIT = 1, PORT_VIEW_16_9 = 2 };
 int PortViewShape(void);
 void PortViewChoose(int nShape);
-// Switching the view while a game runs. PortViewRequest asks for a width; PortViewToggle for
-// 640 or the wide width (--view's, else the wide shape last chosen), whichever the game is not
-// at, kept as Settings' View shape (the view hotkey, Ctrl+F5 unless changed). RunGameLoop calls
+// Switching the view while a game runs. PortViewRequest asks for a size; PortViewToggle for
+// 640 by 480 or the other (--view's, else the shape last chosen that is not 4:3), whichever the
+// game is not at, kept as Settings' View shape (the view hotkey, Ctrl+F5 unless changed). RunGameLoop calls
 // PortViewApply between frames, which sets the view and all a game placed from it (dialogs,
 // the console's mask, the minimap's area, the scroll limits and ring, the fog's grids). The
-// width is the next game's too; outside a game a request waits.
-void PortViewRequest(int nWidth);
+// size is the next game's too; outside a game a request waits. On a device whose screen changes
+// its shape as it is folded, a view that fits the screen follows it.
+void PortViewRequest(int nWidth, int nHeight);
 void PortViewToggle(void);
 void PortViewApply(void);
 // Where a dialog sits across a wider view, as a multiple of nConsoleX: 1, with
@@ -76,6 +81,9 @@ int PortViewDialogAnchor(const struct ctrl_t *pDlg);
 // A dialog's shift from its 640x480 place, in pixels: its anchor's, or for the console's
 // own dialogs PortConsoleShift's.
 int PortViewDialogShift(const struct ctrl_t *pDlg);
+// And its shift down in a taller view: the console's, but for what sits at the screen's top (the
+// resources, the leaderboard) and the panels placed on the screen already.
+int PortViewDialogShiftDown(const struct ctrl_t *pDlg);
 // The open dialogs as JSON objects, comma-separated, into psz: each one's name when it is
 // one of the console's or the edges' ("minimap", "statdata", ...), its text, and its
 // rectangle on the screen (the live channel's "dialogs"). Returns the length.
@@ -155,6 +163,49 @@ void PortViewMinimapMoved(void);
 // scroll_update moved the game's view by a scroll step, from nFromX, nFromY to where it is
 // now: the camera's glide takes the step's time (port_view.cpp).
 void PortViewScrollStep(LONG nFromX, LONG nFromY);
+// Before the player's scroll goes that way (the signs count): zoomed out, the picture stops at the
+// map's edge while the game's view goes on to its own limit, up to half a view further. A scroll
+// away from that edge starts from where the picture is, so it shows at once.
+void PortViewScrollShown(int nDirX, int nDirY);
+
+// The scroll while the game's frame runs on the tick thread (port_tick.cpp). The loop steps the
+// scroll once a pass, and a pass is as long as its frame, so the map would scroll a step a frame
+// and stand between. Instead the window's thread goes on stepping it, on the loop's own timer,
+// from what was read before the frame was handed over (PortTickScrollIn, scroll.cpp's
+// ScrollTickBegin) and the mouse as the window has it: it reads nothing of the game. The steps
+// move a place of its own, which the frames shown again are placed by, over the margin the last
+// pass's render view was drawn with (HYPERION_TICK_MARGIN, in the screen's pixels, 192 unless
+// set, 0 for none); the game's view takes them when the frame is back (ScrollTickEnd).
+struct PortTickScrollIn {
+  int nShiftX, nShiftY;    // the keys' direction, 0 with none held
+  int anKey[7], anEdge[7]; // a step's pixels by the ramp's place, for the keys and for the screen's edge
+  int nRamp;               // the ramp's place
+  int nLastX, nLastY;      // the last step's direction
+  int bKeyMoved;           // a key scroll moved the view and the mouse has not moved since
+  int nCursorX, nCursorY;  // the cursor, in game pixels
+  int nScrollX, nScrollY;  // the game's view
+  int nMaxX, nMaxY;        // the scroll's limits
+  int nWidth, nHeight;     // the screen
+  double fPixels;          // map pixels to a pixel of the screen's scroll
+};
+struct PortTickScrollOut {
+  int nScrollX, nScrollY;  // where the steps took the view
+  int nRamp, nLastX, nLastY, bKeyMoved;
+};
+// Around a handoff to the tick thread, on the window's thread (PortTickRun): End gives the
+// game's view the steps taken meanwhile.
+void PortViewTickScrollBegin(void);
+void PortViewTickScrollEnd(void);
+// The loop's scroll timer and these steps are one: the loop tells the tick count of a step of
+// its own (PortViewScrollTimer), and asks for the last step's taken while a frame was out,
+// false when there was none since it last asked.
+void PortViewScrollTimer(DWORD dwStep);
+bool PortViewTickScrollStepped(DWORD *pdwStep);
+// While the frame is out, each time the window's thread comes round: a step when one is due.
+void PortViewTickScrollStep(void);
+// The camera a frame shown again places the map by: the last pass's, moved by the steps since
+// and the glide, inside what the pass's render view holds. False when it is the last pass's.
+bool PortViewTickCamera(double *pfX, double *pfY);
 
 // The map pixel under the screen's pixel nX, nY, as the camera shows it: the scroll plus the
 // point without the zoom, as 1.17 has it (the clicks, the cursor over a unit, a drag's box).
@@ -177,5 +228,9 @@ int PortViewLayerDrawn(int nLayer);
 // from the player positive): with the cursor over the map, the camera zooms in or out and
 // the wheel goes no further (1). Elsewhere, or where the camera cannot zoom, 0.
 int PortViewWheel(int nDelta);
+// The map held by a finger: the map point at a point of the game's screen, and that map point
+// brought to another at a zoom.
+void PortViewGrip(double fX, double fY);
+void PortViewGripMove(double fX, double fY, double fZoom);
 
 #endif

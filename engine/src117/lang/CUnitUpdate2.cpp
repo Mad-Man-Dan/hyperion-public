@@ -13,7 +13,12 @@
 #include "oc_data.h"  // Hyperion: OC_VA
 #include "../h/playervision.h"  // Hyperion: the slots past 7
 #include "../h/playertables.h"  // Hyperion: player slots past 11
+#include <stdio.h>   // Hyperion: HYPERION_WALK_CHECK's log
+#include <stdlib.h>  // Hyperion: getenv
 #include <string.h>
+#include <vector>
+#include "../h/prefetch.h"  // Hyperion: HX_PREFETCH
+#include "../h/unitlist.h"  // Hyperion: g_nUsedListChanges
 
 #include "../h/CUnitUpdate.h"
 #include "../h/CUnit.h"
@@ -46,6 +51,8 @@
 #include "../port/data/port_modlua.h"  // Hyperion: a mod's orders' charges
 #include "../h/selectlimits.h"  // Hyperion: SELECTION_MAX
 #include "../h/handicap.h"  // Hyperion: a player's handicap
+#include "../h/mask.h"  // Hyperion: MaskStampHxDeferBegin
+#include "../port/gameplay/port_pathbatch.h"  // Hyperion: the re-paths' batch, PathBatchStood
 
 // EntityUpdate's order-sequence countdowns (CUnitInit.cpp's globals) and the
 // fog flag, registered; one #ifndef per name.
@@ -121,6 +128,7 @@ extern const BYTE byte_520A98[];
 extern order_id_t gubUnitOrderGuard[228] OC_UNALIGNED;
 extern BYTE byte_665D54;
 #endif
+#include "../h/cellglobals.h"  // Hyperion: the step's globals are a thread's own in a cell's walk
 
 // TU-local free-function spellings for the bodies that are only compiled, not shipped.
 // An ECX-object callee with no member home is spelled free with the object as its first
@@ -190,9 +198,73 @@ void CUnit::RunBGOrders()
 void __fastcall voice_squelch(CUnit *);
 void __fastcall voice_squelch(void *);
 
+// Hyperion: the orders RunOrders dispatches on every frame, its first switch's cases; the
+// others wait for the count.
+static bool OrderEveryFrame(int nOrder)
+{
+  switch (nOrder) {
+  case 0x82: case 0x47: case 0x48: case 0x1E: case 0x1F: case 0x2C: case 0x2D: case 0x21: case 0xA6:
+  case 0x1A: case 0x59: case 0x58: case 0xB3: case 0x2A: case 0x7C: case 0x9B: case 0x42: case 0x22:
+  case 0x4B: case 0xA5: case 0x62: case 0x5B: case 0x69: case 0x6A: case 0x63: case 0x41: case 0x16:
+  case 0x04: case 0x96: case 0x97: case 0x4C: case 0x29: case 0xB7: case 0xB0: case 0xB1: case 0xB2:
+    return true;
+  }
+  return false;
+}
+
+// Hyperion: whether RunOrders would do no more than count down: an order that waits for the
+// count, the unit not disabled, and the count not out; or, the count out, an order whose
+// handler returns at once while its own timer runs (DispatchAttackMove and DispatchPlayerGuard
+// before their searches, a standing unit with no order queued). A turret's guard is dispatched
+// on every frame: it takes its base's destination and is DispatchPlayerGuard.
+bool CUnit::OrdersQuiet() const
+{
+  switch (bOrderId) {
+  case 0x30: case 0xAE: case 0x00: case 0x81:
+    return false;
+  }
+  if ((dwFlags & 0x400) != 0 || bLockdownTimer != 0 || bStasisTimer != 0 || bParalyzeTimer != 0)
+    return false;
+  if ((dwFlags & 0x20000) == 0 && (dwFlags & 0x8000) != 0)
+    return false;
+  if (bOrderId == 0x04) {
+    if (dwUnion7C.v != 0 || bUnion54 == 0)
+      return false;
+    return bUnion85 != 0 || !(bCrunchyCount >= 4 || wType == 0x49);
+  }
+  if (OrderEveryFrame(bOrderId))
+    return false;
+  if (bUnion85 != 0)
+    return true;
+  if (bCrunchyCount >= 4 || wType == 0x49)
+    return false;  // tai_call_attackers_when_hit
+  switch (bOrderId) {
+  case 0x0E:
+    return bOrderState != 0 && dwUnion7C.v == 0 && bUnion54 != 0;
+  case 0x03:
+    return dwUnion7C.v == 0 && bUnion54 != 0;
+  case 0x17:
+    return pOrderQueueHead == 0;
+  }
+  return false;
+}
+
+// Hyperion: whether RunBGOrders would do nothing.
+bool CUnit::BGOrdersQuiet() const
+{
+  switch (bBackgroundOrderId) {
+  case 0x95: case 0x25: case 0x6D: case 0x83: case 0x6E: case 0x44: case 0x4E: case 0x66: case 0x26:
+  case 0x3F:
+    return false;
+  }
+  return true;
+}
+
 // Runs this unit's current order: death and warp-in first, nothing while it is
 // disabled, the per-frame orders, then every eighth frame the rest. Case bodies
 // are in the oracle's code order, read off its three index tables.
+// Hyperion: OrderEveryFrame above names the first switch's cases, and OrdersQuiet what is
+// before the count; a change here is a change there.
 void CUnit::RunOrders() {
   switch (bOrderId) {
   case 0x30:
@@ -787,20 +859,98 @@ void CUnit::CircleUpdate()
   CThingy::AllocFromSprite(wType, pSprite);
 }
 
+// Hyperion: the first place at or past nFrom of the quiet steps' list whose bit says the
+// orders' walk owes it a step, nQuiet when none is
+static int QuietOwedFrom(const unsigned long long *pOwed, int nFrom, int nQuiet)
+{
+  if (nFrom >= nQuiet)
+    return nQuiet;
+  const int nWords = (nQuiet + 63) >> 6;
+  int nWord = nFrom >> 6;
+  unsigned long long q = pOwed[nWord] & (~0ULL << (nFrom & 63));
+  while (q == 0) {
+    if (++nWord >= nWords)
+      return nQuiet;
+    q = pOwed[nWord];
+  }
+#if defined(_MSC_VER)
+  unsigned long nBit;
+  _BitScanForward64(&nBit, q);
+#else
+  const int nBit = __builtin_ctzll(q);
+#endif
+  const int n = (nWord << 6) + static_cast<int>(nBit);
+  return n < nQuiet ? n : nQuiet;
+}
+
+// Hyperion: the live units in their list's order, for a frame's walks. EntityUpdate makes it
+// at the frame's start and a walk makes it again only when the list has changed since
+// (unitlist.h). HYPERION_WALK_CHECK=1 compares a kept one with the list and logs to
+// hyperion_walk_check.log any that differs.
+static std::vector<CUnit *> s_walk;
+static unsigned s_nWalkMade;
+static bool s_bWalkMade;
+
+static void UsedWalkCheck()
+{
+  static unsigned s_nChecked, s_nDiffer;
+  size_t n = 0;
+  bool bSame = true;
+  for (CUnit *p = CUnit::GetUsedList(); p != NULL && bSame; p = p->pNext, ++n)
+    bSame = n < s_walk.size() && s_walk[n] == p;
+  if (bSame && n != s_walk.size())
+    bSame = false;
+  ++s_nChecked;
+  if (!bSame)
+    ++s_nDiffer;
+  if (!bSame || (s_nChecked & 0xFFF) == 0) {
+    if (FILE *f = fopen("hyperion_walk_check.log", "a")) {
+      fprintf(f, "%s: %u kept walks checked, %u differing\n", bSame ? "count" : "DIFFER", s_nChecked,
+              s_nDiffer);
+      fclose(f);
+    }
+  }
+}
+
+static void UsedWalkFresh()
+{
+#ifdef HX_UNIT_LISTS
+  if (s_bWalkMade && s_nWalkMade == g_nUsedListChanges) {
+    static const bool s_bCheck = getenv("HYPERION_WALK_CHECK") != NULL;
+    if (s_bCheck)
+      UsedWalkCheck();
+    return;
+  }
+  s_nWalkMade = g_nUsedListChanges;
+  s_bWalkMade = true;
+#endif
+  s_walk.clear();
+  for (CUnit *p = CUnit::GetUsedList(); p != NULL; p = p->pNext)
+    s_walk.push_back(p);
+}
+
 // CUnit::DisruptorsUpdate
 void CUnit::DisruptorsUpdate()
 {
-  for (CUnit *pUnit = GetUsedList(); pUnit != NULL; pUnit = pUnit->pNext) {
+  // Hyperion: by the walk's list, so the units' flags are asked ahead where the links would be
+  // read one at a time, and a flag written only where it changes; the walk changes only flags
+  UsedWalkFresh();
+  const size_t nWalk = s_walk.size();
+  for (size_t nAt = 0; nAt < nWalk; ++nAt) {
+    if (nAt + 16 < nWalk)
+      HX_PREFETCH(&s_walk[nAt + 16]->dwFlags);
+    CUnit *pUnit = s_walk[nAt];
     DWORD dwFlags = pUnit->dwFlags;
     if ((dwFlags & 4u) == 0 || (dwFlags & 0x8000u) != 0) {
-      pUnit->dwFlags = dwFlags & 0xFFFF7FFFu;
+      if (dwFlags & 0x8000u)
+        pUnit->dwFlags = dwFlags & 0xFFFF7FFFu;
       if (pUnit->IsATransport()) {
         for (int i = 0; i < 8; i++) {
           CUnit *pCargo = pUnit->GetTransportUnit(i);
-          if (pCargo != NULL)
+          if (pCargo != NULL && (pCargo->dwFlags & 0x8000u))
             pCargo->dwFlags &= 0xFFFF7FFFu;
         }
-      } else if (pUnit->subunit != NULL) {
+      } else if (pUnit->subunit != NULL && (pUnit->subunit->dwFlags & 0x8000u)) {
         pUnit->subunit->dwFlags &= 0xFFFF7FFFu;
       }
     }
@@ -887,6 +1037,7 @@ void CUnit::EntityUpdate()
     }
     sgdwBackgroundOrderSeqDelay_g = 0x12C;
   }
+  s_bWalkMade = false;  // Hyperion: the walk's list made again for this frame
   DisruptorsUpdate();
   CUnit *pNext;
   for (CUnit *pUnit = GetDeadList(); pUnit != NULL; pUnit = pNext) {
@@ -920,12 +1071,49 @@ void CUnit::EntityUpdate()
       pUnit->CircleUpdate();
     }
   }
-  for (CUnit *pUnit = GetUsedList(); pUnit != NULL; pUnit = pUnit->pNext) {
+  PathBatchWalkBegin();  // Hyperion: re-paths may wait for the batch below
+  // Hyperion: the sight the walks stamp for the slots past 7, made together after them
+  // (mask.h)
+  MaskStampHxDeferBegin();
+  // Hyperion: the walk's units, so the memory is asked ahead for those some way on (their
+  // records first, then their sprites and paths); a hint, which changes nothing
+  UsedWalkFresh();
+  size_t nWalk = 0;
+  // Hyperion: a game of cells walks them here, and its tail (cells.h)
+  const bool bCells = CellsGame();
+  if (bCells)
+    CellsWalk(s_walk.data(), static_cast<int>(s_walk.size()));
+  else
+  for (CUnit *pUnit = GetUsedList(); pUnit != NULL; pUnit = pUnit->pNext, ++nWalk) {
+    if (nWalk + 16 < s_walk.size()) {
+      const char *pFar = reinterpret_cast<const char *>(s_walk[nWalk + 16]);
+      HX_PREFETCH(pFar);
+      HX_PREFETCH(pFar + 0x40);
+      HX_PREFETCH(pFar + 0x80);
+      HX_PREFETCH(pFar + 0xC0);
+      HX_PREFETCH(pFar + 0x100);
+    }
+    if (nWalk + 8 < s_walk.size()) {
+      const CUnit *pNear = s_walk[nWalk + 8];
+      HX_PREFETCH(pNear->pSprite);
+      HX_PREFETCH(pNear->pPath);
+    }
     gpImageTargeter = pUnit;
     gpImageUnit = pUnit;
     pUnit->UpdateMovement();
     VisionHxCircleNote(pUnit, gUnitPlaceboxSize);  // Hyperion: the circle walk's
   }
+  // Hyperion: the waiting re-paths searched together, then their units moved again in the
+  // walk's order, each taking its answer (port_pathbatch.h)
+  for (int i = 0, n = PathBatchAnswer(); i < n; ++i) {
+    CUnit *pUnit = PathBatchUnit(i);
+    gpImageTargeter = pUnit;
+    gpImageUnit = pUnit;
+    pUnit->UpdateMovement();
+    if (!bCells)
+      VisionHxCircleNote(pUnit, gUnitPlaceboxSize);
+  }
+  PathBatchDone();
   if (byte_6663EC) {
     for (CUnit *pUnit = GetScannerList(); pUnit != NULL; pUnit = pNext) {
       pNext = pUnit->pNext;
@@ -934,28 +1122,108 @@ void CUnit::EntityUpdate()
       pUnit->sub_423260();
     }
   }
-  // Hyperion: the walk's fog reads made beside it on the worker threads; the walk writes
-  // no fog (playervision.h)
-  VisionHxCirclesBegin();
-  for (CUnit *pUnit = GetUsedList(); pUnit != NULL; pUnit = pUnit->pNext) {
-    pUnit->CircleUpdate();
-    if (pUnit->dwFlags & 0x300) {
-      pUnit->bCloakCount = 0;
-      if (pUnit->bUnion91) {
-        pUnit->bUnion91--;
-      } else {
-        pUnit->sub_4325A0();
-        pUnit->bUnion91 = 0x1E;
+  MaskStampHxDeferEnd();  // Hyperion
+  // Hyperion: the walk's fog reads made before it on the worker threads; the walk writes
+  // no fog (playervision.h). In a game of cells the threads say which units it owes a step,
+  // and it steps those alone.
+  if (bCells) {
+    static std::vector<unsigned char> s_owed;
+    UsedWalkFresh();
+    const int nUnits = static_cast<int>(s_walk.size());
+    s_owed.resize(s_walk.size());
+    VisionHxCirclesOwed(s_walk.data(), nUnits, gUnitPlaceboxSize, s_owed.data());
+    CellsDetectAhead(s_walk.data(), nUnits, s_owed.data());
+    for (int i = 0; i < nUnits; ++i) {
+      const unsigned char bOwed = s_owed[i];
+      if (bOwed == 0 && !g_bCellsCheck)
+        continue;
+      CUnit *pUnit = s_walk[i];
+      if (bOwed & 1)
+        pUnit->CircleUpdate();
+      else if (g_bCellsCheck)
+        CellCheckCircle(pUnit);
+      if (bOwed & 2) {
+        pUnit->bCloakCount = 0;
+        if (pUnit->bUnion91) {
+          pUnit->bUnion91--;
+        } else {
+          pUnit->sub_4325A0();
+          pUnit->bUnion91 = 0x1E;
+        }
       }
     }
+    CellsDetectEnd();
+  } else {
+    VisionHxCirclesBegin();
+    for (CUnit *pUnit = GetUsedList(); pUnit != NULL; pUnit = pUnit->pNext) {
+      pUnit->CircleUpdate();
+      if (pUnit->dwFlags & 0x300) {
+        pUnit->bCloakCount = 0;
+        if (pUnit->bUnion91) {
+          pUnit->bUnion91--;
+        } else {
+          pUnit->sub_4325A0();
+          pUnit->bUnion91 = 0x1E;
+        }
+      }
+    }
+    VisionHxCirclesEnd();  // Hyperion
   }
-  VisionHxCirclesEnd();  // Hyperion
+  // Hyperion: a game of cells makes the quiet part of the steps ahead on the threads, and
+  // this walk the rest of each (cells.h); the circle walk left the units' list as it was
+  const bool bQuiet = bCells;
+  if (bQuiet)
+    CellsQuietSteps(s_walk.data(), static_cast<int>(s_walk.size()));
+  // Hyperion: most units' whole step was quiet, and the walk passes over those by the quiet
+  // steps' bits, a unit's by its place in the list they were made from (cells.h)
+  const unsigned long long *const pOwed = bQuiet ? CellsQuietOwed() : NULL;
+  const unsigned char *const pMade = bQuiet ? CellsSlotsMade() : NULL;
+  const int nQuiet = bQuiet ? static_cast<int>(s_walk.size()) : 0;
+  int nPlace = 0;
   for (CUnit *pUnit = GetUsedList(); pUnit != NULL; pUnit = pNext) {
     pNext = pUnit->pNext;
     gpImageTargeter = pUnit;
     gpImageUnit = pUnit;
-    pUnit->UpdatePrimary();
+    if (bQuiet) {
+      // the list is as it was but for the units taken out of it and made since
+      int nAt = nPlace < nQuiet && s_walk[nPlace] == pUnit ? nPlace : CellsQuietPlace(pUnit);
+      if (nAt >= nPlace && nAt < nQuiet && s_walk[nAt] == pUnit) {
+        nPlace = nAt + 1;
+        if (!((pOwed[nAt >> 6] >> (nAt & 63)) & 1) && !pMade[pUnit - CUnit::Head()])
+          continue;
+      }
+      // the memory asked ahead for the next units owed a step, which lie far apart in the
+      // list: the third's record, the second's sprite and the next one's first image; a hint,
+      // which changes nothing
+      const int nNear = QuietOwedFrom(pOwed, nPlace, nQuiet);
+      const int nMid = QuietOwedFrom(pOwed, nNear + 1, nQuiet);
+      const int nFar = QuietOwedFrom(pOwed, nMid + 1, nQuiet);
+      if (nFar < nQuiet) {
+        const char *pFar = reinterpret_cast<const char *>(s_walk[nFar]);
+        for (int k = 0; k < 5; ++k)
+          HX_PREFETCH(pFar + 0x40 * k);
+      }
+      if (nMid < nQuiet && s_walk[nMid]->pSprite != NULL)
+        HX_PREFETCH(s_walk[nMid]->pSprite);
+      if (nNear < nQuiet) {
+        const CSprite *pNearSprite = s_walk[nNear]->pSprite;
+        if (pNearSprite != NULL && pNearSprite->pImageHead != NULL)
+          HX_PREFETCH(pNearSprite->pImageHead);
+      }
+      CImage *pImage;
+      bool bScript, bFlash, bView;
+      const int nStage = CellsQuietStage(pUnit, &pImage, &bScript, &bFlash, &bView);
+      if (bFlash)
+        pUnit->UpdateFlash();
+      if (nStage != QUIET_DONE)
+        pUnit->UpdatePrimaryFrom(nStage, pImage, bScript);
+      else if (bView && pUnit->pSprite != NULL)
+        pUnit->pSprite->UpdateView();
+    } else
+      pUnit->UpdatePrimary();
   }
+  if (bQuiet)
+    CellsSearchesEnd();
   for (CUnit *pUnit = GetTransList(); pUnit != NULL; pUnit = pNext) {
     pNext = pUnit->pNext;
     if (pUnit->dwFlags & 0x300)
@@ -1099,6 +1367,31 @@ void CUnit::SetUnitPosition(upos_t nX, upos_t nY)
   }
 }
 
+// Hyperion: whether StepUpdate would change nothing but the unit: no bar to redraw, no spell
+// running on the spells' turn, no damage overlay to change, no death by its time or by fire.
+// It follows StepUpdate's tests; a change there is a change here.
+bool CUnit::StepQuiet()
+{
+  if (((dwFlags & 1) || !(pSprite->flags.b & 0x20)) && _unmapped_121[1] + 1 >= 8) {
+    if (bStasisTimer | bStimTimer | bEnsnareTimer | bDefMatrixTimer | bIrradiateTimer | bLockdownTimer |
+        bParalyzeTimer | bBloodBoilTimer | bCrunchyCount)
+      return false;
+    for (int i = 0; i < 9; ++i)
+      if (bCrunchyTimers[i] != 0)
+        return false;
+  }
+  if (!(dwFlags & 1))
+    return true;
+  if ((gulUnitTypeFlags[wType] & 0x80) && lHitPoints > 0 &&
+      lHitPoints != HandicapLife(gxUnitLife[wType], bPlayer) && UnitDamageOverlays(this))
+    return false;
+  if (wTimeToLive == 1)
+    return false;
+  if (GetRace() == 1 && ((dwFlags & 2) || (gulUnitTypeFlags[wType] & 0x20)) && IsBurning())
+    return false;
+  return true;
+}
+
 // The per-frame timers and regeneration: weapon and order cooldowns, shield
 // regen, spell timers every eighth frame, the time-to-live and zerg burn damage.
 void CUnit::StepUpdate()
@@ -1172,11 +1465,24 @@ void CUnit::Stop()
 // reposition on the overlay offset, and the walk-animation switch.
 void CUnit::UpdateMovement()
 {
-  int nOldDir = bDirection;
+  // Hyperion: a unit the cells left for the tail turns its turret by its whole step's turn
+  int nOldDir = CellFacingOwed(this, bDirection);
   PathCalcMove();
-  if (sgbUpdateLos_g)
+  // Hyperion: a cell's walk stamps the sight at its end (cells.h); a unit it leaves for the
+  // tail is stepped again there, turret and all, and may have crossed a tile in the cell
+  if (CellsWalking()) {
+    if (CellStopped()) {
+      CellTailFacing(this, nOldDir);
+      return;
+    }
+    if (sgbUpdateLos_g)
+      CellSight(this);
+  } else if (sgbUpdateLos_g || CellSightOwed(this))
     sub_423260();
   if (!(dwFlags & 1) || !subunit || (gulUnitTypeFlags[wType] & 0x10))
+    return;
+  // Hyperion: a unit that stood for the path batch moves its turret when it moves again
+  if (PathBatchStood(this))
     return;
   int nTurn = bDirection - nOldDir;
   if (nTurn < 0)
@@ -1216,6 +1522,71 @@ void CUnit::UpdatePrimary()
     gpImageUnit = this;
   }
   reinterpret_cast<CThingy *>(this)->SpriteUpdate();
+}
+
+// Hyperion: the step's quiet part (cells.h), on any thread: each part of UpdatePrimary in
+// its order while it would change nothing but the unit and its sprite, and the stage it
+// stopped before. A unit with a turret stops before the turret's step unless the whole of
+// that was quiet too.
+int CUnit::UpdatePrimaryQuiet(CImage **ppImage, bool *pbScript, bool *pbFlash, bool *pbView)
+{
+  // the circle's flash is the view's, and takes a circle from its store: owed to the walk
+  *pbFlash = !(gulUnitTypeFlags[wType] & 0x10) && !(pSprite->flags.b & 0x20) && pSprite->bFlashCounter != 0;
+  if (!StepQuiet())
+    return QUIET_STEP;
+  StepUpdate();
+  if (!OrdersQuiet())
+    return QUIET_ORDERS;
+  RunOrders();
+  if (!BGOrdersQuiet())
+    return QUIET_BG;
+  RunBGOrders();
+  if (subunit != 0 && (gulUnitTypeFlags[wType] & 0x10) == 0 && !CellsQuietTurret(subunit))
+    return QUIET_TURRET;
+  if (pSprite == 0)
+    return QUIET_DONE;
+  return pSprite->UpdateQuiet(ppImage, pbScript, pbView) ? QUIET_DONE : QUIET_SPRITE_REST;
+}
+
+// Hyperion: the rest of the step, from the stage its quiet part stopped before.
+void CUnit::UpdatePrimaryFrom(int nStage, CImage *pImage, bool bScript)
+{
+  switch (nStage) {
+  case QUIET_NONE:
+    UpdateFlash();
+  case QUIET_STEP:
+    StepUpdate();
+  case QUIET_ORDERS:
+    RunOrders();
+  case QUIET_BG:
+    RunBGOrders();
+  case QUIET_TURRET:
+    if (subunit != 0 && (gulUnitTypeFlags[wType] & 0x10) == 0) {
+      // the turret's step from where its own quiet part stopped: the whole of it when it
+      // made none
+      gpImageUnit = subunit;
+      CImage *pTurretImage;
+      bool bTurretScript, bTurretFlash, bTurretView;
+      const int nTurret = CellsQuietStage(subunit, &pTurretImage, &bTurretScript, &bTurretFlash, &bTurretView);
+      if (bTurretFlash)
+        subunit->UpdateFlash();
+      if (nTurret != QUIET_DONE)
+        subunit->UpdatePrimaryFrom(nTurret, pTurretImage, bTurretScript);
+      else if (bTurretView && subunit->pSprite != NULL)
+        subunit->pSprite->UpdateView();
+      gpImageUnit = this;
+    }
+  case QUIET_SPRITE:
+    reinterpret_cast<CThingy *>(this)->SpriteUpdate();
+    break;
+  case QUIET_SPRITE_REST:
+    if (pSprite != 0) {
+      pSprite->UpdateRest(pImage, bScript);
+      if (pSprite->pImageHead == 0)
+        pSprite = 0;
+    }
+    break;
+  }
 }
 
 // CUnit::UpdateSecondary, oracle 0x43A770 (130 B)

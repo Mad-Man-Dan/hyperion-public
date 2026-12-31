@@ -659,7 +659,12 @@ void CUnit::DispatchLoadUnit()
   pTransport = this->pOrderTarget;
   if (pTransport == NULL)
   {
-    if (!this->FindClosestTransport(&this->pOrderTarget))
+    // Hyperion: the search writes through a CUnit **, and the field takes its answer as a write
+    // the references' index sees (unitrefs.h)
+    CUnit *pFound = this->pOrderTarget;
+    const BOOL bFound = this->FindClosestTransport(&pFound);
+    this->pOrderTarget = pFound;
+    if (!bFound)
     {
       this->EndDispatchOrder();
       return;

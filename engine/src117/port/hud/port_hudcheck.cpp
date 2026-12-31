@@ -118,7 +118,7 @@ int PortHudCheckCommand(const std::vector<std::string> &args) {
     // the boxes at that shape, with no game: the bindings read as a game's start would
     HudPlayer player;
     player.Load(&design);
-    player.Layout(nW, nH);
+    player.Layout(nW, nH, 0);
     HudEnv env;
     PortHudState none = {};
     env.Fill(none);

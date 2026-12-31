@@ -11,6 +11,7 @@
 #include "port_minimap.h"
 #include "port_mapmark.h"   // the marks a mod set, and the shapes' numbering
 #include "port_teamcolor.h" // PortTeamMinimapShown
+#include "../gameplay/port_ways.h"  // PortWaysOnMinimap
 #include "../../h/game.h"   // CPalette::find_closest_palette_entry
 #include "../platform/port_json.h"
 #include "../platform/port_log.h"
@@ -411,7 +412,9 @@ void PortMinimapMarks(unsigned char *pbPixels, int nWidth, int nHeight, int nSca
   // the marks to draw here are port_mapmark.cpp's answer: those with a minimap block, in a game,
   // that the player watching is among the players of and that have not finished fading away
   std::vector<PortMarkMinimap> marks;
-  if (PortMapMarkOnMinimap(&marks) <= 0)
+  PortMapMarkOnMinimap(&marks);
+  PortWaysOnMinimap(&marks, nScale);  // and where the chosen buildings' units go, and patrols
+  if (marks.empty())
     return;
   const Mini m = {pbPixels, nWidth, nHeight};
   const double k = 1.0 / nScale;

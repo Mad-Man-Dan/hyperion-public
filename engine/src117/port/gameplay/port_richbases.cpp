@@ -28,6 +28,7 @@
 #include "../replays/port_snap.h"     // PORT_SNAP_KEEP
 #include "../render/port_looks.h"     // PortLooksProvider
 #include "../../h/mutators.h"
+#include "../../h/net_cmds.h"         // PlayerData
 #include "../../h/net_rand.h"         // net_get_fixed_seed
 #include "../../h/playerlimits.h"     // PlayerLobbySlots
 #include "../../h/playertables.h"
@@ -99,6 +100,7 @@ struct Read {
   int mw = 0, mh = 0;                       // and in minitiles
   std::vector<unsigned char> walk;          // a minitile walkable
   std::vector<std::pair<int, int>> starts;  // every start of the map, map pixels
+  std::vector<int> slots;                   // and whose each is, in a game
   std::vector<Resource> res;
   std::vector<Base> bases;
 };
@@ -236,6 +238,8 @@ void Gather(Read &r) {
     const point16_t &pt = gStartLocations[s];
     if (pt.x != 0 || pt.y != 0)
       r.starts.push_back(std::make_pair(static_cast<int>(pt.x), static_cast<int>(pt.y)));
+    if (pt.x != 0 || pt.y != 0)
+      r.slots.push_back(s);
   }
 }
 
@@ -682,7 +686,7 @@ void RichBasesMapLoaded(void) {
   if (!s_bCommand) {
     s_bCommand = true;
     PortControlCommand("richbases", CmdRichBases);
-    PortLooksProvider(RichLookOf);
+    PortLooksProvider(RichLookOf, RichBasesInGame);
   }
   memset(g_unitRich, 0, sizeof g_unitRich);
   g_chosen.clear();
@@ -721,6 +725,22 @@ void RichBasesMapLoaded(void) {
   Walkable(r);
   Gather(r);
   Cluster(r);
+  if (m.nRich == MUTATOR_RICH_STARTS) {
+    for (Base &b : r.bases) {
+      // a player's, or a computer's
+      const int nType = b.nMain >= 0 ? gPlayerData[r.slots[b.nMain]].nType : 0;
+      b.bRich = nType == 1 || nType == 2;
+      for (int i : b.res)
+        if (b.bRich)
+          Mark(r.res[i].nUnit);
+    }
+    std::sort(g_chosen.begin(), g_chosen.end());
+    Json(r);
+    g_message = g_chosen.empty() ? "Rich resources: no player starts beside minerals or gas."
+                                 : "Rich resources: the base each player starts at is rich.";
+    Log("rich bases, the starts': %d resources", static_cast<int>(g_chosen.size()));
+    return;
+  }
   Distances(r);
   const DWORD dwSeed = (m.nRichRules & MUTATOR_RICH_SAME_MAP) != 0 ? MapSeed(r) : static_cast<DWORD>(net_get_fixed_seed());
   const std::string why = Roll(r, m, dwSeed);
@@ -794,11 +814,11 @@ std::string RichBasesPreview(int nMapW, int nMapH, const std::vector<unsigned ch
   }
   std::string why;
   std::vector<Set> sets;
-  if (m.nRich != MUTATOR_RICH_EVERY && m.nRich != MUTATOR_RICH_OFF)
+  if (MutatorRichRolls(m.nRich))
     why = Sets(r, m, &sets);
   for (const Base &b : r.bases) {
     RichBasePreview one = {b.cx, b.cy, b.nMain >= 0 ? 0 : b.bNatural ? 1 : 2, 0};
-    if (m.nRich == MUTATOR_RICH_EVERY)
+    if (m.nRich == MUTATOR_RICH_EVERY || (m.nRich == MUTATOR_RICH_STARTS && b.nMain >= 0))
       one.nChance = 1000;
     else if (b.nSet >= 0 && b.nSet < static_cast<int>(sets.size()))
       one.nChance = sets[b.nSet].nChance;

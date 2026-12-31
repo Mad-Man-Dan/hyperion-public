@@ -13,8 +13,10 @@
 #include "port_hudfile.h"
 #include "port_hudplay.h"
 #include "port_hudstate.h"
+#include "port_low.h"  // PortLowInUse
 #include "port_hudstats.h"  // PortHudStatsSet, PortHudStatsTurn, PortHudStatsTouched
 #include "../front/port_text.h"
+#include "../gameplay/port_touch.h"  // PortTouchHudOn
 #include "../platform/port_paths.h"
 #include "../platform/port_settings.h"
 #include "../platform/port_util.h"
@@ -47,6 +49,7 @@ struct Want {
   bool bSettings = false;  // chosen in Settings, which holds its option picks
   std::string options;     // the settings' names of its option picks, less the option's id
   std::string shared;      // in a replay layout, the game layout's names: an option both have follows the game's
+  bool bTouch = false;     // the player's touch layout (gameplay/port_touch.h)
   bool bReplay = false;    // read in a replay, where a layout's replay layout is worn in its place
   std::string named;       // then the layout that names it, else ""
   std::vector<bool> hidden = std::vector<bool>(HUD_SLOTS, false);  // the slots left out
@@ -98,6 +101,7 @@ struct Active {
 Active *g_pHud;
 // what Wanted last gave, asked again once a second or at once after PortHudReload, so a frame
 // neither reads the settings nor looks for files each time
+int g_nShapeW, g_nShapeH;
 Want g_want;
 Uint64 g_nWantMs;
 bool g_bWant;
@@ -161,6 +165,14 @@ void ForReplay(Want *w, const std::string &design) {
   w->options = design + ".replay.option.";
 }
 
+// The shape of the screen the design is laid out on: the last frame's, or until there is one the window's.
+double Shape(void) {
+  int nW = g_nShapeW, nH = g_nShapeH;
+  if (nH <= 0)
+    PortPresentClientSize(&nW, &nH);
+  return nH > 0 ? static_cast<double>(nW) / nH : 0;
+}
+
 // The design Settings or HYPERION_HUD name, with the player's picks; empty for Classic.
 Want Wanted(void) {
   Want w;
@@ -176,11 +188,34 @@ Want Wanted(void) {
     ForReplay(&w, std::string());
     return w;
   }
+  // with a lower screen the console is there, and the upper screen keeps the resources: in the
+  // metal and the light of the player's Mech, whatever design is chosen
+  if (PortLowInUse()) {
+    PortHudDesignFiles("mech", "", "", Setting("material", "gunmetal"), &w.layout, &w.style);
+    w.layout = FolderOf(w.layout) + "low-top.json";
+    w.picks.light = Setting("mech.light", "");
+    w.bSettings = true;
+    w.options = "low.option.";
+    w.bSound = Setting("sound", "off") == "on";
+    w.bTips = Setting("tooltips", "on") != "off";
+    return w;
+  }
+  // by touch on a device it is the player's touch layout, in the same metal
+  if (PortTouchHudOn()) {
+    PortHudDesignFiles("mech", "", "", Setting("material", "gunmetal"), &w.layout, &w.style);
+    w.layout = PortTouchHudFile();
+    w.picks.light = Setting("mech.light", "");
+    w.bTouch = w.bSettings = true;
+    w.options = "touch.option.";
+    w.bSound = Setting("sound", "off") == "on";
+    w.bTips = false;
+    return w;
+  }
   const std::string design = Setting("design", "classic");
   if (PortHudDesignHeld(design))
     return w;
   if (!PortHudDesignFiles(design, Setting("layout", "span"), Setting("size", "full"), Setting("material", "gunmetal"),
-                          &w.layout, &w.style, &w.package)) {
+                          &w.layout, &w.style, &w.package, Shape())) {
     w.layout.clear();
     w.style.clear();
     return w;
@@ -204,7 +239,8 @@ Want Wanted(void) {
 // The want as of the last second, or of a replay's start or end.
 const Want &WantedNow(void) {
   const Uint64 nNow = SDL_GetTicks();
-  if (!g_bWant || nNow - g_nWantMs >= 1000 || g_want.bReplay != (gPlayback != 0)) {
+  if (!g_bWant || nNow - g_nWantMs >= 1000 || g_want.bReplay != (gPlayback != 0) || g_want.bTouch != PortTouchHudOn() ||
+      (g_want.bTouch && g_want.layout != PortTouchHudFile())) {
     g_want = Wanted();
     g_nWantMs = nNow;
     g_bWant = true;
@@ -554,9 +590,9 @@ bool PortHudDesignHeld(const std::string &id) { return id == "r9"; }
 std::vector<PortHudDesignInfo> PortHudDesigns(void) {
   std::vector<PortHudDesignInfo> v;
   const char *const kBuiltIn[][3] = {
-      {"classic", PortTextC("the HUD design", "Classic"), PortText("The classic console, by race.")},
+      {"classic", PortTextC("the HUD design", "Classic"), PortText("StarCraft\xE2\x80\x99s own panels, by race.")},
       {"mech", PortText("Mech"),
-       PortText("Dark metal plates with lit wells: across the bottom, or a column at either side.")},
+       PortText("Dark metal with lit edges. Along the bottom or down a side.")},
       {"r9", "R9", PortText("A Terran console of plates and glass across the bottom.")}};
   for (const auto &b : kBuiltIn) {
     PortHudDesignInfo d;
@@ -611,7 +647,8 @@ std::vector<PortHudDesignInfo> PortHudDesigns(void) {
 }
 
 bool PortHudDesignFiles(const std::string &id, const std::string &layout, const std::string &size,
-                        const std::string &material, std::string *pLayout, std::string *pStyle, std::string *pPackage) {
+                        const std::string &material, std::string *pLayout, std::string *pStyle, std::string *pPackage,
+                        double fShape) {
   pStyle->clear();
   if (pPackage != NULL)
     pPackage->clear();
@@ -620,7 +657,8 @@ bool PortHudDesignFiles(const std::string &id, const std::string &layout, const 
                              : layout == "flank-right" ? "mech-flank-right"
                              : size == "min"           ? "mech-span-min"
                                                        : "mech-span";
-    *pLayout = Packaged("huds\\" + file + ".json");
+    const bool bNarrow = fShape > 0 && fShape < 1.7 && layout != "flank" && layout != "flank-right";
+    *pLayout = Packaged("huds\\" + file + (bNarrow ? "-narrow" : "") + ".json");
     *pStyle = Packaged("huds\\styles\\mech-" +
                        (material == "graphite" || material == "blackout" ? material : std::string("gunmetal")) + ".json");
     return true;
@@ -886,6 +924,8 @@ bool PortHudStatsPlaced(int nView) {
 }
 
 bool PortHudCountersOff(void) {
+  if (g_want.bTouch)
+    return PortTouchHudOn();  // its clock is a part of the layout, there or left out
   if (g_pHud == NULL || !g_pHud->bOk || !g_pHud->design.bReplayMode || !AnyLayer([](const HudLayerDef &) { return true; }))
     return false;
   return !AnyLayer([](const HudLayerDef &l) { return l.nSlot == HUD_SLOT_TIME || l.nSlot == HUD_SLOT_APM; });
@@ -915,12 +955,27 @@ void PortHudReload(void) {
 
 unsigned int PortHudLoads(void) { return g_pHud != NULL ? g_pHud->nLoads : 0; }
 
+UiColor PortHudDress(const char *pszName, unsigned nElse) {
+  float c[4];
+  if (g_pHud != NULL && g_pHud->bOk) {
+    const auto it = g_pHud->design.palette.find(pszName);
+    if (it != g_pHud->design.palette.end() && HudParseColour(it->second, c))
+      return UiColor{c[0], c[1], c[2], c[3]};
+  }
+  return UiRgb(nElse);
+}
+
 HudPlayer *PortHudFrameBegin(int nWidth, int nHeight, const HudEnv **ppEnv) {
   PortHudState st;
   PortHudGet(&st);
   g_hits.clear();  // drawn again below, or none
   if (!st.bInGame)
     return NULL;
+  if (nWidth != g_nShapeW || nHeight != g_nShapeH) {
+    g_nShapeW = nWidth;
+    g_nShapeH = nHeight;
+    g_bWant = false;
+  }
   const Want &w = WantedNow();
   if (w.layout.empty())
     return NULL;

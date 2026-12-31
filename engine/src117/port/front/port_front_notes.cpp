@@ -684,10 +684,13 @@ void NotesDialog(void)
   Open(black);
   Close();
 
+  // as high as the screen, less where the menus are drawn larger
+  const float fDlgH = SDL_min(1170.0f, UiHeight() / Sc(1) - 30.0f);
   Decl dlg;
+  PadLayer("ntdlg");
   dlg.d.id = Id("ntdlg");
   dlg.d.layout.sizing.width = Fixed(Sc(1400));
-  dlg.d.layout.sizing.height = Fixed(Sc(1170));
+  dlg.d.layout.sizing.height = Fixed(Sc(fDlgH));
   dlg.d.floating.attachTo = CLAY_ATTACH_TO_ROOT;
   dlg.d.floating.attachPoints.element = CLAY_ATTACH_POINT_CENTER_TOP;
   dlg.d.floating.attachPoints.parent = CLAY_ATTACH_POINT_CENTER_TOP;
@@ -705,9 +708,9 @@ void NotesDialog(void)
   // the entries: one raised row each, its version or Announcement, its title and date
   Decl list = Floating("ntlist", 0, Sc(35), Sc(78), 62, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
   list.d.layout.sizing.width = Fixed(Sc(341));
-  list.d.layout.sizing.height = Fixed(Sc(905));
+  list.d.layout.sizing.height = Fixed(Sc(fDlgH - 265));
   list.d.clip.vertical = true;
-  g_fListScroll += WheelPixels(Over(list.d.id), Sc(100));
+  g_fListScroll += WheelPixels(list.d.id, Sc(100));
   g_fListScroll = SDL_clamp(g_fListScroll, 0.0f, g_fListMax);
   list.d.clip.childOffset.y = -g_fListScroll;
   Open(list);
@@ -724,8 +727,10 @@ void NotesDialog(void)
     b.d.id = Id("ntrow", i);
     const bool bHere = i == g_nPick;
     const bool bHot = Over(b.d.id);
-    if (Clicked(b.d.id))
+    if (RowPicked(b.d.id))
       Pick(i);
+    if (bHere)
+      PadStart(b.d.id);
     b.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
     b.d.layout.sizing.width = Grow();
     b.d.layout.sizing.height = Fixed(Sc(90));
@@ -744,7 +749,7 @@ void NotesDialog(void)
   Close();
 
   // the version this is, under the list
-  Decl ver = Floating(NULL, 0, Sc(40), Sc(1000), 62, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  Decl ver = Floating(NULL, 0, Sc(40), Sc(fDlgH - 170), 62, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
   ver.d.layout.sizing.width = Fixed(Sc(330));
   ver.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
   ver.d.layout.childGap = Gap(Fs(4));
@@ -756,7 +761,7 @@ void NotesDialog(void)
   // the entry's page
   Decl well = Floating("ntwell", 0, Sc(386), Sc(78), 62, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
   well.d.layout.sizing.width = Fixed(Sc(975));
-  well.d.layout.sizing.height = Fixed(Sc(975));
+  well.d.layout.sizing.height = Fixed(Sc(fDlgH - 195));
   well.d.backgroundColor = Col(kScWell);
   well.d.border = Border(kScWellRim, Fs(2), Fs(2), Fs(2), Fs(2));
   Open(well);
@@ -765,7 +770,7 @@ void NotesDialog(void)
   body.d.layout.sizing.width = Grow();
   body.d.layout.sizing.height = Grow();
   body.d.clip.vertical = true;
-  g_fScroll += WheelPixels(Over(body.d.id), Sc(80));
+  g_fScroll += WheelPixels(body.d.id, Sc(80));
   g_fScroll = SDL_clamp(g_fScroll, 0.0f, g_fScrollMax);
   body.d.clip.childOffset.y = -g_fScroll;
   Open(body);
@@ -781,10 +786,10 @@ void NotesDialog(void)
   Close();
   Close();
 
-  Decl close = Floating("ntclose", 0, Sc(542), Sc(1064), 62, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  Decl close = Floating("ntclose", 0, Sc(542), Sc(fDlgH - 106), 62, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
   close.d.layout.sizing.width = Fixed(Sc(315));
   close.d.layout.sizing.height = Fixed(Sc(52));
-  const bool bClose = ScButton(close, PortText("Close"), 'C', false);
+  const bool bClose = ScButton(PadOn(close, PAD_EAST), PortText("Close"), 'C', false);
   Close();
 
   // how far the page and the list scroll, from this frame's layout for the next

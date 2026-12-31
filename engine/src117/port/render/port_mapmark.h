@@ -282,6 +282,20 @@ struct PortMarkMinimap {
 // the lobby's map preview draws none of them.
 int PortMapMarkOnMinimap(std::vector<PortMarkMinimap> *pOut);
 
+// Where the map is drawn and how it is scaled, for a frame: the game's box in the target
+// (fX, fY, fW), the camera over it, and the part of the box the map shows in.
+struct PortMapRoom {
+  double fCamX, fCamY;  // the map pixel at the game view's top left
+  double fZoom;         // map pixels a pixel of the game's view
+  double fPer;          // the target's pixels a map pixel
+  double fX, fY;        // where the game view's top left sits in the target
+  float afClip[4];      // the map's own box in the target: x0, y0, x1, y1
+  // a map pixel where the camera puts it in the target
+  float X(double mx) const { return static_cast<float>(fX + (mx - fCamX) * fPer); }
+  float Y(double my) const { return static_cast<float>(fY + (my - fCamY) * fPer); }
+};
+bool PortMapRoomOf(float fX, float fY, float fW, float fH, PortMapRoom *pRoom);
+
 // A shape, a fade's players or a layer by the name a script writes; -1 for a name there is
 // none of.
 int PortMapMarkShapeOf(const char *pszName);

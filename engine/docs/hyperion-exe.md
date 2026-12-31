@@ -117,32 +117,94 @@ install, as the player chose it"); a run given either never shows the first star
 single-instance check for that one to end, up to 15 seconds, instead of quitting. With the GPU presenter the GPU alone draws the map (`HYPERION_GPU_SCENE`
 `gpu`, the default there; `modules/render.md`); `screen` shows the map as the GPU draws it
 beside the software's, the other stages only draw and check it, and `off` leaves the
-software drawing it. `HYPERION_PERF=1` writes frames and times each second to `hyperion_perf.log`,
+software drawing it. `HYPERION_STILL=0` or `1` leaves out the frames that would show the last picture
+again never or anywhere, where only Android does (`modules/loop.md`). `HYPERION_PERF=1` writes frames and times each second to `hyperion_perf.log`,
 with the game frames a second and each part of a game frame, and in a Hyperion replay each
 check's wait and each of its domains' time and words; `HYPERION_PROFILE=1` samples the
 game's thread and writes `hyperion_profile.log` every 10 seconds, named from `Hyperion.pdb`
 beside the exe, or a moment of its own when the
 live channel's `profile` asks. `HYPERION_FRAME_LOG=<folder>` writes a row for every game frame
 and every frame shown, `tools/hxrender.py`'s input (`modules/tools.md`).
-`HYPERION_HD_NO_BATCH=1` draws every HD sprite by itself, and
+While a game's frames are long they run on a thread of their own, and the window's thread
+shows the last picture again and takes the system's input while one runs (`modules/loop.md`,
+"The tick thread"); `HYPERION_TICK_THREAD=1` runs them there always and `0` never,
+`HYPERION_TICK_FORCE=1` does so under the replay
+harness and in a hidden window too, and `HYPERION_TICK_PAD_MS=<ms>` makes each piece handed
+over take that much longer, both for testing; `HYPERION_DRAW_WAITS=0` draws after every game
+frame where a long draw otherwise waits for a late game, `HYPERION_DRAW_SLOW=<per cent>` is how
+much longer than its time on the game's clock a step with its draw may take before one waits
+(25), and `HYPERION_DRAW_HOLDS=0` draws a game that has not stepped even where the next step
+would wait for the draw; `HYPERION_TICK_MARGIN=<pixels>` is how far
+past the screen the map is drawn there for the scroll while a frame runs (192; 0 for none),
+and `HYPERION_TEST_ACTIVE=1` makes a `background` window the game's active one, so a test's
+mouse at the screen's edge scrolls it. `hyperion_tick.log` says that the thread
+started, and counts the frames shown again and those the cursor and the map moved in.
+`HYPERION_LIST_CLASSIC=1` draws from classic's list of sprites, every row below the view
+across the whole map, in place of the one kept to what can show (`modules/render.md`), to
+compare the two, and `HYPERION_LIST_CHECK=1` tests every sprite the list leaves out, logging
+to `hyperion_list_check.log` one that would have shown or lit the view. `HYPERION_HD_NO_BATCH=1` draws every HD sprite by itself, and
 `HYPERION_FOG_CPU=1` makes the fog's light map on the processor where the GPU alone draws the
-map, to compare, `HYPERION_SCENE_STEP=<n>` fixes the map layer's step zoomed out, and
+map, to compare, `HYPERION_SCENE_STEP=<n>` fixes the map layer's step zoomed out,
+`HYPERION_SCENE_FAR=<step>` sets the step from which a far view leaves out a cloaked unit's
+shimmer and small shadows (4; 0 never), `HYPERION_SCENE_FAR_CLOAK=<shade>` draws the cloaked
+unit there in a shade of darkness (1 to 31, the higher the lighter) and `HYPERION_SCENE_FAR_SHADOWS=1` keeps
+those shadows, `HYPERION_SCENE_PARTS=0` records a long draw list on the game's thread alone
+where the worker threads share it, and `=check` records it both ways and writes
+`hyperion_scene_parts.log`, `HYPERION_SCENE_DISTORT=batch` draws every distortion (a cloaked
+unit's shimmer, the EMP's ring) in passes of its own and `=pass` every one in the scene's one
+pass, where the view chooses without it, `HYPERION_GLIDE=1` draws a sprite that moved in the game's last step part-way
+back along its move, by how much of the step's time is left, so motion shows at the
+display's rate (to be tried; 2 logs what glides to `hyperion_glide.log`), and
 `HYPERION_PASS_KEEP_CHECK=1` makes what a pass keeps again and logs any difference to
 `hyperion_pass_keep.log` (`modules/render.md`). `HYPERION_FINDER_CHECK=1` compares the unit
 finder's sides and grid, the contour rows, the local search's points and strips and the
 captains' unit slots with the walks they replace (`hyperion_finder_check.log`), and
-`HYPERION_FIND_CHECK=1` runs a medic's searches the shortcut leaves out
-(`hyperion_find_check.log`; both `modules/loop.md`). The check runs on a pool of
+`HYPERION_FIND_CHECK=1` runs a medic's searches the shortcut leaves out, classic's walk beside
+a nearest-unit search made from a class's units (one such search in n with
+`HYPERION_FIND_CHECK=<n>`, since the walk for a search that finds nothing is slow in a huge
+game), and a box search from every owner's units
+beside one the grid filtered by owner (`hyperion_find_check.log`; both `modules/loop.md`).
+`HYPERION_FIND_CLASS=1` or `0` has the nearest-unit search made from a class's units, or
+walked as classic walks it, in any game; unset, a game of 4,096 unit slots or more with no EUD
+triggers has it. `HYPERION_REGION_PLAIN=1` has a region's threat sums read every unit in the
+region's box, without the squares' regions. `HYPERION_SURVEY_CHECK=1` runs the
+attack-target survey's walk as well, `HYPERION_STAMP_CHECK=1` makes the sight stamped for the
+slots past 7 one after another as well, and what a game of cells stamps for the slots 0 to 7
+on the threads with the classic stamp as well (`hyperion_stamp_check.log`; both
+`modules/loop.md`), `HYPERION_THREATS_CHECK=1` makes the computers' recount of the strength
+against them by classic's walk as well (`hyperion_threats_check.log`, `modules/loop.md`),
+`HYPERION_REACH_CHECK=1` makes the computers' flood of the regions they can reach by classic's
+sweeps as well (`hyperion_reach_check.log`, `modules/loop.md`),
+`HYPERION_PATH_AREA_CHECK=1` makes the region searches kept for a re-path again, and
+`HYPERION_STEPS_CHECK=1` runs the walk scripts whose steps the path's prediction keeps
+(`hyperion_steps_check.log`; both `modules/gameplay.md`), and `HYPERION_WALK_CHECK=1` reads the
+live units' list again wherever a frame's walk keeps its copy (`hyperion_walk_check.log`,
+`modules/loop.md`); each compares. The check runs on a pool of
 worker threads (`src117/port/loop/port_workers.cpp`), half the processor's threads up to 16, or
-the number Settings' "Processor threads" gives (Performance, `workerThreads`);
+the number Settings' "Processor threads" gives (Files and system, `workerThreads`);
 `HYPERION_WORKERS=<n>` goes before the setting, 1 for none, and `HYPERION_SYNC_SERIAL=1` hashes its
-domains one after another on the game's thread, so that the profile sees them. Between frames
+domains one after another on the game's thread, so that the profile sees them. A single-player
+game of Hyperion's pathing past classic's limits (more than eight players, or a map past 256
+tiles a side) has its movement walk in cells, on the same pool (`modules/gameplay.md`);
+`--pathing cells` or `HYPERION_CELLS=1` gives any such game cells, `--pathing hyperion` or
+`HYPERION_CELLS=0` none; a game given cells unasked has lanes too, a ground unit's straight
+walk over open ground, `--pathing lanes` asks for both, and `HYPERION_LANES=1` or `0` says so
+for any game of Hyperion's pathing; a game that walks in cells also has crowds, a unit
+standing on another waiting without a new path, and `HYPERION_CROWDS=1` or `0` says so for
+any game of Hyperion's pathing; `HYPERION_CELLS_LOG=1` writes
+`hyperion_cells.log` and `HYPERION_CELLS_CHECK=1` `hyperion_cells_check.log`;
+`HYPERION_CELLS_SORT=0` puts the finder's orderings in order after the cells' walk by the
+insertion pass alone, and `=2` by that and by the count, compared in
+`hyperion_cells_sort.log`. `HYPERION_FINDER_HELPERS=<n>` is the number of threads, 3 at most
+and by default, that share a death's or a birth's shifts of the finder's orderings with the
+game's thread in a game of 16,384 units or more, 0 for none. Between frames
 the loop rests until what is due next (`PortClockRest`, `port_clock.cpp`) unless Settings'
 "Rest between frames" (`loopRest`) is off or `HYPERION_LOOP_REST=0`; it never rests with a DLL
 injected, as under the replay harness, or in the browser. The rest ends before what is due by
 the latest its timer has woken in its last 256 waits and 0.2 ms more, 0.5 to 2 ms;
-`HYPERION_LOOP_MARGIN_US=<us>` fixes it when measuring. Where the processor's
-cores do not all share one L3 (a Ryzen X3D), Settings' "Game's cores" (Performance,
+`HYPERION_LOOP_MARGIN_US=<us>` fixes it when measuring. `HYPERION_FRAME_TIMING=0` runs the game's
+frames by classic's 15.6 ms timer, for measuring against it. Where the processor's
+cores do not all share one L3 (a Ryzen X3D), Settings' "Game's cores" (Files and system,
 `gameCores`: Auto, Large cache, Any) holds the game's thread on the cores of the largest, Auto
 once a game has 2,000 units (`PortCoresFit`, `port_workers.cpp`); `HYPERION_CORES=cache`,
 `other` or `any` goes before the setting. In a game of 4,096 units or more
@@ -154,14 +216,17 @@ goes from the first (`playervision.h`): `HYPERION_VISION_AHEAD=0` reads in place
 sprite the draw reads for a replay's viewers past slot 7 every time as well, and writes a
 difference to `hyperion_view_seen.log` (`ViewHxSpriteSeen`, `port_vision.cpp`).
 A drawn frame is one command buffer for the graphics card, and the processor prepares at most
-two frames before the card has drawn them, or the number Settings' "Frames ahead" gives
-(Graphics, `framesAhead`, 1 to 3); `HYPERION_FRAMES_AHEAD=<n>` goes before the setting. With
+two frames before the card has drawn them; `HYPERION_FRAMES_AHEAD=<n>`, 1 to 3, changes that for
+measuring. With
 "Vertical sync" on, no more frames are drawn than the display shows, whatever "Frame rate" asks.
 `engine/tools/hxbench.py` measures builds and these settings on replays.
 With the GPU presenter the menus are Hyperion's own front end (`front-end.md`) unless the
 setting "Hyperion's menus" is off; `HYPERION_FRONT=1` or `0` overrides the setting, and
 `HYPERION_FONT`, `HYPERION_FONT_WIDE`, `HYPERION_FONT_BOLD` and `HYPERION_FONT_MONO` name font
-files to use in place of the ones built in. The front end's checks without a person (`HYPERION_FRONT_SIZE`,
+files to use in place of the ones built in. `HYPERION_MENU_ZOOM` (1 to 1.3) draws the menus as large as
+a handheld's. `HYPERION_TOUCH_MM` is how many pixels of its window a computer takes for a millimetre, for the sizes of
+the touch HUD. `HYPERION_LOW_SCREEN=<width>x<height>` gives a computer a second screen of that size, seen
+through the live channel's `low` alone. The front end's checks without a person (`HYPERION_FRONT_SIZE`,
 `_SNAP`, `_SNAP_AT`, `_SNAP_SCREEN`, `_EXIT`, `_WORLD`, `_SETTINGS`, `_OPEN`) are listed at the top of
 `src117/port/front/port_front.cpp`.
 
@@ -203,12 +268,17 @@ Like `--data`, the option waits for a setting to take its place.
 A game can be played wider than 640x480 (`modules/render.md`): `--view <width>`, or a
 shape such as `--view 16:9`, sets the width in game pixels, rounded to a multiple of 16
 between 640 and 1712 (16:9 is 848, 21:9 is 1120, 32:9 is 1712; a display's own size works
-too, `--view 5120:2160` is 1136). The height stays 480. The view takes that width when a
+too, `--view 5120:2160` is 1136). The height is 480, and more, up to 640, only for a shape
+narrower than 4:3 (`--view 2504:2256` is 640x576). The view takes that width when a
 game starts and goes back to 640x480 for the menus when it ends
 (`src117/port/render/port_view.cpp`, `PortViewSet`). Wider, the map fills the screen, all 480 rows
 of it beside 1.17's console, which sits in the middle with the game's dialogs. A window
 (`HYPERION_WINDOW=windowed`) takes the game's shape, and the menus show in its middle. A
 setting will take the option's place.
+
+`HYPERION_SOUNDS=<n>` plays up to n of the game's sounds at once, 8 to 128, before Settings'
+Sounds at once; `HYPERION_SOUND_LOG=1` logs the most buffers the mixer mixed at once and its
+time, once a second of sound, to `hyperion_front.log` (`modules/data.md`, "Sound").
 
 F5 in a game switches the art between classic and HD, as Remastered's F5 does, blending
 the two over half a second (`hd.fade`; `modules/render.md`); it needs the GPU
@@ -217,9 +287,9 @@ does nothing at all, and a stored `art` is left as it is but not used. Settings'
 own normal, specular and occlusion maps, as Remastered does (`hd.lighting`; `modules/render.md`). Ctrl+F5 (F5 before 2026-10-02) switches the view
 between 640 and the wide width, between two frames: the wide width is `--view`'s, or
 without one the wide View shape last chosen, 16:9's 848 or the display's shape (a
-5120x2160 display gives 1136; 16:9 when the display is no wider than 4:3). Settings' Hotkeys tab can give either another function key
+5120x2160 display gives 1136; 16:9 when the display is 4:3). Settings' Controls tab can give either another function key
 that 1.17 leaves free, and each keeps what it switched to as Settings' Art and View
-shape; a game starts at View shape's width unless `--view` gives one (`front-end.md`, F3
+shape; Settings' View shape does the same at once in a game. A game starts at View shape's size unless `--view` gives one (`front-end.md`, F3
 so far), the display's shape by default since 2026-10-19.
 
 A replay, a game or a saved game can be started from the command line, without the menus
@@ -230,6 +300,8 @@ A replay, a game or a saved game can be started from the command line, without t
                  [--computer-race zerg|terran|protoss|random|<a mod's race>]
     Hyperion.exe --map <file> --ums
     Hyperion.exe --map <file> --rules classic|hyperion
+    Hyperion.exe --map <file> --formations on|off
+    Hyperion.exe --map <file> --pathing classic|hyperion|cells
     Hyperion.exe --map <file> --teams <t,t,...> [--starts <s,s,...>]
     Hyperion.exe --map <file> --ai-levels <l,l,...>
     Hyperion.exe --map <file> --handicaps <p,p,...>
@@ -345,7 +417,9 @@ records: every n frames it selects up to 12 of its units, those last in the unit
 first, and sends them to right-click or move to one of the last units of another player,
 through 1.17's own commands, so that the replay holds commands that name units.
 `--record-orders=<n>,queue` queues those commands (shift), so the units' queues fill to 8
-(hxsuite's `h16_xl1800_queue`, `HX_OPT_ORDER_QUEUE`).
+(hxsuite's `h16_xl1800_queue`, `HX_OPT_ORDER_QUEUE`). `--record-orders=<n>,group` makes every
+other round a group attack on the enemies the player sees (`h16_xl1800_group`,
+`HX_OPT_GROUP_ATTACK`).
 
 `--colour=<slot>:<#rrggbb>[,<slot>:<#rrggbb>...]` gives slots a colour in full RGB at each
 game's start, over what the map gives them (stage G, `src117/port/render/port_teamcolor.cpp`).
@@ -483,19 +557,20 @@ between frames:
 | `looks`, `look {name, rule?, material?, ramp?, images?, units?, clarity?, shine?, glow?, sparkle?, plume?, light?}`, `look_unit {unit, look}`, `looks_save` | the looks (`modules/render.md`, "Looks"): listed, one changed or added, one given to a unit by hand (`"none"` for none, `""` back to the game's), and saved as `looks.json` in the active mod's folder, or the data folder with no mod |
 | `richbases` | in a game with rich bases: the map's read (bases, mains, naturals, distances from each start, shares, sets, chances), the outcome and the units that turned rich (`modules/gameplay.md`, "Rich bases") |
 | `spawn {unit, x, y, player?, count?, attack?: [x, y], move?: [x, y]}` | in a single-player game: units made as the trigger action Create Unit makes them, for any slot of the game, attack-moved or moved when asked, and answered with their indexes in the unit table; when fewer are made than asked, `said` holds what the game put on screen meanwhile, such as "Unit unplaceable!" for a building whose footprint is blocked; the game is marked as changed |
+| `command {x, y, order?, queued?}` | in a single-player game: the selection sent to a point on the ground as the player's click sends it, a right click, or with `order` a `move`, `attack`, `patrol` or an order's number (pathbench's `--group`, a test of formations) |
 | `clear {player}` | in a single-player game: every unit of a slot removed, as the trigger action Remove Unit does (pathbench, between its groups); the game is marked as changed |
-| `units {ids}` | units by their index: each one's type, player, position, order, move target, hit points and its maximum (`hpMax`, at its owner's handicap), shields, energy and paralysis timer, or that it is gone (pathbench); with `{player?, type?, max?}` in place of ids, the first units of a player or type, each with what a mineral field, geyser or refinery holds (`resources`) |
-| `pathstats` | the pathing's shape and its counters: regions, areas, contours, the time the regions took to build, and the region and local searches, those that filled their budget and those that settled for the closest place (`h/port_pathstats.h`) |
+| `units {ids}` | units by their index: each one's type, player, position, order, move target (`to`), its order's point (`at`), hit points and its maximum (`hpMax`, at its owner's handicap), shields, energy and paralysis timer, or that it is gone (pathbench); with `{player?, type?, max?}` in place of ids, the first units of a player or type, each with what a mineral field, geyser or refinery holds (`resources`) |
+| `pathstats` | the game's pathing (`classic` or `hyperion`, and whether it walks in cells), its shape and its counters: regions, areas, contours, the time the regions took to build, and the region and local searches, those that filled their budget and those that settled for the closest place (`h/port_pathstats.h`) |
 | `region {x, y}` | a point's region, the region's group (0x1FFD is not walkable) and its area: a ground unit reaches the points of its own area (pathbench) |
 | `colour {slot, rgb?}` | in a game: a slot's colour in full RGB, `"#rrggbb"` to set it (and its ramp for the 8-bit drawing), `""` to clear it (the ramp staying), none to read it |
 | `reveal` | in a single-player game: the fog off for every player, computers too, as the cheat black sheep wall; for a test's view |
 | `select {x, y, radius?, player?}` | in a single-player game: the slot's units in the square that far round the point (96 unless given) selected by a drag box's rules, its own units without its buildings when there are units, else one unit, to see what a selection draws without the mouse |
 | `hud` | the HUD's data layer (`modules/hud.md`): its values under the HUD format's names, the card's buttons, the console's buttons, the players' board (`players`), and the hits of the design shown |
 | `hud_events {since?}` | the HUD's events after that serial: `game.start`, `select.change`, the alerts, `selection.subgroup`, `selection.page`, `group.recall` and the rest |
-| `hud_press {place, button, group or eye}` | in a game: a press the HUD would make, through 1.17's handler: the card's place 0 to 8, a button by name (`menu`, `terrain`, `diplomacy`, `messaging`, `idle`, `army`, and in a replay `play`, `slower`, `faster`, `tv`, `follow`), a control group 0 to 9, or in a replay a player's eye by slot 0 to 7 |
+| `hud_press {place, button, group or eye}` | in a game: a press the HUD would make, through 1.17's handler: the card's place 0 to 8, a button by name (`menu`, `terrain`, `diplomacy`, `messaging`, `idle`, `army`, and in a replay `play`, `slower`, `faster`, `tv`, `follow`), a control group 0 to 9 (with `"set": true`, made of what is selected), or in a replay a player's eye by slot 0 to 7 |
 | `hud_stats {side?, popup?, page?}` | in a replay or an observer game: the players' stats' side view and popup on or off, and the popup's page 0 to 3, as Shift+F1, F1 and Tab change them (a posted key carries no Shift); answers whether they may show, each view's state, the page, and whether the design places each view |
 | `hud_tip {place}` | in a game: the tooltip of the card's button at place 0 to 8 as a pointer resting on it shows it, the design's or 1.17's bubble; -1 hides it. The game's `snapshot` has no HUD, so capture the window to see it |
-| `press {key or vk, char?}`, `click {x, y, right?, move?}` | a key or a click posted to the game's window as Windows posts one (`port_winmsg.cpp`), so a check drives the front end on Linux as a posted message does on Windows; `key` is a letter or digit, `enter`, `escape`, `tab` or an arrow, and `char` types it too. `move` only moves the pointer there, with no press. A click is marked as a test's (`PORT_TEST_MOUSE`), so a background window started with `HYPERION_TEST_MOUSE=1` takes it; another background window takes none |
+| `press {key or vk, char?}`, `click {x, y, right?, move?}` | a key or a click posted to the game's window as Windows posts one (`port_winmsg.cpp`), so a check drives the front end on Linux as a posted message does on Windows; `key` is a letter or digit, `enter`, `escape`, `tab` or an arrow, and `char` types it too. `move` only moves the pointer there, with no press, and with `"held": true` as with the button down; `phase` `down` or `up` is half a click. A click is marked as a test's (`PORT_TEST_MOUSE`), so a background window started with `HYPERION_TEST_MOUSE=1` takes it; another background window takes none |
 
 While the channel is open, a single-player game keeps running when its window is not
 the active one, so the panel or a tool can be used beside it; 1.17 stops it otherwise, as
@@ -538,7 +613,12 @@ replay's slot records already say where each player started. `--ai-levels` gives
 in the same order, a computer level (`src117/port/gameplay/port_ai.h`): `c` Classic AI,
 1.17's own; `1` to `7` StarCraft II's Very Easy, Easy, Medium, Hard, Harder, Very Hard and
 Elite; `v`, `r` and `i` the Cheater levels, vision, resources and insane, which play as
-Elite and cheat as StarCraft II's do. A level other than Classic plays by Hyperion's rules
+Elite and cheat as StarCraft II's do; `h` Hyperion AI, a command seat (`modules/gameplay.md`),
+which plays with the option `HX_OPT_SEATS` and is named in `hyperion_hxai.log`; `h:<style>`
+gives it a style (`adaptive`, the default, `balanced`, `rush`, `turtle`, `boom`, `tech`, `air`,
+`swarm`, `raider`, and the extremes `fortress`, `horde`, `greed` and `armada`), and
+`HYPERION_HXAI_APM` its actions a minute (600). A level other
+than Classic plays by Hyperion's rules
 with the option `HX_OPT_AI_LEVELS`, and the replay (`AILV`) and the save (`HXAI`) hold each
 slot's level; the skirmish and benchmark set-ups choose them a computer at a time.
 `hyperion_ai.log` names the levels each game played with. `--handicaps` gives each player, in
@@ -561,7 +641,7 @@ map, or a share such as `40%`), `chance` (25, 50, 75 or 100), `fair=off`, `atlea
 `announce=off` (the game's start says nothing of them) and `richseed=map`; and the unit limit,
 Game Options' (`modules/loop.md`, "Caches for large games"), as `units` (`auto` or a count,
 1,700 to 262,144), e.g. `--mutators minerals=x2,gas=endless,workers=8,boost=50`, `--mutators supply=600,units=54400`, `--mutators
-fog=none,build=x0.5,tech=all` or `--mutators rich=radius,radius=64,chance=75`. Any
+fog=none,build=x0.5,tech=all` or `--mutators rich=radius,radius=64,chance=75` (`rich=starts` for the starting bases). Any
 other than 1.17's
 plays by Hyperion's rules with the option `HX_OPT_MUTATORS`, and the replay (`MUTS`) and the
 save (`HXMU`) hold the set; `hyperion_mutators.log` names it.

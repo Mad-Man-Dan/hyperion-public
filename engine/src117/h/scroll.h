@@ -29,4 +29,14 @@ int scroll_get_speed(int *pnRamp);
 bool ScrollAutoTarget(int *pnX, int *pnY);
 bool ScrollWindowActive(void);
 
+// Hyperion: the scroll while the game's frame runs on the tick thread (port_view.h). Begin,
+// before the frame is handed over: false where scroll_update would not take the player's
+// scroll (the window not active, a pause, a trigger's scroll, a drag), else what the steps need
+// in *pIn. End, when the frame is back: the view moved to where the steps took it, and the ramp
+// as they left it; false, and nothing moved, when the frame moved the view itself.
+struct PortTickScrollIn;
+struct PortTickScrollOut;
+bool ScrollTickBegin(PortTickScrollIn *pIn);
+bool ScrollTickEnd(const PortTickScrollIn *pIn, const PortTickScrollOut *pOut);
+
 #endif  // OC117_SCROLL_H

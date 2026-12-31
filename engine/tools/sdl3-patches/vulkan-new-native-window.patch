@@ -1,0 +1,145 @@
+SDL 3.4.16, Vulkan on Android: the window's surface is made again when Android gives it another native
+window, which it does at every return to the app. SDL made it again only when acquiring an image said
+the surface was lost. When the window's size changed too, as when a folding phone is closed and
+opened on its other screen, SDL first made a swapchain on the old surface, failed each frame and never
+came to acquire: a black screen with the game running behind it (2026-12-29, Galaxy Z Fold8 Ultra).
+Applied by tools/build_sdl3.py, after vulkan-keep-memory.patch.
+
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -33,6 +33,9 @@
+ 
+ #include "../SDL_sysgpu.h"
+ #include "../../events/SDL_windowevents_c.h"
++#ifdef SDL_PLATFORM_ANDROID
++#include "../../core/android/SDL_android.h"
++#endif
+ 
+ // Global Vulkan Loader Entry Points
+ 
+@@ -684,6 +687,9 @@
+ 
+     // Window surface
+     VkSurfaceKHR surface;
++#ifdef SDL_PLATFORM_ANDROID
++    void *nativeWindow; // what the surface was made from
++#endif
+ 
+     // Swapchain for window surface
+     VkSwapchainKHR swapchain;
+@@ -9840,6 +9846,15 @@
+     return (WindowData *)SDL_GetPointerProperty(properties, WINDOW_PROPERTY_DATA, NULL);
+ }
+ 
++#ifdef SDL_PLATFORM_ANDROID
++// Hyperion: the window's native window now, NULL while the app is in the background. A surface holds
++// a reference to the one it was made from, so another one never has the same address.
++static void *VULKAN_INTERNAL_NativeWindow(SDL_Window *window)
++{
++    return SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
++}
++#endif
++
+ static bool VULKAN_INTERNAL_OnWindowResize(void *userdata, SDL_Event *e)
+ {
+     SDL_Window *w = (SDL_Window *)userdata;
+@@ -9989,6 +10004,9 @@
+             SDL_free(windowData);
+             return false;
+         }
++#ifdef SDL_PLATFORM_ANDROID
++        windowData->nativeWindow = VULKAN_INTERNAL_NativeWindow(window);
++#endif
+ 
+         Uint32 createSwapchainResult = VULKAN_INTERNAL_CreateSwapchain(renderer, windowData);
+         if (createSwapchainResult == 1) {
+@@ -10085,6 +10103,42 @@
+     SDL_RemoveWindowEventWatch(SDL_WINDOW_EVENT_WATCH_NORMAL, VULKAN_INTERNAL_OnWindowResize, window);
+ }
+ 
++#ifdef SDL_PLATFORM_ANDROID
++// The surface made again from the native window there is now, its swapchain destroyed first.
++// VULKAN_INTERNAL_TRY_AGAIN while there is none.
++static Uint32 VULKAN_INTERNAL_RecreateSurface(
++    VulkanRenderer *renderer,
++    WindowData *windowData)
++{
++    SDL_VideoDevice *videoDevice = SDL_GetVideoDevice();
++    Uint32 result = VULKAN_INTERNAL_TRY_AGAIN;
++
++    windowData->needsSurfaceRecreate = true;
++    windowData->needsSwapchainRecreate = true;
++    VULKAN_INTERNAL_DestroySwapchain(renderer, windowData);
++    if (windowData->surface != VK_NULL_HANDLE) {
++        renderer->vkDestroySurfaceKHR(renderer->instance, windowData->surface, NULL);
++        windowData->surface = VK_NULL_HANDLE;
++    }
++    windowData->nativeWindow = NULL;
++
++    Android_LockActivityMutex();
++    void *nativeWindow = VULKAN_INTERNAL_NativeWindow(windowData->window);
++    if (nativeWindow != NULL) {
++        if (videoDevice->Vulkan_CreateSurface(videoDevice, windowData->window, renderer->instance, NULL, &windowData->surface)) {
++            windowData->nativeWindow = nativeWindow;
++            windowData->needsSurfaceRecreate = false;
++            result = true;
++        } else {
++            windowData->surface = VK_NULL_HANDLE;
++            result = false;
++        }
++    }
++    Android_UnlockActivityMutex();
++    return result;
++}
++#endif
++
+ static Uint32 VULKAN_INTERNAL_RecreateSwapchain(
+     VulkanRenderer *renderer,
+     WindowData *windowData)
+@@ -10110,7 +10164,23 @@
+ #else
+     VULKAN_INTERNAL_DestroySwapchainImage(renderer, windowData);
+ #endif
++#ifdef SDL_PLATFORM_ANDROID
++    if (windowData->needsSurfaceRecreate || VULKAN_INTERNAL_NativeWindow(windowData->window) != windowData->nativeWindow) {
++        Uint32 surfaceResult = VULKAN_INTERNAL_RecreateSurface(renderer, windowData);
++        if (surfaceResult != true) {
++            return surfaceResult;
++        }
++    }
++    Uint32 swapchainResult = VULKAN_INTERNAL_CreateSwapchain(renderer, windowData);
++    if (swapchainResult != true) {
++        // the native window may be gone since: the next frame starts from a new surface
++        windowData->needsSurfaceRecreate = !swapchainResult;
++        windowData->needsSwapchainRecreate = true;
++    }
++    return swapchainResult;
++#else
+     return VULKAN_INTERNAL_CreateSwapchain(renderer, windowData);
++#endif
+ }
+ 
+ static bool VULKAN_WaitForSwapchain(
+@@ -10174,6 +10244,14 @@
+         return true;
+     }
+ 
++#ifdef SDL_PLATFORM_ANDROID
++    // A new native window comes with every return to the app, and a resize with it asks for a
++    // swapchain alone
++    if (VULKAN_INTERNAL_NativeWindow(window) != windowData->nativeWindow) {
++        windowData->needsSurfaceRecreate = true;
++        windowData->needsSwapchainRecreate = true;
++    }
++#else
+     if (windowData->needsSurfaceRecreate) {
+         SDL_VideoDevice *videoDevice = SDL_GetVideoDevice();
+         SDL_assert(videoDevice);
+@@ -10191,6 +10269,7 @@
+             SET_STRING_ERROR_AND_RETURN("Failed to recreate Vulkan surface!", false);
+         }
+     }
++#endif
+ 
+     // If window data marked as needing swapchain recreate, try to recreate
+     if (windowData->needsSwapchainRecreate) {

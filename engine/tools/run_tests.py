@@ -10,7 +10,7 @@ pass. The tests:
   huds       every built-in HUD design passes Hyperion's own check (--hud-check)
   maps       a map written here from nothing passes the map check (--hxm-check), and compiles
              to the same classic map twice (--hxm-compile)
-  mods       every built-in mod's JSON reads; with --game, each also passes --mod-check against
+  mods       every built-in mod's and game type's JSON reads; with --game, each also passes --mod-check against
              that StarCraft
 
 The replay comparisons that keep the game the same as the original need the game's files and
@@ -124,10 +124,14 @@ def test_maps(a):
 
 
 def test_mods(a):
-    folder = os.path.join(ENGINE, "mods")
-    bad, mods = [], sorted(d for d in os.listdir(folder) if os.path.isdir(os.path.join(folder, d)))
+    bad, where = [], {}
+    for kind in ("mods", "modes"):
+        for d in os.listdir(os.path.join(ENGINE, kind)):
+            if os.path.isdir(os.path.join(ENGINE, kind, d)):
+                where[d] = os.path.join(ENGINE, kind, d)
+    mods = sorted(where)
     for m in mods:
-        for root, _, names in os.walk(os.path.join(folder, m)):
+        for root, _, names in os.walk(where[m]):
             for n in names:
                 if n.endswith(".json"):
                     p = os.path.join(root, n)

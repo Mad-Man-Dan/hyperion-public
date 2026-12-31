@@ -260,6 +260,10 @@ void PortLightImage(unsigned int nImage, int nMapX, int nMapY) {
   g_pass.push_back({g_anIndex[nImage], nMapX, nMapY});
 }
 
+bool PortLightImageGives(unsigned int nImage) {
+  return nImage < IMAGES && g_anIndex[nImage] >= 0;
+}
+
 void PortLightsEnd(void) {
   g_done.swap(g_pass);
   g_nScrollX = glScrollPixelX;
@@ -267,6 +271,22 @@ void PortLightsEnd(void) {
 }
 
 // ---------------------------------------------------------------------------
+
+int PortLightsReach(void) {
+  Read();
+  float fReach = 0.0f;
+  for (const Entry &e : g_table)
+    if (e.fRadius > fReach)
+      fReach = e.fRadius;
+  return static_cast<int>(fReach + 0.999f);
+}
+
+int PortLightImageReach(unsigned int nImage) {
+  Read();
+  if (nImage >= IMAGES || g_anIndex[nImage] < 0 || static_cast<size_t>(g_anIndex[nImage]) >= g_table.size())
+    return 0;
+  return static_cast<int>(g_table[g_anIndex[nImage]].fRadius + 0.999f);
+}
 
 int PortLightsFrame(PortLightGpu *pOut, int nMax) {
   if (gwGameMode != 3 || !g_bRead)

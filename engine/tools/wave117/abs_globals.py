@@ -89,7 +89,8 @@ ORACLE_CRT_DATA = {"___isa_available": ("___oc_isa_oracle", "__isa_available")}
 # Hyperion: the same names as an AMD64 link spells them (set_x64)
 LINK_OWNED_X64 = {"_fltused", "__isa_available", "??_7type_info@@6B@",
                   "__security_cookie", "_tls_index", "__ImageBase",
-                  "_Init_thread_epoch"}  # VS 2015 on: thread-safe static locals
+                  "_Init_thread_epoch",  # VS 2015 on: thread-safe static locals
+                  "__tls_guard"}  # a thread_local with a constructor
 ORACLE_CRT_DATA_X64 = {"__isa_available": ("__oc_isa_oracle", "__isa_available")}
 X64 = False
 

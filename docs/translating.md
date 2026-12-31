@@ -40,7 +40,7 @@ msgstr "Sprache"
 ## Trying a translation
 
 Build Hyperion (`python engine/tools/build_engine_x64.py`, `engine/README.md`): each build
-compiles the `.po` files in. In Settings, Interface, set Language and start Hyperion again. A
+compiles the `.po` files in. In Settings, Menus and language, set Language and start Hyperion again. A
 text with a broken slot or choice list is left out of the build and shows the
 English; `python engine/tools/locale_catalog.py check` names each one, and
 `python engine/tools/locale_catalog.py report` counts what each language lacks.

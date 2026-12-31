@@ -241,6 +241,8 @@ def _size(body: bytes, i: int, sizes: list[int]) -> int:
         return body[i + 1] * 4 + 2
     if op == 0x8C:  # a chunk of Hyperion's selection (net_cmds.h, NET_CMD_SELECT_CHUNK)
         return body[i + 1] * 4 + 3
+    if op == 0x8E:  # a chunk of a group attack (NET_CMD_GROUP_ATTACK)
+        return body[i + 1] * 4 + 7
     if op in WIDE_ID_SIZES:
         return WIDE_ID_SIZES[op]
     return sizes[op] if op < len(sizes) else 0

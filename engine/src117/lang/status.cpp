@@ -317,6 +317,7 @@ void status_load_console() {
   if (!PortConsoleModArt(gPlayback != 0 ? 3 : PortConsoleRace(), &sgConsoleArt))
     alloc_load_bmp(szFile, &sgConsoleArt, 0, const_cast<char *>(OC_STATUS_FILE),
                    0xCF);
+  PortConsoleArtTall(&sgConsoleArt);  // Hyperion: at the foot of a taller view
   cursor_set_console_offset(&sgConsoleArt);
   // Hyperion: the HD frame's console and its layout (port_console.cpp, R4f)
   PortConsoleArtLoaded(sgConsoleArt.pPixels, sgConsoleArt.nWidth, sgConsoleArt.nHeight,

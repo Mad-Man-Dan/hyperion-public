@@ -86,7 +86,7 @@ machine needs its own ports, and is then found by address rather than by the bro
 | `src117/port/lan/port_qr.cpp` | a QR code for the join card's address, byte mode, level L, versions 1 to 5, the best-scoring mask | `QrMatrix` |
 | `src117/port/lan/port_instance.cpp` | the single-instance lock, scoped to one data folder, so seats with their own `--data` run side by side | `PortCheckForOtherInstances` |
 | `engine/web/lan/`, `engine/web/play/` | the page the room serves (its steps: join, choose, lobby, watch, play, spectate) and the page that runs the WebAssembly build (the files setup, the browser's storage, the canvas) | `connect`, `hello`, `heard`, `tabHeard`, `tabFollow`, `setRoute` in `join.js` |
-| `engine/tools/fetch_webrtc.py`, `build_webrtc.py` | the streamed seat's libraries at pinned versions and checksums, and the static x64 Windows build of them | libdatachannel 0.24.6, Mbed TLS 3.6.7, Opus 1.5.2, OpenH264 2.6.0, nv-codec-headers 13.1.15.0 |
+| `engine/tools/fetch_webrtc.py`, `build_webrtc.py` | the streamed seat's libraries at pinned versions and checksums, and the static x64 Windows build of them | libdatachannel 0.24.6, Mbed TLS 3.6.8, libSRTP 2.8.3, Opus 1.5.2, OpenH264 2.6.0, nv-codec-headers 13.1.15.0 |
 
 ## How it works
 
@@ -151,8 +151,8 @@ its seat's colour.
 
 **Starting a match.** `Launch` checks the seats, makes a game id and a token, creates the match's
 `LanRelay`, and sends the first person's seat the map as a `ROOM_FILE` and a `launch` naming the
-relay, the token, the game, the map, the type, the speed, the rules and who sits where, each
-seat with its race and handicap. That seat is the
+relay, the token, the game, the map, the type, the speed, the rules, StarCraft or Brood War
+(`expansion`, Brood War when missing) and who sits where, each seat with its race and handicap. That seat is the
 creator; the others get their `launch` once the relay reports the game made. Each Hyperion then
 plays 1.17's own steps itself (`PortLaunchNetGame`): the creator does what Create Game's Ok does
 (`PortCreateNetGame`), the others what Join's Ok does over the one game the provider lists, and in

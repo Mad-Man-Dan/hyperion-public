@@ -43,11 +43,14 @@ enum { MUTATOR_TECH_CLASSIC, MUTATOR_TECH_ALL, MUTATOR_TECH_NO_UPGRADES, MUTATOR
 int MutatorTechOf(void);
 
 // Rich bases (port_richbases.h): which bases may turn rich, past the naturals, outside a radius
-// round every start (which was the middle ground until 0.6.21), the farthest only, or every
-// mineral field and geyser; the rules of the roll, one roll a set of bases that mirror each
+// round every start (which was the middle ground until 0.6.21), the farthest only, every
+// mineral field and geyser, or the bases the players start at; the rules of the roll, one roll a set of bases that mirror each
 // other, at least one base rich, and the same bases in every game on a map; and the trip a rich
 // resource gives, StarCraft II's.
-enum { MUTATOR_RICH_OFF, MUTATOR_RICH_NATURALS, MUTATOR_RICH_RADIUS, MUTATOR_RICH_FAR, MUTATOR_RICH_EVERY };
+enum { MUTATOR_RICH_OFF, MUTATOR_RICH_NATURALS, MUTATOR_RICH_RADIUS, MUTATOR_RICH_FAR, MUTATOR_RICH_EVERY,
+       MUTATOR_RICH_STARTS };
+// Whether the choice rolls: the others turn the same bases rich every time.
+inline bool MutatorRichRolls(int nRich) { return nRich >= MUTATOR_RICH_NATURALS && nRich <= MUTATOR_RICH_FAR; }
 // MUTATOR_RICH_QUIET: the game's start does not say which bases turned rich (0.6.21; a rule of
 // its own so the sets before it, which said, still do)
 enum { MUTATOR_RICH_FAIR = 1, MUTATOR_RICH_AT_LEAST_ONE = 2, MUTATOR_RICH_SAME_MAP = 4, MUTATOR_RICH_QUIET = 8 };

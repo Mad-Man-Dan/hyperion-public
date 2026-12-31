@@ -224,7 +224,7 @@ void CUnit::DispatchHallucinate()
     while (nTries != 0) {
       --nTries;
       CUnit *pClone =
-          reinterpret_cast<CUnit *>(Hallucinate(reinterpret_cast<intptr_t>(pOrderTarget), 0, bPlayer));
+          reinterpret_cast<CUnit *>(Hallucinate(reinterpret_cast<intptr_t>(pOrderTarget.v), 0, bPlayer));
       if (pClone == NULL)
         break;
       if (!pClone->sub_430FA0()) {

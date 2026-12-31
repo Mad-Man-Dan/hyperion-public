@@ -14,6 +14,7 @@
 #include "platform.h"   // ours: BOOL/BYTE/WORD/DWORD + <stddef.h> for offsetof
 #include "pos.h"        // Hyperion: upos_t, spos_t (stage E)
 #include "typelimits.h"  // Hyperion: order_id_t and the other ids
+#include "unitrefs.h"     // Hyperion: UnitRef, the fields a death clears
 
 // Not included here: unittypes.h. Nothing in this header uses UNI_T_*, and pulling it in
 // made the header unsafe to include in a TU that also sees the reference tree's
@@ -28,6 +29,7 @@
 // needs CSprite complete, CImage.cpp's CUnit::CreateOverlay body, gets it from the headers
 // that TU already includes.
 class CSprite;
+class CImage;  // Hyperion: UpdatePrimaryQuiet
 
 // The formation context CUnit::sub_49C5A0 fills in. Taken by pointer only, so a forward
 // declaration keeps this header standalone; the definition is in src117/h/select.h, which
@@ -137,7 +139,7 @@ public:
   //          it a pointer's size and alignment on x64; on x86 it is the same four bytes.
   union {
     /*0x14*/ BYTE     _unmapped_14[0x04];
-    /*0x14*/ CUnit   *_unmapped_14_width;
+    /*0x14*/ UnitRef<UNIT_REF_MOVE_TARGET> _unmapped_14_width;
   };
   //   +0x18 / +0x1A  wNextWaypointX / wNextWaypointY, a waypoint pair in the same movement
   //          cluster as +0x10's move target. CUnit::Stop stores the clipped move target back
@@ -250,7 +252,7 @@ public:
   //          in both DispatchWatchTarget and DispatchIgnoreMove, and the loaded dword is
   //          then passed as the CUnit * argument to CanTarget and SetDestination_CUnit. A
   //          dword load, a null guard, and consumption AS a CUnit by two callees.
-  /*0x5C*/ CUnit   *pOrderTarget;
+  /*0x5C*/ UnitRef<UNIT_REF_ORDER_TARGET> pOrderTarget;
   order_target_t OrderTarget() const {  // Hyperion
     order_target_t t;
     t.pt = orderTargetPos;
@@ -304,7 +306,7 @@ public:
   //          [esi+7Ch], 0h, on the arm where the unit has arrived and the order ends. A
   //          write-only dword store of an immediate 0 fixes the width at 4 and leaves the
   //          type undiscriminated; DWORD is the store, not a claim.
-  /*0x7C*/ DWORD_PTR    dwUnion7C;
+  /*0x7C*/ UnitRefOf<UNIT_REF_7C, DWORD_PTR> dwUnion7C;
   //   +0x80  pUnion80  named for the offset: more than one subsystem reads this dword as
   //          more than one thing. ExitTransport dereferences it at +0x0C, +0x54, +0xDC and
   //          three more exactly as `this` is, and EnterTransport names it outright, storing
@@ -313,7 +315,7 @@ public:
   //          (CancelBuild, DispatchConstructBuilding, DispatchPlaceAddon) as the addon or
   //          building link. Three readings, one slot; name the arms when a body derives the
   //          whole union.
-  /*0x80*/ CUnit   *pUnion80;
+  /*0x80*/ UnitRef<UNIT_REF_80> pUnion80;
   //   +0x84  bQueuedOrderCount  a BYTE counter of queued orders, named by the arithmetic.
   //          Five bodies in CUnitOrder.cpp move it, each guarded by the same test that the
   //          order being added or removed has an order_highlight entry (cmp word ptr
@@ -485,13 +487,16 @@ public:
   //          carrier into a freshly created FIGHTER's +0xC0, and
   //          HangarConstructionFinished reads the carrier's own +0xC0 as the head of the
   //          hangar list. Same 4 bytes, same width.
+  // Hyperion: every arm that holds a unit is a UnitRef (unitrefs.h), so a write through any of
+  // them tells the references' index: RemoveUnitReferences clears this slot whichever arm
+  // wrote it.
   union {
-    /*0xC0*/ CUnit *pPowerup;
-    /*0xC0*/ CUnit *pHangarParent;
+    /*0xC0*/ UnitRef<UNIT_REF_C0> pPowerup;
+    /*0xC0*/ UnitRef<UNIT_REF_C0> pHangarParent;
     // DetachAddon loads this arm as the attached unit, invokes a CUnit member through it
     // and clears it. The neutral alias is kept for sub_437290, whose equality test proves
     // only a CUnit * relation, not which mutually exclusive role owns the slot.
-    /*0xC0*/ CUnit *pAddon;
+    /*0xC0*/ UnitRef<UNIT_REF_C0> pAddon;
     // The carrier side of the same slot, and the reason the note above says
     // HangarConstructionFinished reads the CARRIER's own +0xC0 as the head of the hangar
     // list: that body does mov eax, dword ptr [edi+0C0h] (edi = the carrier), stores it into
@@ -500,8 +505,8 @@ public:
     // corroborates: it starts its docked walk at [ecx+0C0h] and then follows pHangarNext,
     // pairing this head with the bHangarCount at +0xC8. A fighter's own +0xC0 is
     // pHangarParent above, and a carrier is never itself docked, so the arms are exclusive.
-    /*0xC0*/ CUnit *pHangarDockedHead;
-    /*0xC0*/ CUnit *pUnionC0;
+    /*0xC0*/ UnitRef<UNIT_REF_C0> pHangarDockedHead;
+    /*0xC0*/ UnitRef<UNIT_REF_C0> pUnionC0;
     // A Vulture's (types 0x02 and 0x13) spider mines: CUnit::sub_425710 sets
     // the byte to 3 for exactly those two types.
     /*0xC0*/ BYTE   bSpiderMineCount;
@@ -545,8 +550,8 @@ public:
   //          the dword arm wraps a struct holding the byte arms, and the static_asserts at
   //          the bottom are what prove the offsets stayed put.
   union {
-    /*0xC8*/ CUnit   *pUnionC8_SavedOrderTarget;
-    /*0xC8*/ CUnit   *pHangarPrev;
+    /*0xC8*/ UnitRef<UNIT_REF_C8> pUnionC8_SavedOrderTarget;
+    /*0xC8*/ UnitRef<UNIT_REF_C8> pHangarPrev;
     struct {
       union {
         /*0xC8*/ tech_id_t bTechType;  // Hyperion: 16 bits on x64
@@ -595,7 +600,7 @@ public:
   //          resource, counted up and down but not separable from a flag. A worker's own
   //          slot holds the resource pointer, the fifth reading and why the union exists.
   union {
-    /*0xD0*/ CUnit   *pUnionD0;
+    /*0xD0*/ UnitRef<UNIT_REF_D0> pUnionD0;
     /*0xD0*/ CSprite *pPowerTemplate;   // a pylon's arm of the same slot
     struct {
       /*0xD0*/ WORD wResourceAmount;
@@ -686,7 +691,7 @@ public:
   //          PathMoveToLegal, GetCollisionUnit, IsTargetInWeaponRange and
   //          sai_path_can_reach_target read it). The meaning of each bit is not derived.
   /*0xE8*/ DWORD    dwUnionE8;   // see the +0xE2 note above -- cleared, never read
-  /*0xEC*/ DWORD_PTR    dwUnionEC;
+  /*0xEC*/ UnitRefOf<UNIT_REF_EC, DWORD_PTR> dwUnionEC;
   //   +0xF0 / +0xF4  the cloak/burrow link, a prev/next pair derived together because
   //          neither slot is nameable alone. The head is 0x665D40 and the two bodies that
   //          maintain it fix which is which: sub_4340D0 prepends, writing the old head into
@@ -713,8 +718,8 @@ public:
     };
   };
   union {
-    /*0xFC*/ CUnit *pRallyUnit;
-    /*0xFC*/ CUnit *pPsiLinkNext;        // same type, same slot, other list
+    /*0xFC*/ UnitRef<UNIT_REF_RALLY> pRallyUnit;
+    /*0xFC*/ UnitRef<UNIT_REF_RALLY> pPsiLinkNext;        // same type, same slot, other list
   };
   //   +0x100  pPath  the unit's sai_path pointer, a dword at every site: sub_42C790 tests
   //          it whole and then flags the struct it points at (or byte ptr [eax+18h], 1),
@@ -772,7 +777,7 @@ public:
   /*0x11B*/ BYTE    _unmapped_11B;
   // IrradiateProc consumes these as the source unit and source-player value
   // when it forwards periodic damage; UnitApplyIrradiate writes the same pair.
-  /*0x11C*/ CUnit  *pIrradiateSource;
+  /*0x11C*/ UnitRef<UNIT_REF_IRRADIATE> pIrradiateSource;
   /*0x120*/ BYTE    bIrradiatePlayer;
   // A player mask: CBullet::Damage ORs in 1 << bPlayer and ApplyRestoration
   // clears it. That clear only schedules like the oracle through a scalar name.
@@ -1429,6 +1434,15 @@ public:
   void RunBGOrders();                 // 0x439310 (124 B)
   // 0x43A720 (78 B). Nullary the same way; recurses on its subunit.
   void UpdatePrimary();
+  // Hyperion: the step in two parts (cells.h): the quiet part of it, as far as the stage
+  // returned, and the rest from a stage on
+  int UpdatePrimaryQuiet(CImage **ppImage, bool *pbScript, bool *pbFlash, bool *pbView);
+  void UpdatePrimaryFrom(int nStage, CImage *pImage, bool bScript);
+  bool StepQuiet();
+  // Hyperion: whether its attack target is worth looking for ahead (cells.h)
+  bool SearchesAhead() const;
+  bool OrdersQuiet() const;
+  bool BGOrdersQuiet() const;
   // 0x438EF0 (1048 B). Step every used unit once per frame. Static and nullary:
   // its one call site loads no ECX and discards EAX.
   static
@@ -2284,13 +2298,13 @@ public:
   BOOL IntersectsType(WORD wType, spos_t x, spos_t y);   // 0x42E360 (151 B)
   BOOL IntersectsTypeAt(upos_t wX, upos_t wY, int nType, upos_t wOtherX, upos_t wOtherY);
 
-  int  sub_42E6C0(int nArg0, int nArg1, mpoint_t *pOut);  // 0x42E6C0 (738 B); Hyperion: map points
+  int  PredictMovement(int nArg0, int nArg1, mpoint_t *pOut);  // 0x42E6C0 (738 B); Hyperion: map points
   BOOL SetPathScript(BYTE bArg0);   // 0x42E9B0 (86 B), ECX unread, class-prefixed
   intptr_t  sub_42EAB0(mpoint_t pt);     // 0x42EAB0 (313 B), the point by value
 
   // Callee-only, so a caller here thunks the member spelling gen expects.
   intptr_t  GetUnitsInRectangle(int nArg0, int nArg1);  // 0x421DC0 (910 B)
-  intptr_t  sub_4217F0(int nArg0, int nArg1);           // 0x4217F0 (1002 B)
+  intptr_t  GetUnitsInMoveSweep(int nArg0, int nArg1);           // 0x4217F0 (1002 B)
   intptr_t  sub_421C80(int nArg0, int nArg1);           // 0x421C80 (309 B)
   BOOL sub_48EE40(int nArg0);                      // 0x48EE40 (202 B)
   void PathOneStep(point16_t ptA, point16_t ptB);   // 0x48EF10 (183 B): slots read only as
@@ -2622,10 +2636,15 @@ public:
   // (ret 0Ch), sub_442BC0 taking a search radius and FindNearestInRect a pointer to the
   // search area, both returning the unit found. The filter type is spelled inline rather
   // than through CUnitSearches.h's typedef so this header stays includable on its own.
-  CUnit *sub_442BC0(int nRange, BOOL (__fastcall *pFilter)(CUnit *, CUnit *), CUnit *pUnit);
+  // Hyperion: nClass names the classes the filter takes alone, 0 for any unit, nAlso the
+  // distance within which it takes a unit of any kind, or FIND_ALSO_RECT, and nOwner the one
+  // owner of those, or -1 (findclass.h)
+  CUnit *sub_442BC0(int nRange, BOOL (__fastcall *pFilter)(CUnit *, CUnit *), CUnit *pUnit, int nClass = 0,
+                    int nAlso = 0, int nOwner = -1);
   // Hyperion: the area is a box of map positions, typed so that every
   // caller's box is checked
-  CUnit *FindNearestInRect(const mrect_t *pSearchData, BOOL (__fastcall *pFilter)(CUnit *, CUnit *), CUnit *pUnit);
+  CUnit *FindNearestInRect(const mrect_t *pSearchData, BOOL (__fastcall *pFilter)(CUnit *, CUnit *), CUnit *pUnit,
+                           int nClass = 0, int nAlso = 0, int nOwner = -1);
 
   // oracle 0x437060 (125 B), oracle TU CUnitMedic.cpp, unported. Thiscall with one pushed
   // dword; both operands are dereferenced as CUnit *. BOOL from the callers -- three of the

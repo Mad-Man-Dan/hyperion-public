@@ -601,7 +601,8 @@ void ThemeGroup(int *pnTheme, ThemeCustom *pCustom, bool bLive)
         g_nFocus = FOCUS_NONE;
       }
       b.d.layout.sizing.width = Grow();
-      b.d.layout.sizing.height = Fixed(Sc(44));
+      const bool bBig = UiZoomNow() > 1.001f;  // a small screen's
+      b.d.layout.sizing.height = Fixed(Sc(bBig ? 58.0f : 44.0f));
       b.d.layout.padding = Pad(Fs(10), Fs(10), 0, 0);
       b.d.layout.childGap = Gap(Fs(10));
       b.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
@@ -609,7 +610,7 @@ void ThemeGroup(int *pnTheme, ThemeCustom *pCustom, bool bLive)
       Open(b);
       Swatch(k < ThemePresets() ? ThemePreset(k) : *pCustom, 16, 26);
       const char *pszName = k < ThemePresets() ? ThemePresetName(k) : PortText("Custom");
-      Text(pszName, UI_FACE_TEXT, FitSize(b, pszName, UI_FACE_TEXT, Fs(16), 0.0f, Fs(10), Sc(16 * 3) + UiPx(Fs(10))),
+      Text(pszName, UI_FACE_TEXT, FitSize(b, pszName, UI_FACE_TEXT, Fs(bBig ? 21.0f : 16.0f), 0.0f, Fs(10), Sc(16 * 3) + UiPx(Fs(10))),
            0.0f, bOn || bHot ? kScInkHi : kScInkButton);
       Close();
     }

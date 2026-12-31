@@ -34,6 +34,10 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <signal.h>
+#if defined(__ANDROID__)
+#include <unistd.h>
+extern "C" void SDL_SetMainReady(void);
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -246,6 +250,13 @@ static int HyperionMain(const std::vector<std::string> &argv)
          pOptions->szInstall[0] != 0 ? " --install " : "", pOptions->szInstall,
          pOptions->szInstallFolder[0] != 0 ? " --install-folder \"" : "", pOptions->szInstallFolder,
          pOptions->szInstallFolder[0] != 0 ? "\"" : "");
+#if defined(__ANDROID__)
+  if (!HaveGameFiles(game))
+    Fail("game files", "Hyperion needs your own StarCraft's files. Connect this device to a computer by USB, choose File "
+         "transfer on it, and copy them into Android/data/dev.hyperionhq.hyperion/files/StarCraft. From StarCraft: "
+         "Remastered, copy .build.info and the Data folder. From a classic StarCraft, copy StarDat.mpq, BrooDat.mpq, "
+         "StarCraft.mpq, BroodWar.mpq, patch_rt.mpq and Local.dll. Then start Hyperion again.");
+#endif
   if (!HaveGameFiles(game))
     Fail("game files", "Hyperion needs StarCraft's files: install StarCraft from Battle.net (free), which Hyperion "
          "finds by itself, or start Hyperion by itself and choose a StarCraft folder that has StarDat.mpq "
@@ -307,6 +318,11 @@ int main(int argc, char **argv)
   PortStartupBegin();
 #if defined(__APPLE__)
   PortPosixKeepRunning();
+#elif defined(__ANDROID__)
+  SDL_SetMainReady();  // main is this one, not SDL's macro for it
+  // an app starts in the system's root folder
+  if (const char *pszFolder = getenv("HYPERION_APP_FOLDER"))
+    chdir(pszFolder);
 #endif
   return HyperionMain(std::vector<std::string>(argv, argv + argc));
 }

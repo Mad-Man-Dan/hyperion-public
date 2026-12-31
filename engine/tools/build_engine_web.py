@@ -51,7 +51,8 @@ PORT = ["-std=c++20"] + COMMON + ["-DOC_WITH_HELD", "-I" + OUT, "-I" + os.path.j
                                   "-I" + os.path.join(bel.CASCLIB, "src"), "-DCASCLIB_NO_AUTO_LINK_LIBRARY",
                                   "-I" + bel.DRLIBS, "-I" + os.path.join(bel.LIBWEBP, "src"),
                                   # Luau's C API, for a mod's scripts (port_modlua.cpp)
-                                  "-I" + os.path.join(bel.LUAU, "VM", "include")]
+                                  "-I" + os.path.join(bel.LUAU, "VM", "include"),
+                                  "-I" + os.path.join(bel.LUAU, "Common", "include")]
 THIRD = [f for f in bel.THIRD if f != "-fPIC"] + ["-sMEMORY64=1"]
 # what the web build leaves out of tus.txt's list
 NOT_BUILT = []

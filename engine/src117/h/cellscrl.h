@@ -11,6 +11,9 @@
 
 #include "platform.h"
 
+// Hyperion: the scroll's limit down made again for the view's height (port_view.cpp).
+void cell_scroll_bottom(void);
+
 // 0x40AA90 (171 B). Nullary; it ends in a tail jump to gamemap_force_redraw.
 void cell_draw_background();
 

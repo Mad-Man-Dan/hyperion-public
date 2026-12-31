@@ -64,7 +64,7 @@
     else if (u.fog === 2) out.push('no fog of war');
     if (u.build !== undefined && u.build !== 100) out.push('build time ' + share(u.build));
     if (u.tech) out.push(['', 'all researched', 'no upgrades', 'no research'][u.tech] || '');
-    if (u.rich === 4) out.push('every base rich' + ((u.richRules || 0) & 8 ? ', not announced' : ''));
+    if (u.rich === 4 || u.rich === 5) out.push((u.rich === 4 ? 'rich resources everywhere' : 'rich starting bases') + ((u.richRules || 0) & 8 ? ', not announced' : ''));
     else if (u.rich) {
       var rules = u.richRules === undefined ? 3 : u.richRules;
       var radius = u.richRadius === undefined ? 48 : u.richRadius;

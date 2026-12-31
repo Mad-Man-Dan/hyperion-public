@@ -79,7 +79,7 @@ struct path_search_t {
   /*0x004*/ mpoint_t  ptStart;
   /*0x008*/ mpoint_t  ptGoal;
   // The unit that blocked the walk and the box it was blocked in, which
-  // sub_491C10, the local search, stores.
+  // LocalPathAdvance, the local search, stores.
   /*0x00C*/ CUnit    *pBlocker;
   /*0x010*/ mrect_t   rcBlock;
   // Starts as ptGoal, copied as one dword, and advances as the search walks.
@@ -138,7 +138,7 @@ OC_X86_LAYOUT(offsetof(path_search_t, nQueuePeak) == 0x168,
               "path_search_t.nQueuePeak");
 
 // 0x491210 and 0x4919B0, ECX in and their one caller reading 32-bit EAX; both
-// tail-jump into sub_491C10, which decides the return.
+// tail-jump into LocalPathAdvance, which decides the return.
 BOOL sub_491210(path_search_t *pSearch);
 BOOL sub_4919B0(path_search_t *pSearch);
 

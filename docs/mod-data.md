@@ -976,12 +976,14 @@ replay nor the fingerprint has their files.
 
 A mod whose `mod.json` says `"kind": "mode"` is a game mode: a way of playing that the player
 picks for a game, with settings of its own, and whose scripts run the game from the first frame.
-`engine/mods/survival/` is one. A mode mod may hold its records, scripts, looks and language
+Hyperion's own Defense is one (`engine/modes/defense/`): it is read from the data folder's `modes\`
+in place of `mods\`, so it is a game type like the classic ones and not on the Mods screen, and is
+otherwise what any mode mod is. A mode mod may hold its records, scripts, looks and language
 files in its own folder beside `mod.json` with `"data": "./"`, so nothing is nested.
 
     {
-      "id": "survival",
-      "name": "Survival",
+      "id": "defense",
+      "name": "Defense",
       "kind": "mode",
       "data": "./",
       "mode": { ... }
@@ -1044,7 +1046,7 @@ name as the set-up writes it, in any case: `"melee"`, `"free for all"`, `"one on
 Melee. `name` and `tag` are language keys like the rest of the mode's words,
 `mode/<id>/game_type/name` and `/tag`.
 
-    "game_type": { "name": "Survival", "tag": "Survival", "plays": "melee" }
+    "game_type": { "name": "Defense", "tag": "Defense", "plays": "melee" }
 
 A setting is a `choice`, a `toggle`, a `number`, a `list` of things to turn off, or a `seed`:
 
@@ -1057,8 +1059,9 @@ first choice, false, the `min`, nothing turned off, 0); a number takes `min`, `m
 `unit`. Three fields name functions of the mode's scripts, which the set-up calls as the player
 changes things: `effect(value, values)` gives a line about what the value does, `read(value, map)`
 one about the map chosen, and `shown(values)` whether the setting is shown at all. They run apart
-from any game and may read nothing but their arguments. A setting whose `shown` is always false
-is one no player sees and a tool sets, as Survival's `start_wave` is: the command line
+from any game and may read nothing but their arguments. A line may be a key of the mode's language
+files, or `{text = key, values = {...}}`, as `hx.message` takes them. A setting whose `shown` is always false
+is one no player sees and a tool sets, as Defense's `start_wave` is: the command line
 (`--mode-settings start_wave=12`, or `--mode-settings @<file.json>` for a whole object) and the
 mode record carry it like any other, so a game that starts part-way still plays and replays the
 same.
@@ -1159,7 +1162,7 @@ everything under Scripts, above, a mode has:
 | `hx.release(units)` | gives them back to the computer |
 | `hx.cast(u, order, target)` · `hx.cast(u, order, x, y)` | the unit casts the order as its card's button would: the energy is taken, the animation plays, the blocks run. False when it cannot |
 | `hx.win(players)` · `hx.lose(players)` | those players win or lose, as a trigger's Victory and Defeat do |
-| `hx.message(text)` · `hx.message(text, players)` | a line on the message line, for everyone or for those players |
+| `hx.message(text)` · `hx.message(text, players)` · `hx.message(key, {values = {...}, players = {...}})` | a line on the message line, for everyone or for those players; a language key's `%s` and `%d` are taken by the values in order. A value may be a key under `mode/<mod>/` itself, or a line of its own, `{text = key, values = {...}}` |
 | `hx.hud(key, value)` | a value a HUD design draws as `mode.<key>` |
 | `hx.timer(id, part)` | a countdown or a timer over the game (What a mode shows, below) |
 | `hx.banner(id, part)` | a title with lines over the game, which goes by itself |
@@ -1191,9 +1194,9 @@ game whatever console it is played with, and its scripts set and clear them: a c
 timer, a banner with lines, and a counter. They are the GPU presenter's, as the rest of the
 overlay is, and the end of this section says what that leaves out.
 
-    hx.timer("next", {label = "mode/survival/hud/next_wave", ends = at, style = "both"})
-    hx.counter("wave", {label = "mode/survival/hud/wave", value = n, of = hx.run.waves})
-    hx.banner("cleared", {title = "mode/survival/hud/cleared", values = {n}, seconds = 4})
+    hx.timer("next", {label = "mode/defense/hud/next_wave", ends = at, style = "both"})
+    hx.counter("wave", {label = "mode/defense/hud/wave", value = n, of = hx.run.waves})
+    hx.banner("cleared", {title = "mode/defense/hud/cleared", values = {n}, seconds = 4})
     hx.timer("next")          -- nothing in place of the table clears that part
     hx.counter("wave", n)     -- a number alone sets the count of one already there
 
@@ -1236,7 +1239,7 @@ not show there and `hx.message` is what reaches that player.
 The set-up's Game type list picks the mode, and its preset and settings are set with the game's
 options; the command line takes them too (`engine/docs/hyperion-exe.md`):
 
-    Hyperion.exe --map <file> --mode survival --mode-settings difficulty=insane --mode-seed 7
+    Hyperion.exe --map <file> --mode defense --mode-settings difficulty=insane --mode-seed 7
 
 A game with a mode plays with the mode's own option (`HX_OPT_MODE`), and its replay and save hold
 the mode's id, version, a fingerprint of the data it loaded, every setting's value and the seed
@@ -1842,7 +1845,7 @@ text) and those made from a text the mod has changed since.
 - `.hxm` maps place a mod's unit by its record's name (`"type": "hybrid_reaver"`); such a
   map loads only with the mod. `tools/hxmap/hybridmap.py` makes the test map.
 - The live channel's `spawn` takes a mod's unit by its number or its record's name.
-- A game with a mode records the mode too (A game mode, above), and `h2_lt_survival` plays
+- A game with a mode records the mode too (A game mode, above), and `h2_lt_defense` plays
   one.
 - The replay test's `h3_hybrid` (`engine/tools/replaytest/hxsuite.json`) plays a game with
   the test mod: its `"mod"` field copies the mod into the test install and passes `--mod`

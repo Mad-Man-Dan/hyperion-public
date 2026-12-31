@@ -11,6 +11,7 @@
 #include <string>
 
 #include "../gameplay/port_session.h"  // MutatorSet
+#include "port_ui.h"                  // UiColor
 
 namespace FrontKit {
 
@@ -40,6 +41,15 @@ int MutatorsViewTabs(float x, float y, float w, int nView, const MutatorSet &m, 
                      int nModeChanged = 0);
 // The Mutators tab's box at x, y, w by h; true when the set changed.
 bool MutatorsTab(float x, float y, float w, float h, const MutatorsSetUp &s);
+// The same on a device's second screen (port_frontdevice.h's LowPane), all of them at once, the one
+// chosen with its choices as buttons: true when the set changed. The controller has it while
+// LowFocused: LB and RB step the presets, LT and RT the chosen one's choices.
+bool MutatorsLow(const MutatorsSetUp &s);
+// The same on a device's screen near square, on a FullPanel w by h: larger rows and choices, and a
+// smaller picture.
+bool MutatorsSquare(float w, float h, const MutatorsSetUp &s);
+// What is on, in a word: "None on", a preset's name, or how many.
+std::string MutatorsWord(const MutatorSet &m);
 // The Game Options tab's word on them, at the options' foot (laid out in the open box, as wide
 // as it): which are on, and the way to them. True when its button asks for the Mutators tab.
 bool MutatorsSummary(const MutatorsSetUp &s);
@@ -48,5 +58,10 @@ bool MutatorsSummary(const MutatorsSetUp &s);
 bool MutatorsTabKeys(const MutatorsSetUp &s, bool *pbChanged);
 // Brief the nAt-th in the list, in Up and Down's order (a check without a person).
 void MutatorsTabBrief(int nAt);
+
+// The tab's art for the menus' other pages, in a square: a unit's wireframe by its type, a command
+// icon by its frame, or a resource's (minerals, gas, supply). False for one the sheet does not have.
+enum { MENUS_ART_WIRE, MENUS_ART_ICON, MENUS_ART_RESOURCE };
+bool MenusArt(int nWhat, int n, float x, float y, float fSide, UiColor c);
 
 }  // namespace FrontKit

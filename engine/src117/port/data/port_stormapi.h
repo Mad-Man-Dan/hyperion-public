@@ -25,6 +25,7 @@ BOOL __stdcall SRegLoadValue(const char *pszKey, const char *pszValue, DWORD dwF
 // 295 and 296. SFileGetInstallPath answers the length written, which h/Storm.h calls a BOOL.
 BOOL __stdcall SFileOpenFile(const char *pszName, void **phFile);
 BOOL __stdcall SFileOpenFileEx(void *hMpq, const char *pszName, DWORD dwScope, void **phFile);
+BOOL __stdcall SFileCloseArchive(void *hMpq);
 BOOL __stdcall SFileReadFile(void *hFile, void *pBuffer, DWORD cb, DWORD *pdwRead, void *pOverlapped);
 DWORD __stdcall SFileGetFileSize(void *hFile, DWORD *pdwHigh);
 BOOL __stdcall SFileCloseFile(void *hFile);

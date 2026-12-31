@@ -138,7 +138,8 @@ void PortOverlayAction(const void *pCmd)
   if (gwGameMode != 3 || gPlayback != 0 || !IsAction(*static_cast<const BYTE *>(pCmd)))
     return;
   // a selection's chunks after its first (net_cmds.h, 0x8C) are the same act
-  if (*static_cast<const BYTE *>(pCmd) == NET_CMD_SELECT_CHUNK &&
+  if ((*static_cast<const BYTE *>(pCmd) == NET_CMD_SELECT_CHUNK ||
+       *static_cast<const BYTE *>(pCmd) == NET_CMD_GROUP_ATTACK) &&
       (static_cast<const BYTE *>(pCmd)[2] & SELECT_CHUNK_NEXT) != 0)
     return;
   const unsigned nNow = oc_dwReplayFrame;

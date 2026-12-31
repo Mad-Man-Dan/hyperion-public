@@ -121,6 +121,7 @@ bool g_bHudConsole;                 // this game's console is the HUD's (PortCon
 bool g_bModUi;                      // the GPU draws a mod's own icons and wireframes (PortConsoleModUi)
 bool g_bHudRows;                    // the map has the view's whole height for it
 bool g_bRebuilding;                 // the console built again in a game (Rebuild)
+bool g_bViewHeight;                 // the view's height changed, which its image was made for
 const ctrl_t *g_pHudDelivering;     // the held dialog the HUD gives a mouse event to now
 
 // The region a console dialog moves with, or -1 for any other dialog.
@@ -490,6 +491,31 @@ int PortConsoleShift(const ctrl_t *pDlg)
     return g_anShift[r];
   // the screen-wide panels are placed on the screen already
   return g_bSplit && IsPanel(pDlg) ? 0 : g_portView.nConsoleX;
+}
+
+int PortConsoleShiftDown(const ctrl_t *pDlg)
+{
+  return g_bSplit && IsPanel(pDlg) ? 0 : g_portView.nConsoleY;
+}
+
+void PortConsoleArtTall(bmp_t *pArt)
+{
+  const int nClear = g_portView.nHeight - pArt->nHeight;
+  if (pArt->pPixels == NULL || nClear <= 0)
+    return;
+  const size_t nAbove = static_cast<size_t>(nClear) * pArt->nWidth;
+  const size_t nImage = static_cast<size_t>(pArt->nHeight) * pArt->nWidth;
+  BYTE *pTall = static_cast<BYTE *>(SMemAlloc(static_cast<DWORD>(nAbove + nImage), "port_console.cpp", __LINE__, 0));
+  memset(pTall, 0, nAbove);
+  memcpy(pTall + nAbove, pArt->pPixels, nImage);
+  SMemFree(pArt->pPixels, "port_console.cpp", __LINE__, 0);
+  pArt->pPixels = pTall;
+  pArt->nHeight = static_cast<short>(g_portView.nHeight);
+}
+
+void PortConsoleViewHeight(void)
+{
+  g_bViewHeight = true;
 }
 
 int PortConsoleArtX(void)
@@ -976,8 +1002,9 @@ static void Rebuild(void)
 
 void PortConsoleUpdate(void)
 {
-  if (gwGameMode == 3 && !g_bConsoleHidden && PortHudPlays() != g_bHudConsole)
+  if (gwGameMode == 3 && (g_bViewHeight || (!g_bConsoleHidden && PortHudPlays() != g_bHudConsole)))
     Rebuild();
+  g_bViewHeight = false;
   // a benchmark's run: no console (above)
   const bool bHide = gwGameMode == 3 && PortOverlayHas(PORT_OVERLAY_HIDES_CONSOLE);
   if (bHide) {

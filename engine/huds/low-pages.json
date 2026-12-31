@@ -1,0 +1,597 @@
+{
+ "version": 3,
+ "screen": 1080,
+ "name": "Lower screen, pages",
+ "note": "Hyperion's: made by engine/tools/hud/export_low.mjs.",
+ "race": "terran",
+ "assets": {},
+ "panels": [
+  {
+   "id": "deck",
+   "ax": "left",
+   "ay": "top",
+   "x": 0,
+   "y": 0,
+   "w": 775,
+   "h": 675,
+   "layers": [
+    {
+     "id": "back",
+     "x": 0,
+     "y": 0,
+     "w": 775,
+     "h": 675,
+     "shape": true,
+     "look": "hull.back",
+     "corners": 0,
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "rail",
+     "x": 4,
+     "y": 4,
+     "w": 134,
+     "h": 667,
+     "shape": true,
+     "look": "hull.side",
+     "path": "M 4 0 L 130 0 L 134 4 L 134 663 L 130 667 L 18 667 L 0 649 L 0 4 Z",
+     "pathSize": [
+      134,
+      667
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "railT",
+     "x": 8,
+     "y": 4,
+     "w": 130,
+     "h": 44,
+     "shape": true,
+     "look": "trim",
+     "path": "M 0 0 L 126 0 L 130 4 L 130 44 L 128 44 L 128 4.83 L 125.17 2 L 0 2 Z",
+     "pathSize": [
+      130,
+      44
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "main",
+     "x": 142,
+     "y": 4,
+     "w": 629,
+     "h": 667,
+     "shape": true,
+     "look": "hull",
+     "path": "M 4 0 L 611 0 L 629 18 L 629 663 L 625 667 L 4 667 L 0 663 L 0 4 Z",
+     "pathSize": [
+      629,
+      667
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "mainT",
+     "x": 146,
+     "y": 4,
+     "w": 625,
+     "h": 58,
+     "shape": true,
+     "look": "trim",
+     "path": "M 0 0 L 607 0 L 625 18 L 625 58 L 623 58 L 623 18.83 L 606.17 2 L 0 2 Z",
+     "pathSize": [
+      625,
+      58
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "tabW0",
+     "x": 12,
+     "y": 14,
+     "w": 114,
+     "h": 127.8,
+     "shape": true,
+     "look": "recess",
+     "corners": [
+      3,
+      12,
+      3,
+      12
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "tab0",
+     "x": 15,
+     "y": 17,
+     "w": 108,
+     "h": 121.8,
+     "shape": true,
+     "look": "cell.lit",
+     "corners": [
+      2,
+      11,
+      2,
+      11
+     ],
+     "cornerStyle": "chamfer",
+     "visible": "{low.page == 0}"
+    },
+    {
+     "id": "tab0_1",
+     "x": 15,
+     "y": 17,
+     "w": 108,
+     "h": 121.8,
+     "shape": true,
+     "look": "btn",
+     "corners": [
+      2,
+      11,
+      2,
+      11
+     ],
+     "cornerStyle": "chamfer",
+     "visible": "{low.page != 0}"
+    },
+    {
+     "id": "tabLWell",
+     "x": 128.5,
+     "y": 27.5,
+     "w": 6.4,
+     "h": 100.8,
+     "shape": true,
+     "look": "lamp.well",
+     "corners": 1.5,
+     "cornerStyle": "chamfer",
+     "visible": "{low.page == 0}"
+    },
+    {
+     "id": "tabLWell_1",
+     "x": 128.5,
+     "y": 157.3,
+     "w": 6.4,
+     "h": 100.8,
+     "shape": true,
+     "look": "lamp.well",
+     "corners": 1.5,
+     "cornerStyle": "chamfer",
+     "visible": "{low.page == 1}"
+    },
+    {
+     "id": "tabLWell_2",
+     "x": 128.5,
+     "y": 287.1,
+     "w": 6.4,
+     "h": 100.8,
+     "shape": true,
+     "look": "lamp.well",
+     "corners": 1.5,
+     "cornerStyle": "chamfer",
+     "visible": "{low.page == 2}"
+    },
+    {
+     "id": "tabLWell_3",
+     "x": 128.5,
+     "y": 416.9,
+     "w": 6.4,
+     "h": 100.8,
+     "shape": true,
+     "look": "lamp.well",
+     "corners": 1.5,
+     "cornerStyle": "chamfer",
+     "visible": "{low.page == 3}"
+    },
+    {
+     "id": "tabLWell_4",
+     "x": 128.5,
+     "y": 546.7,
+     "w": 6.4,
+     "h": 100.8,
+     "shape": true,
+     "look": "lamp.well",
+     "corners": 1.5,
+     "cornerStyle": "chamfer",
+     "visible": "{low.page == 4}"
+    },
+    {
+     "id": "tabL",
+     "x": 130,
+     "y": 29,
+     "w": 3.4,
+     "h": 97.8,
+     "shape": true,
+     "look": "lamp",
+     "corners": 0,
+     "cornerStyle": "chamfer",
+     "visible": "{low.page == 0}"
+    },
+    {
+     "id": "tabL_1",
+     "x": 130,
+     "y": 158.8,
+     "w": 3.4,
+     "h": 97.8,
+     "shape": true,
+     "look": "lamp",
+     "corners": 0,
+     "cornerStyle": "chamfer",
+     "visible": "{low.page == 1}"
+    },
+    {
+     "id": "tabL_2",
+     "x": 130,
+     "y": 288.6,
+     "w": 3.4,
+     "h": 97.8,
+     "shape": true,
+     "look": "lamp",
+     "corners": 0,
+     "cornerStyle": "chamfer",
+     "visible": "{low.page == 2}"
+    },
+    {
+     "id": "tabL_3",
+     "x": 130,
+     "y": 418.4,
+     "w": 3.4,
+     "h": 97.8,
+     "shape": true,
+     "look": "lamp",
+     "corners": 0,
+     "cornerStyle": "chamfer",
+     "visible": "{low.page == 3}"
+    },
+    {
+     "id": "tabL_4",
+     "x": 130,
+     "y": 548.2,
+     "w": 3.4,
+     "h": 97.8,
+     "shape": true,
+     "look": "lamp",
+     "corners": 0,
+     "cornerStyle": "chamfer",
+     "visible": "{low.page == 4}"
+    },
+    {
+     "id": "tabW1",
+     "x": 12,
+     "y": 143.8,
+     "w": 114,
+     "h": 127.8,
+     "shape": true,
+     "look": "recess",
+     "corners": [
+      3,
+      12,
+      3,
+      12
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "tab1",
+     "x": 15,
+     "y": 146.8,
+     "w": 108,
+     "h": 121.8,
+     "shape": true,
+     "look": "btn",
+     "corners": [
+      2,
+      11,
+      2,
+      11
+     ],
+     "cornerStyle": "chamfer",
+     "visible": "{low.page != 1}"
+    },
+    {
+     "id": "tab1_1",
+     "x": 15,
+     "y": 146.8,
+     "w": 108,
+     "h": 121.8,
+     "shape": true,
+     "look": "cell.lit",
+     "corners": [
+      2,
+      11,
+      2,
+      11
+     ],
+     "cornerStyle": "chamfer",
+     "visible": "{low.page == 1}"
+    },
+    {
+     "id": "tabW2",
+     "x": 12,
+     "y": 273.6,
+     "w": 114,
+     "h": 127.8,
+     "shape": true,
+     "look": "recess",
+     "corners": [
+      3,
+      12,
+      3,
+      12
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "tab2",
+     "x": 15,
+     "y": 276.6,
+     "w": 108,
+     "h": 121.8,
+     "shape": true,
+     "look": "btn",
+     "corners": [
+      2,
+      11,
+      2,
+      11
+     ],
+     "cornerStyle": "chamfer",
+     "visible": "{low.page != 2}"
+    },
+    {
+     "id": "tab2_1",
+     "x": 15,
+     "y": 276.6,
+     "w": 108,
+     "h": 121.8,
+     "shape": true,
+     "look": "cell.lit",
+     "corners": [
+      2,
+      11,
+      2,
+      11
+     ],
+     "cornerStyle": "chamfer",
+     "visible": "{low.page == 2}"
+    },
+    {
+     "id": "tabW3",
+     "x": 12,
+     "y": 403.4,
+     "w": 114,
+     "h": 127.8,
+     "shape": true,
+     "look": "recess",
+     "corners": [
+      3,
+      12,
+      3,
+      12
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "tab3",
+     "x": 15,
+     "y": 406.4,
+     "w": 108,
+     "h": 121.8,
+     "shape": true,
+     "look": "btn",
+     "corners": [
+      2,
+      11,
+      2,
+      11
+     ],
+     "cornerStyle": "chamfer",
+     "visible": "{low.page != 3}"
+    },
+    {
+     "id": "tab3_1",
+     "x": 15,
+     "y": 406.4,
+     "w": 108,
+     "h": 121.8,
+     "shape": true,
+     "look": "cell.lit",
+     "corners": [
+      2,
+      11,
+      2,
+      11
+     ],
+     "cornerStyle": "chamfer",
+     "visible": "{low.page == 3}"
+    },
+    {
+     "id": "tabW4",
+     "x": 12,
+     "y": 533.2,
+     "w": 114,
+     "h": 127.8,
+     "shape": true,
+     "look": "recess",
+     "corners": [
+      3,
+      12,
+      3,
+      12
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "tab4",
+     "x": 15,
+     "y": 536.2,
+     "w": 108,
+     "h": 121.8,
+     "shape": true,
+     "look": "btn",
+     "corners": [
+      2,
+      11,
+      2,
+      11
+     ],
+     "cornerStyle": "chamfer",
+     "visible": "{low.page != 4}"
+    },
+    {
+     "id": "tab4_1",
+     "x": 15,
+     "y": 536.2,
+     "w": 108,
+     "h": 121.8,
+     "shape": true,
+     "look": "cell.lit",
+     "corners": [
+      2,
+      11,
+      2,
+      11
+     ],
+     "cornerStyle": "chamfer",
+     "visible": "{low.page == 4}"
+    },
+    {
+     "id": "pgBezel",
+     "x": 151,
+     "y": 13,
+     "w": 611,
+     "h": 649,
+     "shape": true,
+     "look": "bezel",
+     "path": "M 12 0 L 608 0 L 611 3 L 611 637 L 599 649 L 3 649 L 0 646 L 0 12 Z M 11 9 L 600 9 L 602 11 L 602 638 L 600 640 L 11 640 L 9 638 L 9 11 Z",
+     "pathSize": [
+      611,
+      649
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "pgGlass",
+     "x": 160,
+     "y": 22,
+     "w": 593,
+     "h": 631,
+     "shape": true,
+     "look": "screen",
+     "corners": 2,
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "pgBr",
+     "x": 156,
+     "y": 18,
+     "w": 601,
+     "h": 639,
+     "shape": true,
+     "look": "bracket",
+     "path": "M 0 0 L 30 0 L 30 1.6 L 1.6 1.6 L 1.6 30 L 0 30 Z M 0 639 L 0 609 L 1.6 609 L 1.6 637.4 L 30 637.4 L 30 639 Z M 601 0 L 601 30 L 599.4 30 L 599.4 1.6 L 571 1.6 L 571 0 Z M 601 639 L 571 639 L 571 637.4 L 599.4 637.4 L 599.4 609 L 601 609 Z",
+     "pathSize": [
+      601,
+      639
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "pgEdge",
+     "x": 159,
+     "y": 21,
+     "w": 595,
+     "h": 633,
+     "shape": true,
+     "look": "edge",
+     "corners": 3,
+     "cornerStyle": "chamfer"
+    }
+   ]
+  }
+ ],
+ "timelines": [
+  {
+   "id": "turn",
+   "on": "selection.page",
+   "tracks": [
+    {
+     "target": "deck.pgGlass",
+     "prop": "scan",
+     "keys": [
+      [
+       0,
+       0
+      ],
+      [
+       340,
+       1,
+       "out"
+      ]
+     ]
+    },
+    {
+     "target": "deck.pgGlass",
+     "prop": "add",
+     "keys": [
+      [
+       0,
+       0.16
+      ],
+      [
+       260,
+       0,
+       "in"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "attack",
+   "on": "alert.attack",
+   "tracks": [
+    {
+     "target": "deck.pgEdge",
+     "prop": "energyColor",
+     "keys": [
+      [
+       0,
+       "$alert"
+      ]
+     ]
+    },
+    {
+     "target": "deck.pgEdge",
+     "prop": "energy",
+     "keys": [
+      [
+       0,
+       0
+      ],
+      [
+       90,
+       1,
+       "out"
+      ],
+      [
+       420,
+       0.2
+      ],
+      [
+       560,
+       1,
+       "out"
+      ],
+      [
+       1300,
+       0,
+       "in"
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}

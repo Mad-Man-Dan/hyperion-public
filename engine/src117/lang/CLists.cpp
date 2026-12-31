@@ -4,6 +4,7 @@
 #include "../h/CLists.h"
 #include "../h/CLink.h"
 #include "../gen/globals117.h"
+#include "../h/unitlist.h"  // Hyperion: UnitListNote
 
 // 0x411900. Links pLink in after this node, moving the tail when this was last.
 void CLink::AppendLink(CLink *pLink, CLink **ppTail) {
@@ -14,6 +15,9 @@ void CLink::AppendLink(CLink *pLink, CLink **ppTail) {
   if (pNext)
     pNext->pPrev = pLink;
   pNext = pLink;
+#ifdef HX_UNIT_LISTS
+  UnitRefsQueueNote(pLink, ppTail);  // Hyperion: an order's unit (port_unitrefs.h)
+#endif
 }
 
 // 0x411930. Links this node in after the head, or makes it the whole list when
@@ -25,6 +29,10 @@ void CLink::PrependThis(CLink **ppHead, CLink **ppTail) {
     *ppTail = this;
     *ppHead = this;
   }
+#ifdef HX_UNIT_LISTS
+  UnitListNote(this, ppHead, true);  // Hyperion: the unit lists' table (unitlist.h)
+  UnitRefsQueueNote(this, ppHead);   // Hyperion: and an order's unit (port_unitrefs.h)
+#endif
 }
 
 // 0x411970. Links pLink in before this node, moving the head when this was
@@ -37,6 +45,9 @@ void CLink::PrependLink(CLink *pLink, CLink **ppHead) {
   if (pPrev)
     pPrev->pNext = pLink;
   pPrev = pLink;
+#ifdef HX_UNIT_LISTS
+  UnitRefsQueueNote(pLink, ppHead);  // Hyperion: an order's unit (port_unitrefs.h)
+#endif
 }
 
 // 0x4119A0. Unlinks this node, fixing either end of the list, and clears its
@@ -52,4 +63,7 @@ void CLink::Unlink(CLink **ppHead, CLink **ppTail) {
     pNext->pPrev = pPrev;
   pPrev = NULL;
   pNext = NULL;
+#ifdef HX_UNIT_LISTS
+  UnitListNote(this, ppHead, false);  // Hyperion: the unit lists' table (unitlist.h)
+#endif
 }

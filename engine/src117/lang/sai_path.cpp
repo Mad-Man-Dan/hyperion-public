@@ -20,6 +20,7 @@
 #include "../h/Storm.h"               // SMemAlloc / SMemFree
 #include "../gen/globals117.h"
 #include "../h/poollimits.h"            // Hyperion: g_pools.paths
+#include "../h/cells.h"                 // Hyperion: a cell's walk gives a node back later
 #include <vector>
 
 // Globals this TU reaches, dual-spelled, with one #ifdef per name rather than
@@ -138,7 +139,11 @@ void sai_path_kill(CUnit *pUnit)
   sai_path *pPath = pUnit->pPath;
   if (pPath != NULL)
   {
-    sai_path_recycle(pPath);
+    // Hyperion: a cell's walk gives the node back at the walk's end, in the walk's order
+    if (CellsWalking())
+      CellPathFree(pPath);
+    else
+      sai_path_recycle(pPath);
     pUnit->pPath = NULL;
   }
 }
@@ -335,6 +340,18 @@ BOOL CUnit::sub_48EE40(int nUnused)
 // constant, so new's over-size guard folds away.
 void CUnit::PathOneStep(point16_t ptTarget, point16_t ptArg1)
 {
+  // Hyperion: the nodes are the game's. A cell's walk gives the old one back and makes the new
+  // one at the walk's end, in the walk's order; both points are the target at every call.
+  if (CellsWalking())
+  {
+    if (pPath != NULL)
+    {
+      CellPathFree(pPath);
+      pPath = NULL;
+    }
+    CellPathStep(ptTarget.x, ptTarget.y);
+    return;
+  }
   if (pPath != NULL)
     sai_path_recycle(pPath);
   sai_path *pNew = sai_path_new(0x28);

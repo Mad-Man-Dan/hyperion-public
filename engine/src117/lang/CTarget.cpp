@@ -84,7 +84,7 @@ void CTarget::PostLoad(BOOL bLinked)
 {
   (void)bLinked;
   reinterpret_cast<CFlingy *>(this)->PostLoad(0);
-  pOrderTarget = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pOrderTarget));
+  pOrderTarget = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pOrderTarget.v));
 }
 
 // 0x417960. PostLoad's inverse, and the base call comes last.

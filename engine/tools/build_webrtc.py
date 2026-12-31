@@ -19,11 +19,13 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from build_engine_x64 import ENGINE, OUT, vs_env  # noqa: E402
+import fetch_webrtc  # noqa: E402
+import third_party_patches  # noqa: E402
+from build_engine_x64 import ENGINE, OUT, WEBRTC_PATCHES, vs_env  # noqa: E402
 
 SRC = os.path.join(ENGINE, "third_party", "webrtc")
 LDC = os.path.join(SRC, "libdatachannel-0.24.6")
-MBEDTLS = os.path.join(SRC, "mbedtls-3.6.7")
+MBEDTLS = os.path.join(SRC, "mbedtls-3.6.8")
 OPUS = os.path.join(SRC, "opus-1.5.2")
 H264 = os.path.join(SRC, "openh264-2.6.0")
 NVENC = os.path.join(SRC, "nv-codec-headers-13.1.15.0")
@@ -45,6 +47,7 @@ def run(cmd, env, what, cwd=None):
 
 def cmake(env, name, src, defs):
     build = os.path.join(WORK, name)
+    shutil.rmtree(build, ignore_errors=True)  # its cache names a compiler an update may have moved
     run(["cmake", "-S", src, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
          "-DCMAKE_C_COMPILER=cl", "-DCMAKE_CXX_COMPILER=cl",
          "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW", "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
@@ -88,6 +91,7 @@ def main():
                     (H264, "codec/api/wels/codec_api.h"), (NVENC, "include/ffnvcodec/nvEncodeAPI.h")):
         if not os.path.exists(os.path.join(d, mark)):
             sys.exit("[build_webrtc] no %s: run python tools/fetch_webrtc.py" % d)
+    third_party_patches.check(LDC, WEBRTC_PATCHES, "fetch_webrtc.py")
     os.makedirs(os.path.join(PREFIX, "lib"), exist_ok=True)
     os.makedirs(WORK, exist_ok=True)
     env = vs_env()
@@ -108,6 +112,7 @@ def main():
         print("[build_webrtc] built, but these are not where the engine looks: %s" % ", ".join(missing))
         print("  in lib/: " + ", ".join(sorted(os.listdir(os.path.join(PREFIX, "lib")))))
         sys.exit(1)
+    third_party_patches.mark_built(PREFIX, WEBRTC_PATCHES, fetch_webrtc.versions())
     print("[build_webrtc] OK -> src117\\build\\x64\\webrtc")
 
 

@@ -278,7 +278,11 @@ void Read(void)
       s.nPlayers = r.B();
       lstrcpynA(s.szAiLevels, r.S().c_str(), sizeof s.szAiLevels);
       lstrcpynA(s.szRaces, r.S().c_str(), sizeof s.szRaces);
-      s.nGameType = r.S() == "melee" ? 1 : 0;
+      // the type: ffa, melee, or teams:<a team a player>, the teams of a game of allies
+      const std::string type = r.S();
+      s.nGameType = type == "melee" ? 1 : 0;
+      if (type.compare(0, 6, "teams:") == 0)
+        lstrcpynA(s.szTeams, type.c_str() + 6, sizeof s.szTeams);
       s.nSeed = static_cast<int>(r.D());
       s.dwFrames = r.D();
       const std::string out = r.S();

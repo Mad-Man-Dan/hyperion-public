@@ -47,6 +47,7 @@ struct ModeSetUp {
 struct ModeType {
   std::string id, name, tag, line, about;
   int plays = 2;
+  bool bOwn = false;  // Hyperion's own, which is said to come from no mod
 };
 // The modes installed, in the order the list shows them after the classic game types.
 std::vector<ModeType> ModesTypes(void);
@@ -68,6 +69,10 @@ void ModesChoose(PortModeChoice *pc, const std::string &id);
 // in a column that scrolls, and its foot (how many settings are the player's own, and the way
 // back to the mode's). True when the choice changed; nothing is drawn without a mode.
 bool ModesTab(float x, float y, float w, float h, const ModeSetUp &s);
+// The same in a device's panel (port_frontdevice.h), its settings in two columns with a line on the one
+// pointed at under them; and every setting put back to the mode's own, false where they are already.
+bool ModesFull(const ModeSetUp &s);
+bool ModesDefaults(PortModeChoice *pc, bool bAsk = false);
 // The box beside the tab: the map the game is played on, its name, starts and size, then the
 // setting the player is on -- what it is, what the mode says the value does, what the mode works
 // out for this map, and the mode's own notes.

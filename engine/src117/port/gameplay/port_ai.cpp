@@ -17,6 +17,7 @@
 #include "../front/port_text.h"    // PT_: the names are logged and saved in English
 #include "../platform/port_log.h"  // PortLogger
 #include "../../h/hxrules.h"       // HX_OPT_AI_LEVELS, g_hxRuleOptions
+#include "../../h/hxseat.h"        // g_hxSeat
 #include "../../h/playerlimits.h"  // PlayerSlots, PLAYER_SLOTS_MAX, PLAYER_LOBBY_117
 #include "../../h/playertables.h"  // PlayersSeatSlot
 #include "../../h/playervision.h"  // VisionHxHidden, VisionHxUnexplored
@@ -60,13 +61,22 @@ const Knobs kKnobs[AI_LEVELS] = {
     {50, 70, 100, 100, 0, true, 0},      // Cheater: vision
     {50, 70, 100, 100, 0, true, 1},      // Cheater: resources
     {50, 70, 100, 100, 0, true, 2},      // Cheater: insane
+    {100, 100, 100, 100, 0, false, 0},   // Hyperion AI: none of these reach a command seat
 };
 
 const char *const kLevelNames[AI_LEVELS] = {
     PT_("Classic AI"), PT_("Very Easy"), PT_("Easy"), PT_("Medium"), PT_("Hard"), PT_("Harder"), PT_("Very Hard"),
-    PT_("Elite"), PT_("Cheater: vision"), PT_("Cheater: resources"), PT_("Cheater: insane")};
-const char kLevelLetters[AI_LEVELS + 1] = "c1234567vri";  // see AiLevelLetter
-const char *const kStyleNames[AI_STYLES] = {PT_("Its own script")};
+    PT_("Elite"), PT_("Cheater: vision"), PT_("Cheater: resources"), PT_("Cheater: insane"), PT_("Hyperion AI")};
+const char kLevelLetters[AI_LEVELS + 1] = "c1234567vrih";  // see AiLevelLetter
+const char *const kStyleNames[AI_STYLES] = {PT_("Its own script"), PT_("Balanced"), PT_("Rush"),
+                                            PT_("Turtle"),         PT_("Boom"),     PT_("Tech"),
+                                            PT_("Air"),            PT_("Swarm"),    PT_("Raider"),
+                                            PT_("Fortress"),       PT_("Horde"),    PT_("Greed"),
+                                            PT_("Armada")};
+// --ai-levels' names of the styles; Hyperion AI's own is "adaptive"
+const char *const kStyleWords[AI_STYLES] = {"adaptive", "balanced", "rush", "turtle", "boom",
+                                            "tech",     "air",      "swarm", "raider",
+                                            "fortress", "horde",    "greed", "armada"};
 
 int g_nSeated;                            // the rows seated: the local player and its computers
 bool g_bSeated;                           // AiSeat ran for the game starting
@@ -104,6 +114,8 @@ DWORD Percent(DWORD dw, unsigned nPct) {
 
 }  // namespace
 
+unsigned char g_hxSeat[PLAYER_SLOTS_MAX];
+
 const char *AiLevelName(int nLevel) {
   return nLevel >= 0 && nLevel < AI_LEVELS ? kLevelNames[nLevel] : kLevelNames[0];
 }
@@ -112,7 +124,7 @@ const char *AiStyleName(int nStyle) {
   return nStyle >= 0 && nStyle < AI_STYLES ? kStyleNames[nStyle] : kStyleNames[0];
 }
 
-// c Classic, 1 to 7 Very Easy to Elite, v r i the Cheater levels.
+// c Classic, 1 to 7 Very Easy to Elite, v r i the Cheater levels, h Hyperion AI.
 char AiLevelLetter(int nLevel) {
   return nLevel >= 0 && nLevel < AI_LEVELS ? kLevelLetters[nLevel] : 'c';
 }
@@ -149,7 +161,17 @@ void AiChoose(int nRow, int nLevel, int nStyle) {
   SessionRow &row = Session().aRow[nRow];
   Session().bAi = true;
   row.bAiLevel = static_cast<BYTE>(AiLevelReady(nLevel) ? nLevel : AI_LEVEL_CLASSIC);
-  row.bAiStyle = static_cast<BYTE>(nStyle >= 0 && nStyle < AI_STYLES ? nStyle : AI_STYLE_OWN);
+  row.bAiStyle = static_cast<BYTE>(nStyle >= 0 && nStyle < AI_STYLES && row.bAiLevel == AI_LEVEL_HYPERION
+                                       ? nStyle : AI_STYLE_OWN);
+}
+
+int AiStyleFromName(const char *psz, int nLen) {
+  if (psz == NULL || nLen <= 0)
+    return -1;
+  for (int s = 0; s < AI_STYLES; s++)
+    if (_strnicmp(psz, kStyleWords[s], static_cast<size_t>(nLen)) == 0)
+      return s;
+  return -1;
 }
 
 void AiChooseList(const char *pszList) {
@@ -158,7 +180,18 @@ void AiChooseList(const char *pszList) {
     if (*p == ',' || *p == ' ')
       continue;
     const int nLevel = AiLevelFromLetter(*p);
-    AiChoose(nRow++, nLevel >= 0 ? nLevel : AI_LEVEL_CLASSIC, AI_STYLE_OWN);
+    int nStyle = AI_STYLE_OWN;
+    if (p[1] == ':') {  // a style: the word up to the next comma
+      const char *pWord = p + 2;
+      int nLen = 0;
+      while (pWord[nLen] != '\0' && pWord[nLen] != ',' && pWord[nLen] != ' ')
+        ++nLen;
+      const int n = AiStyleFromName(pWord, nLen);
+      if (n >= 0)
+        nStyle = n;
+      p = pWord + nLen - 1;
+    }
+    AiChoose(nRow++, nLevel >= 0 ? nLevel : AI_LEVEL_CLASSIC, nStyle);
   }
 }
 
@@ -177,6 +210,15 @@ bool AiChosenThisGame() {
     return false;
   for (int r = 0; r < g_nSeated; r++)
     if (!IsClassic(SeatedProfile(r)))
+      return true;
+  return false;
+}
+
+bool AiSeatsChosenThisGame() {
+  if (!g_bSeated)
+    return false;
+  for (int r = 0; r < g_nSeated; r++)
+    if (SeatedProfile(r).bLevel == AI_LEVEL_HYPERION)
       return true;
   return false;
 }
@@ -204,6 +246,7 @@ void AiForGame() {
   g_bVision = false;
   g_bVisionFirst = true;
   for (int s = 0; s < PLAYER_SLOTS_MAX; s++) {
+    g_hxSeat[s] = (g_hxRuleOptions & HX_OPT_SEATS) != 0 && g_aSlot[s].bLevel == AI_LEVEL_HYPERION;
     if (IsClassic(g_aSlot[s]))
       continue;
     g_bVision = g_bVision || KnobsOf(s).bVision;
@@ -269,14 +312,14 @@ void AiVisionRefresh() {
 
 DWORD AiMeleeScript(int nSlot, DWORD dwClassic) {
   // the player a mode plays itself has no script of the game's: no town, no workers, no
-  // production and no attacks but the mode's own
-  return nSlot == PortModeEnemySlot() ? 0 : dwClassic;
+  // production and no attacks but the mode's own; nor has a command seat
+  return nSlot == PortModeEnemySlot() || PlayerIsSeat(nSlot) ? 0 : dwClassic;
 }
 
 bool AiModeKeeps(const CUnit *pUnit) {
   if (pUnit == nullptr)
     return false;
-  return pUnit->bPlayer == PortModeEnemySlot() || ModLuaModeOwns(pUnit);
+  return pUnit->bPlayer == PortModeEnemySlot() || PlayerIsSeat(pUnit->bPlayer) || ModLuaModeOwns(pUnit);
 }
 
 BYTE AiThinkFrames(const CUnit *pUnit, BYTE bClassic) {

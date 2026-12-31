@@ -6,6 +6,7 @@
 #include "oc_data.h"  // Hyperion: OC_VA
 #include "../h/net_rand.h"
 #include "../gen/globals117.h"
+#include "../h/cells.h"  // Hyperion: a draw in a cell's walk
 
 #include <string.h>   // memset, which net_srand clears the tag table with
 
@@ -84,6 +85,10 @@ int net_rand(int nTag)
 {
   if (sgbNetRandEnabled_g == 0)
     return 0;
+  // Hyperion: a draw in a cell's walk is its unit's own, the game's one generator having no
+  // order there (cells.h)
+  if (CellsWalking())
+    return CellRand(nTag);
 
   sgNetRandTagCounts_g[nTag]++;
   sgNetRandCount_g++;

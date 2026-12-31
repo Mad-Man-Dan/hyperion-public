@@ -19,7 +19,7 @@ struct UiPrim {
   float shape[4];
 };
 
-enum UiPrimKind { UI_FILL, UI_RING, UI_GLYPH, UI_PLANET, UI_BLUR, UI_PICTURE };
+enum UiPrimKind { UI_FILL, UI_RING, UI_GLYPH, UI_PLANET, UI_BLUR, UI_PICTURE, UI_WAY };
 
 // The design's faces (--fe-font, --fe-font-wide, --bm-mono): Saira for text, Michroma for
 // titles and labels, Saira SemiBold where the design sets text at weight 600, and IBM Plex Mono
@@ -41,10 +41,17 @@ UiColor UiRgb(unsigned int nRgb, float fAlpha = 1.0f);
 // a window narrower than 16:9 is that wide and taller. UiScale is the target's pixels per
 // unit, and UiPx turns units into pixels.
 void UiBegin(int nWidth, int nHeight);
+// What is laid out from here on, this many times the stage's size (1 as the frame begins), for a
+// screen read from close by; returns what it was. An element keeps its own to its drawing
+// (UiZoomMark, as Clay's userData for the element).
+float UiZoom(float fTimes);
+float UiZoomNow(void);
+void *UiZoomMark(void);
 float UiScale(void);
 float UiPx(float fUnits);
 int UiWidth(void);
 int UiHeight(void);
+// A radius below 0 cuts the top right and bottom left corners off instead, that far along each side.
 void UiFill(float x, float y, float w, float h, UiColor c, float fRadius = 0.0f);
 // A fill that adds its light to what is under it rather than covering it, for light drawn over
 // a picture: two of them overlapping are brighter than one, and neither hides the picture. The
@@ -64,6 +71,10 @@ void UiBlur(float x, float y, float w, float h, float fRadius, float fBlur);
 void UiLine(float x0, float y0, float x1, float y1, UiColor c, float fWidth);
 // The same line adding its light, as UiFillAdd does: for light at an angle drawn over a picture.
 void UiLineAdd(float x0, float y0, float x1, float y1, UiColor c, float fWidth);
+// Part of a way on the ground (port_ways.cpp): a see-through strip fWidth across with a pair of small
+// arrows every fStep, pointing from the first place to the second, fPhase how far into a step it
+// begins; its opacity goes from fAlpha0 to fAlpha1 along it.
+void UiWay(float x0, float y0, float x1, float y1, float fWidth, float fStep, float fPhase, float fAlpha0, float fAlpha1, UiColor c);
 // Rectangles and rings drawn after this turn by fAngle radians about (x, y); 0 stops it.
 void UiSetTurn(float fAngle, float x, float y);
 void UiPushClip(float x0, float y0, float x1, float y1);
@@ -93,15 +104,18 @@ const char *UiFaceSource(UiFace face);
 // atlas, UI_PICTURE_SIDE pixels square at most, four slots a row; a wider picture takes the
 // slots to its right, which its screen keeps free. UiPicture draws a slot over a rectangle,
 // its colours times c, filtered or, with bNearest, a pixel a square of the screen's. Slots 0
-// to 15 are the screens' (in a game, 14 and 15 a benchmark run's minimap and wireframes); 16 to 21 the countdown's (port_intro.cpp); 22 and 23 the colour
+// to 15 are the screens' (in a game, 14 and 15 a benchmark run's minimap and wireframes); 16 to 20 the countdown's (port_intro.cpp); 22 and 23 the colour
 // picker's (port_front_theme.cpp); 24 and 25 the patch notes', one picture up to 768 wide
 // (port_front_notes.cpp); 26 and 27 the AI lab's wall, nine maps a slot (port_labwall.cpp); 28 to
 // 31 the LAN console's Wall, six a slot (port_front_lanhost.cpp); 32 the nav bar's home mark and
 // 33 its glows (port_front_home.cpp); 34 a HUD design's sheet of the console's parts
 // (port_gpu_hud.cpp) and 35 the cursor over it (port_hwcursor.cpp); 36 to 39 a HUD design's
 // selection grid, one picture four slots wide (port_gpu_hud.cpp); 40 the players' stats' sheet
-// of unit icons (port_hudstats.cpp), and 41 to 43 free.
-enum { UI_PICTURE_SIDE = 384, UI_PICTURE_SLOTS = 44, UI_PICTURE_ACROSS = 4 };
+// of unit icons (port_hudstats.cpp), 41 and 42 the mutators' art and fog
+// (port_front_mutators.cpp), 43 the colour picker's hues, 44 and 47 the units' wireframes
+// (port_wiresheet.cpp), 45 a campaign mission's map (port_front_campaign.cpp), 46 a saved game's
+// (port_front_load.cpp), and 21 the marker of an order (port_ways.cpp).
+enum { UI_PICTURE_SIDE = 384, UI_PICTURE_SLOTS = 48, UI_PICTURE_ACROSS = 4 };
 void UiPictureSet(int nSlot, const unsigned char *pRgba, int nWidth, int nHeight);
 void UiPicture(float x, float y, float w, float h, int nSlot, UiColor c, float fRadius = 0.0f, bool bNearest = false);
 // Part of a slot's picture, its pixels from (u0, v0) to (u1, v1), over a rectangle: a sheet of
@@ -136,6 +150,14 @@ struct UiCustom {
 struct Clay_RenderCommandArray;
 void UiLayoutBegin(float fPointerX, float fPointerY, bool bPointerDown);
 void UiLayoutEnd(void);
+// The layout drawn this many pixels further up, and the pointer read there: what is behind the
+// screen's keyboard comes out from under it. From the next UiLayoutBegin on.
+void UiLayoutLift(float fUp);
+// A second screen in the same layout: what is laid out from fTop down goes on a screen nWidth by
+// nHeight whose top is there, and is given apart from the frame's list once UiLayoutEnd has drawn
+// it; fTop 0 has none. From the next UiLayoutBegin on.
+void UiLayoutLow(float fTop, int nWidth, int nHeight);
+const UiPrim *UiLowPrims(int *pnCount);
 
 // Motion (the front end's entrances, front.css's "d-at" timeline): an element of this frame's
 // layout, by its Clay id, drawn with its opacity times fAlpha, moved by fDx, fDy pixels and

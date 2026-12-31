@@ -27,13 +27,19 @@
 #include "../../h/playertables.h"
 #include "../../h/poollimits.h"
 #include "../../h/selectlimits.h"
+#include "../../h/playerlimits.h"  // PLAYER_NEUTRAL
+#include "../../h/playervision.h"  // SpriteSeenBy
 #include "../../h/typelimits.h"
 #include "../../h/saveload.h"     // get_tech_researched, the upgrade levels
 #include "../../h/statbtn.h"      // is_tech_in_progress, is_upgrade_in_progress
 #include "../../h/game_evt.h"     // game_key_down_num
 #include "../data/port_moddata.h"
 #include "../gameplay/port_trainer.h"
+#include "../gameplay/port_groupattack.h"  // send_net_cmd_GroupAttack
 #include "../../gen/globals117.h"
+#include "../../h/replay.h"          // write_replay
+#include "../../h/port_hxreplay.h"   // ReplayHxNoteGame
+#include "../tools/port_crash.h"     // PortCrashTest
 #include "../platform/port_globals117.h"
 #include "../tools/port_startup.h"  // PortStartupEnded
 
@@ -48,6 +54,12 @@ DWORD g_dwOrdersEvery;  // --record-orders, 0 for none
 // --record-orders <frames>,queue: the moves and right-clicks are queued (shift), so a unit's
 // queue fills to 8 under the order limit of HX_OPT_ORDER_QUEUE (hxrules.h)
 BYTE g_bQueued;
+// --record-orders <frames>,ground: every round is the move to the ground beside the target, so
+// a formed group's route (port_formations.h) holds until the next
+bool g_bGround;
+// --record-orders <frames>,group: every other round is a group attack on the other players' units
+// the local player sees (port_groupattack.h)
+bool g_bGroup;
 
 const BYTE kOrderMove = 0x06;
 
@@ -109,6 +121,8 @@ void Parse() {
   s_bDone = true;
   g_dwOrdersEvery = strtoul(PortCommandOptions()->szRecordOrders, NULL, 10);
   g_bQueued = strstr(PortCommandOptions()->szRecordOrders, ",queue") != NULL;
+  g_bGround = strstr(PortCommandOptions()->szRecordOrders, ",ground") != NULL;
+  g_bGroup = strstr(PortCommandOptions()->szRecordOrders, ",group") != NULL;
   const char *psz = PortCommandOptions()->szRecord;
   if (!psz[0])
     return;
@@ -206,9 +220,23 @@ void Orders() {
     return;
   send_net_cmd_Select(nMine, apMine);
   const int nX = pTarget->pSprite->wPosX, nY = pTarget->pSprite->wPosY;
+  if (g_bGroup && dwRound % 2 == 0) {
+    CUnit *apSeen[SELECTION_WIDE];
+    int nSeen = 0;
+    for (int i = 0; i < g_pools.units && nSeen < SELECTION_WIDE; i++) {
+      CUnit *pUnit = &sgUnitsMem[i];
+      if (OnMap(pUnit) && pUnit->bPlayer != PLAYER_NEUTRAL && sgbAlliances_g[g_LocalNationID][pUnit->bPlayer] == 0 &&
+          pUnit->bPlayer != g_LocalNationID && SpriteSeenBy(pUnit->pSprite, g_LocalNationID))
+        apSeen[nSeen++] = pUnit;
+    }
+    if (nSeen != 0) {
+      send_net_cmd_GroupAttack(nSeen, apSeen, nX, nY, dwRound % 6 == 4);
+      return;
+    }
+  }
   // Every fourth round a move to the ground beside the target, shown as a player's click
   // shows it: the black X, which the view moves (gamemap_lclick_target).
-  if (dwRound % 4 == 3) {
+  if (dwRound % 4 == 3 || g_bGround) {
     const int nGroundX = nX > 64 ? nX - 48 : nX + 48;
     show_target_x(nGroundX, nY, NULL);
     send_net_cmd_RightClick(nGroundX, nY, NULL, 0xE4, g_bQueued);
@@ -227,6 +255,8 @@ void PortRecordFrame() {
   Parse();
   if (gPlayback)
     return;
+  if (oc_dwReplayFrame == 240)
+    PortCrashTest("frame");  // HYPERION_TEST_CRASH=<kind>:frame, a crash ten seconds into a game
   Orders();
   if (!g_dwFrames || g_bEnding)
     return;
@@ -235,6 +265,21 @@ void PortRecordFrame() {
     g_bEnding = true;
     gameloop_init(4);  // to the menus, as Quit Mission leaves
   }
+}
+
+bool PortRecordCrashReplay(char *pszPath, unsigned cchPath) {
+  if (gwGameMode != 3 || gPlayback != 0 || cchPath < MAX_PATH)
+    return false;
+  // as the game's end does first: its length, and whether it is Hyperion's replay
+  replay_set_total_frames(static_cast<int>(oc_dwReplayFrame));
+  ReplayHxNoteGame();
+  if (write_replay("CrashReplay", TRUE) <= 0)
+    return false;
+  lstrcpynA(pszPath, PortDataFolder(), cchPath);  // where write_replay puts it
+  if (lstrlenA(pszPath) + 32 >= static_cast<int>(cchPath))
+    return false;
+  lstrcatA(pszPath, "maps\\replays\\CrashReplay.rep");
+  return true;
 }
 
 void PortRecordAfterGame() {

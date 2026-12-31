@@ -38,10 +38,14 @@ def apply(folder: Path, patch_dir: Path) -> bool:
     stamp = folder / STAMP
     if stamp.exists() and stamp.read_text() == want:
         return True
+    restored = set()  # two patches may touch one file
     for p in patches(patch_dir):
         text = p.read_bytes().replace(b"\r\n", b"\n")
         targets = [line[6:].decode().strip() for line in text.split(b"\n") if line.startswith(b"+++ b/")]
         for t in targets:
+            if t in restored:
+                continue
+            restored.add(t)
             f = folder / t
             orig = f.with_name(f.name + ".orig")
             if not orig.exists():
@@ -62,6 +66,16 @@ def apply(folder: Path, patch_dir: Path) -> bool:
         print(f"  applied {p.name}")
     stamp.write_text(want)
     return True
+
+
+def built(out: Path, patch_dir: Path, versions: str = "") -> bool:
+    """Whether the libraries in out were built from these versions with patch_dir's patches (mark_built)."""
+    stamp = Path(out) / STAMP
+    return stamp.exists() and stamp.read_text() == versions + stamp_text(patch_dir)
+
+
+def mark_built(out: Path, patch_dir: Path, versions: str = "") -> None:
+    (Path(out) / STAMP).write_text(versions + stamp_text(patch_dir))
 
 
 def check(folder: Path, patch_dir: Path, fetch: str) -> None:

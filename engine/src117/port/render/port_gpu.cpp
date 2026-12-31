@@ -26,6 +26,7 @@
 #include "../platform/port_posix.h"  // PortNativePath
 #include "port_present.h"  // PortGpuZoomCan
 #include "port_view.h"  // PortViewCamera
+#include "../loop/port_tick.h"  // PortTickCount
 #include "../tools/port_control.h"
 #include "port_hd.h"
 #include "port_lights.h"
@@ -98,6 +99,7 @@ static SDL_GPUTransferBuffer *g_coverUp;
 // A snapshot of the next frame the live channel asked for (PortGpuSnapAsk), and how it went.
 static char g_szSnap[MAX_PATH];
 static int g_nSnapState;  // 0 none, 1 asked, 2 taken
+static bool g_bSnapWindow;  // the window as it is shown, taken as the player's screenshot is
 static bool g_bSnapOk;
 static int g_nSnapW, g_nSnapH;
 // The player's screenshot (PortGpuShotAsk): the window's own picture, which is drawn into a
@@ -290,13 +292,15 @@ SDL_GPUTransferBuffer *GpuTransfer(SDL_GPUTransferBufferUsage usage, Uint32 nSiz
 }
 
 // A drawn frame submits one command buffer (GpuFrameCmd), so g_nAhead is the frames the
-// processor may run ahead of the card (Settings, "Frames ahead", 2 unless set). Without the
-// wait a frame that asks for no swapchain image is never held back: on a Jetson Orin with a
+// processor may run ahead of the card (GpuAheadInit). Without the wait a frame that asks for no swapchain image is never held back: on a Jetson Orin with a
 // replay zoomed out to the whole map, each pass cycled the 8192-line map layer into a new
 // texture, about 2 GB a second, until the driver's allocation failed and SDL crashed tidying
 // up after it.
-enum { GPU_AHEAD_MOST = 3 };
-static SDL_GPUFence *g_apAhead[GPU_AHEAD_MOST];
+// The ring holds g_nAhead + 1 fences, and a frame waits as it takes its command buffer, after
+// the tick, for the one submitted g_nAhead + 1 submits before: the frame g_nAhead before the
+// last, as a wait right after each submit would, without holding the next tick up.
+enum { GPU_AHEAD_MOST = 3, GPU_AHEAD_RING = GPU_AHEAD_MOST + 1 };
+static SDL_GPUFence *g_apAhead[GPU_AHEAD_RING];
 static int g_nAhead = 2;
 static int g_nAheadAt;
 
@@ -311,20 +315,27 @@ double PortGpuWaitMs(void)
   return dMs;
 }
 
+// The oldest fence of the ring waited for and let go.
+static void GpuAheadWait(void)
+{
+  SDL_GPUFence *&pOldest = g_apAhead[g_nAheadAt];
+  if (pOldest == NULL)
+    return;
+  const Uint64 nFrom = SDL_GetPerformanceCounter();
+  SDL_WaitForGPUFences(g_device, true, &pOldest, 1);
+  g_nGpuWaitTicks += SDL_GetPerformanceCounter() - nFrom;
+  SDL_ReleaseGPUFence(g_device, pOldest);
+  pOldest = NULL;
+}
+
 void GpuSubmit(SDL_GPUCommandBuffer *pCmd)
 {
   SDL_GPUFence *pFence = SDL_SubmitGPUCommandBufferAndAcquireFence(pCmd);
   if (pFence == NULL)
     return;
-  SDL_GPUFence *&pOldest = g_apAhead[g_nAheadAt];
-  if (pOldest != NULL) {
-    const Uint64 nFrom = SDL_GetPerformanceCounter();
-    SDL_WaitForGPUFences(g_device, true, &pOldest, 1);
-    g_nGpuWaitTicks += SDL_GetPerformanceCounter() - nFrom;
-    SDL_ReleaseGPUFence(g_device, pOldest);
-  }
-  pOldest = pFence;
-  g_nAheadAt = (g_nAheadAt + 1) % g_nAhead;
+  GpuAheadWait();  // a submit whose command buffer did not wait as it was taken
+  g_apAhead[g_nAheadAt] = pFence;
+  g_nAheadAt = (g_nAheadAt + 1) % (g_nAhead + 1);
 }
 
 // The frame's one command buffer: the HD art's uploads, the scene and the present
@@ -334,8 +345,10 @@ static SDL_GPUCommandBuffer *g_frameCmd;
 
 SDL_GPUCommandBuffer *GpuFrameCmd(void)
 {
-  if (g_frameCmd == NULL)
+  if (g_frameCmd == NULL) {
+    GpuAheadWait();
     g_frameCmd = SDL_AcquireGPUCommandBuffer(g_device);
+  }
   return g_frameCmd;
 }
 
@@ -354,7 +367,7 @@ void PortGpuFrameEnd(void)
 
 static void GpuAheadRelease(void)
 {
-  for (int i = 0; i < GPU_AHEAD_MOST; ++i) {
+  for (int i = 0; i < GPU_AHEAD_RING; ++i) {
     if (g_apAhead[i] != NULL)
       SDL_ReleaseGPUFence(g_device, g_apAhead[i]);
     g_apAhead[i] = NULL;
@@ -362,8 +375,11 @@ static void GpuAheadRelease(void)
   g_nAheadAt = 0;
 }
 
+void GpuKeptDrop(void);
+
 static void GpuReleaseSized(void)
 {
+  GpuKeptDrop();
   if (g_index != NULL)
     SDL_ReleaseGPUTexture(g_device, g_index);
   if (g_frame != NULL)
@@ -514,7 +530,6 @@ void PortGpuCoverChanged(void)
 // Accept runs inside that frame, and changing the swapchain there took the image away before
 // the frame was shown. The next frame makes the change before it takes an image.
 static int g_nVsyncWaiting = -1;  // the present mode asked for, 1 vsync, 0 not; -1 none
-static int g_nAheadWaiting;       // the frames ahead asked for; 0 none
 
 // Settings, "Classic art filtering" (PortGpuArtFilterSet): how far past one window pixel the
 // scale's filter blends the 640 x 480 frame's texels, 0 the pixel-art filter to 1 a whole
@@ -540,31 +555,6 @@ bool PortGpuVsyncOn(void)
   return g_device != NULL && g_claimed && g_bVsync;
 }
 
-// Settings, "Frames ahead" ("framesAhead", 2 unless set; HYPERION_FRAMES_AHEAD over it): the
-// frames the processor may prepare before the card has drawn them, both the ring above and
-// the swapchain's frames in flight. 1 shows a frame soonest after it is made; 3 keeps the
-// card busiest. A change waits for the card once.
-void PortGpuAheadSet(int nAhead)
-{
-  nAhead = nAhead < 1 ? 1 : (nAhead > GPU_AHEAD_MOST ? GPU_AHEAD_MOST : nAhead);
-  if (g_device == NULL) {
-    g_nAhead = nAhead;
-    return;
-  }
-  if (GpuUiFrameOpen()) {
-    g_nAheadWaiting = nAhead;
-    return;
-  }
-  PortGpuFrameEnd();
-  for (int i = 0; i < GPU_AHEAD_MOST; ++i)
-    if (g_apAhead[i] != NULL)
-      SDL_WaitForGPUFences(g_device, true, &g_apAhead[i], 1);
-  GpuAheadRelease();
-  g_nAhead = nAhead;
-  if (g_claimed)
-    SDL_SetGPUAllowedFramesInFlight(g_device, static_cast<Uint32>(nAhead));
-}
-
 void GpuSwapchainWaiting(void)
 {
   if (g_nVsyncWaiting >= 0) {
@@ -572,21 +562,18 @@ void GpuSwapchainWaiting(void)
     g_nVsyncWaiting = -1;
     GpuPresentMode(bVsync);
   }
-  if (g_nAheadWaiting > 0) {
-    const int nAhead = g_nAheadWaiting;
-    g_nAheadWaiting = 0;
-    PortGpuAheadSet(nAhead);
-  }
 }
 
-static int GpuAheadWanted(void)
+// The frames the processor may prepare before the card has drawn them, both the ring above and
+// the swapchain's frames in flight: 2, or HYPERION_FRAMES_AHEAD, 1 to 3, for measuring. It is
+// no setting: 1 and 2 measured alike and 3 only reached the screen later.
+static void GpuAheadInit(void)
 {
   if (const char *psz = SDL_getenv("HYPERION_FRAMES_AHEAD"))
     if (SDL_atoi(psz) >= 1)
-      return SDL_atoi(psz);
-  double d = 2.0;
-  PortSettingNumber("hyperion", "framesAhead", &d);
-  return static_cast<int>(d);
+      g_nAhead = SDL_min(SDL_atoi(psz), static_cast<int>(GPU_AHEAD_MOST));
+  if (g_claimed)
+    SDL_SetGPUAllowedFramesInFlight(g_device, static_cast<Uint32>(g_nAhead));
 }
 
 bool PortGpuInit(SDL_Window *pWindow, const char *pszDriver, bool bPresent)
@@ -628,7 +615,7 @@ bool PortGpuInit(SDL_Window *pWindow, const char *pszDriver, bool bPresent)
     GpuPresentMode(!PortSettingNumber("hyperion", "vsync", &dVsync) || dVsync != 0.0);
     g_swapFormat = SDL_GetGPUSwapchainTextureFormat(g_device, pWindow);
   }
-  PortGpuAheadSet(GpuAheadWanted());
+  GpuAheadInit();
 
   pVertex = GpuShader(GPU_CODE(VSMain), "VSMain", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 0);
   pResolve = GpuShader(GPU_CODE(PSResolve), "PSResolve", SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 0, 0);
@@ -692,7 +679,9 @@ void PortGpuShutdown(void)
   GpuShotRelease();
   GpuReleaseSized();
   GpuUiRelease();
+  GpuPlanetRelease();
   GpuHudRelease();
+  GpuLowRelease();
   GpuSceneRelease();
   if (g_composeFullPipeline != NULL)
     SDL_ReleaseGPUGraphicsPipeline(g_device, g_composeFullPipeline);
@@ -763,9 +752,10 @@ bool GpuSavePixels(const void *pPixels, int nWidth, int nHeight, const char *psz
   return bSaved;
 }
 
-void PortGpuSnapAsk(const char *pszPath)
+void PortGpuSnapAsk(const char *pszPath, bool bWindow)
 {
   SDL_strlcpy(g_szSnap, pszPath, sizeof g_szSnap);
+  g_bSnapWindow = bWindow;
   g_nSnapState = 1;
 }
 
@@ -869,10 +859,32 @@ int PortGpuSceneStep(int nWidth, int nRows, double fZoom)
   return nStep;
 }
 
+// A frame shown again (PortGpuFrameAgain) is being drawn: its passes take what the last frame
+// kept and read nothing of the game.
+static bool g_bAgain;
+// The picture's motion and the camera as the last frame's map was placed by them, which a
+// frame shown again is placed by.
+static PortMotionNow g_keptMotion;
+static double g_afKeptCam[3];
+// The camera a frame shown again places the map by instead, where the scroll moved it since
+// (PortViewTickCamera).
+static bool g_bAgainCam;
+static double g_afAgainCam[2];
+
+bool GpuFrameIsAgain(void)
+{
+  return g_bAgain;
+}
+
 void GpuMapMoved(int nWidth, int nHeight, GpuMapMove *pMove)
 {
   PortMotionNow motion;
-  PortMotionRead(&motion);
+  if (g_bAgain) {
+    motion = g_keptMotion;
+  } else {
+    PortMotionRead(&motion);
+    g_keptMotion = motion;
+  }
   pMove->fHudShift = motion.fHudShift;
   pMove->fHudAlpha = motion.fHudAlpha;
   pMove->bZoom = g_zoomShown.bOn && g_zoomShown.nMapW > 0 && g_zoomShown.nMapH > 0;
@@ -880,7 +892,24 @@ void GpuMapMoved(int nWidth, int nHeight, GpuMapMove *pMove)
     // the screen's pixel x, y shows the map's at the camera's top left plus z times it, the
     // camera as it is now, over the last pass's render view; the layer is the render view's
     double fCamX, fCamY, z;
-    PortViewCamera(&fCamX, &fCamY, &z);
+    float afLight[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+    if (g_bAgain) {
+      fCamX = g_afKeptCam[0];
+      fCamY = g_afKeptCam[1];
+      z = g_afKeptCam[2];
+      if (g_bAgainCam && nWidth > 0 && nHeight > 0 && z > 0.0) {
+        // the light texture is the screen's as the kept camera had it
+        afLight[0] = static_cast<float>((g_afAgainCam[0] - fCamX) / (z * nWidth));
+        afLight[1] = static_cast<float>((g_afAgainCam[1] - fCamY) / (z * nHeight));
+        fCamX = g_afAgainCam[0];
+        fCamY = g_afAgainCam[1];
+      }
+    } else {
+      PortViewCamera(&fCamX, &fCamY, &z);
+      g_afKeptCam[0] = fCamX;
+      g_afKeptCam[1] = fCamY;
+      g_afKeptCam[2] = z;
+    }
     const double w = nWidth;
     const double h = nHeight;
     const float afMap[4] = {static_cast<float>((fCamX - g_zoomShown.nMapX) / g_zoomShown.nMapW),
@@ -888,7 +917,6 @@ void GpuMapMoved(int nWidth, int nHeight, GpuMapMove *pMove)
                             static_cast<float>(w * z / g_zoomShown.nMapW),
                             static_cast<float>(h * z / g_zoomShown.nMapH)};
     // the lights are drawn through the camera already (GpuLights)
-    const float afLight[4] = {0.0f, 0.0f, 1.0f, 1.0f};
     for (int i = 0; i < 4; ++i) {
       pMove->afMapAt[i] = afMap[i];
       pMove->afFrameAt[i] = i < 2 ? 0.0f : 1.0f;
@@ -932,6 +960,20 @@ struct GpuFrameSnap {
   SDL_GPUTexture *pFrom;
   SDL_GPUTransferBuffer *pDown;
 };
+
+// The last frame presented, for showing it again (PortGpuFrameAgain): its picture, whether it
+// had its effects, and the game's size. Dropped when anything it names is let go.
+static struct {
+  bool bOk;
+  GpuFrameShown shown;
+  bool bFx;
+  int nWidth, nHeight;
+} g_kept;
+
+void GpuKeptDrop(void)
+{
+  g_kept.bOk = false;
+}
 
 // The frame's uploads: the screen's indices, the cover when it changed, the palette when it
 // did. True when the map is composed from the scene's copy of the screen (CSShow has run at
@@ -1174,7 +1216,7 @@ static void GpuFrameDownload(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pFrom, 
 static void GpuFrameEffects(SDL_GPUCommandBuffer *pCmd, int nWidth, int nHeight, const GpuFrameShown &shown,
                             bool bFx, bool bCheck, GpuFrameSnap *pSnap)
 {
-  pSnap->bOn = g_nSnapState == 1;
+  pSnap->bOn = g_nSnapState == 1 && !g_bSnapWindow;
   pSnap->pFrom = NULL;
   pSnap->pDown = NULL;
   if (pSnap->bOn && bFx) {
@@ -1264,6 +1306,42 @@ static void GpuFrameDraw(SDL_GPUCommandBuffer *pCmd, SDL_GPURenderPass *pPass, c
   SDL_DrawGPUPrimitives(pPass, 3, 1, 0, 0);
 }
 
+// The part of the frame a layer shows a second time (PortPresentLens), none while its width is 0.
+static SDL_FRect g_lens;
+static SDL_FPoint g_lensFrom;
+
+void PortPresentLens(float fFromX, float fFromY, float x, float y, float w, float h)
+{
+  g_lensFrom = SDL_FPoint{fFromX, fFromY};
+  g_lens = SDL_FRect{x, y, w, h};
+}
+
+// The overlay, over the frame and its HUD. The lens is the frame drawn again, moved by as much as the
+// lens is from what it shows and cut to it, which costs its own pixels alone.
+static void GpuOverlayDraw(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pTarget, Uint32 nW, Uint32 nH, const SDL_FRect &box,
+                           const GpuFrameShown &shown, bool bFx)
+{
+  GpuUiOverlay(pCmd, pTarget, nW, nH, box, [&]() {
+    SDL_Rect cut;
+    cut.x = SDL_clamp(static_cast<int>(g_lens.x), 0, static_cast<int>(nW));
+    cut.y = SDL_clamp(static_cast<int>(g_lens.y), 0, static_cast<int>(nH));
+    cut.w = SDL_min(static_cast<int>(g_lens.x + g_lens.w), static_cast<int>(nW)) - cut.x;
+    cut.h = SDL_min(static_cast<int>(g_lens.y + g_lens.h), static_cast<int>(nH)) - cut.y;
+    if (g_lens.w < 1.0f || cut.w <= 0 || cut.h <= 0)
+      return;
+    SDL_GPUColorTargetInfo target;
+    SDL_zero(target);
+    target.texture = pTarget;
+    target.load_op = SDL_GPU_LOADOP_LOAD;
+    target.store_op = SDL_GPU_STOREOP_STORE;
+    SDL_GPURenderPass *pPass = SDL_BeginGPURenderPass(pCmd, &target, 1, NULL);
+    SDL_SetGPUScissor(pPass, &cut);
+    const SDL_FRect at = {box.x + SDL_floorf(g_lens.x - g_lensFrom.x), box.y + SDL_floorf(g_lens.y - g_lensFrom.y), box.w, box.h};
+    GpuFrameDraw(pCmd, pPass, at, shown, bFx);
+    SDL_EndGPURenderPass(pPass);
+  });
+}
+
 // The window: black, and the frame in its letterbox, with its effects when bFx, a cinematic in
 // full colour over it, then the overlay. True when it was shown.
 static bool GpuFrameWindow(SDL_GPUCommandBuffer *pCmd, int nWidth, int nHeight, const GpuFrameShown &shown, bool bFx)
@@ -1288,6 +1366,7 @@ static bool GpuFrameWindow(SDL_GPUCommandBuffer *pCmd, int nWidth, int nHeight, 
   GpuFrameDraw(pCmd, pPass, box, shown, bFx);
   SDL_EndGPURenderPass(pPass);
   GpuVideoDraw(pCmd, pSwap, nSwapW, nSwapH);
+  GpuUiGround(pCmd, pSwap, nSwapW, nSwapH, box);
 #ifdef HX_DESIGN
   // the design engine's paths and effects over the frame, and the HUD unless it is hidden
   DesignWorldDraw(pCmd, pSwap, static_cast<int>(nSwapW), static_cast<int>(nSwapH), box, nWidth, nHeight,
@@ -1307,7 +1386,7 @@ static bool GpuFrameWindow(SDL_GPUCommandBuffer *pCmd, int nWidth, int nHeight, 
     GpuFrameDraw(pCmd, pBack, whole, shown, bFx);
     SDL_EndGPURenderPass(pBack);
   });
-  GpuUiOverlay(pCmd, pSwap, nSwapW, nSwapH, box);
+  GpuOverlayDraw(pCmd, pSwap, nSwapW, nSwapH, box, shown, bFx);
 #ifdef HX_DESIGN
   DesignPanelsDraw(pCmd, pSwap, static_cast<int>(nSwapW), static_cast<int>(nSwapH));  // its panels, last
 #endif
@@ -1357,6 +1436,7 @@ static bool GpuFrameShot(SDL_GPUCommandBuffer *pCmd, int nWidth, int nHeight, co
   GpuFrameDraw(pCmd, pPass, box, shown, bFx);
   SDL_EndGPURenderPass(pPass);
   GpuVideoDraw(pCmd, g_shotTarget, static_cast<Uint32>(nW), static_cast<Uint32>(nH));
+  GpuUiGround(pCmd, g_shotTarget, static_cast<Uint32>(nW), static_cast<Uint32>(nH), box);
   GpuHudDraw(pCmd, g_shotTarget, static_cast<Uint32>(nW), static_cast<Uint32>(nH), box,
              [&](SDL_GPUTexture *pTarget, int w, int h) {
                SDL_GPUColorTargetInfo back;
@@ -1370,7 +1450,7 @@ static bool GpuFrameShot(SDL_GPUCommandBuffer *pCmd, int nWidth, int nHeight, co
                GpuFrameDraw(pCmd, pBack, whole, shown, bFx);
                SDL_EndGPURenderPass(pBack);
              });
-  GpuUiOverlay(pCmd, g_shotTarget, static_cast<Uint32>(nW), static_cast<Uint32>(nH), box);
+  GpuOverlayDraw(pCmd, g_shotTarget, static_cast<Uint32>(nW), static_cast<Uint32>(nH), box, shown, bFx);
   GpuFrameDownload(pCmd, g_shotTarget, nW, nH, g_shotDown);
   return true;
 }
@@ -1440,6 +1520,7 @@ static bool GpuDesignGrab(SDL_GPUCommandBuffer *pCmd, int nWidth, int nHeight, c
   GpuFrameDraw(pCmd, pPass, box, shown, bFx);
   SDL_EndGPURenderPass(pPass);
   GpuVideoDraw(pCmd, g_grabTarget, static_cast<Uint32>(nW), static_cast<Uint32>(nH));
+  GpuUiGround(pCmd, g_grabTarget, static_cast<Uint32>(nW), static_cast<Uint32>(nH), box);
   DesignWorldDraw(pCmd, g_grabTarget, nW, nH, box, nWidth, nHeight, static_cast<int>(g_swapFormat));
   if (!bClip && !DesignHudHidden())
     GpuHudDraw(pCmd, g_grabTarget, static_cast<Uint32>(nW), static_cast<Uint32>(nH), box,
@@ -1456,7 +1537,7 @@ static bool GpuDesignGrab(SDL_GPUCommandBuffer *pCmd, int nWidth, int nHeight, c
                  SDL_EndGPURenderPass(pBack);
                });
   if (!bClip)
-    GpuUiOverlay(pCmd, g_grabTarget, static_cast<Uint32>(nW), static_cast<Uint32>(nH), box);
+    GpuOverlayDraw(pCmd, g_grabTarget, static_cast<Uint32>(nW), static_cast<Uint32>(nH), box, shown, bFx);
   if (bPanels)
     DesignPanelsRedraw(pCmd, g_grabTarget, nW, nH);
   SDL_GPUTextureRegion from;
@@ -1495,6 +1576,8 @@ bool PortGpuFrame(const Uint8 *pScreen, const Uint8 *pCover, int nWidth, int nHe
 {
   if (g_device == NULL || !GpuFitSize(nWidth, nHeight))
     return false;
+  GpuPlanetIdle();
+  GpuLowFrame();
   GpuSwapchainWaiting();
   // the frame's buffer, with the scene's work already in it; submitted below
   SDL_GPUCommandBuffer *pCmd = GpuFrameCmdTake();
@@ -1515,11 +1598,32 @@ bool PortGpuFrame(const Uint8 *pScreen, const Uint8 *pCover, int nWidth, int nHe
   GpuFrameEffects(pCmd, nWidth, nHeight, shown, bFx, bCheck, &snap);
   GpuVideoUp(pCmd);
   const bool bShown = !bPresent || GpuFrameWindow(pCmd, nWidth, nHeight, shown, bFx);
+  if (bPresent) {
+    g_kept.bOk = true;
+    g_kept.shown = shown;
+    g_kept.bFx = bFx;
+    g_kept.nWidth = nWidth;
+    g_kept.nHeight = nHeight;
+  }
+  // the live channel's snapshot of the window is taken as the player's screenshot is
+  const bool bSnapShot = g_nSnapState == 1 && g_bSnapWindow && g_nShotState == 0;
+  if (bSnapShot)
+    PortGpuShotAsk(g_szSnap);
+  auto snapFromShot = [&]() {
+    if (!bSnapShot)
+      return;
+    g_bSnapOk = g_bShotOk;
+    g_nSnapW = g_nShotW;
+    g_nSnapH = g_nShotH;
+    g_nSnapState = 2;
+    g_nShotState = 0;
+  };
   // the player's screenshot, of the same frame the window was given
   const bool bShot = g_nShotState == 1 && GpuFrameShot(pCmd, nWidth, nHeight, shown, bFx);
   if (g_nShotState == 1 && !bShot) {
     g_bShotOk = false;
     g_nShotState = 2;
+    snapFromShot();
   }
 #ifdef HX_DESIGN
   bool bPanels = false;
@@ -1551,8 +1655,10 @@ bool PortGpuFrame(const Uint8 *pScreen, const Uint8 *pCover, int nWidth, int nHe
     DesignGrabTake(NULL, 0, 0, false);
 #endif
   if (pFence == NULL) {
-    if (bShot)
+    if (bShot) {
       GpuShotRelease();
+      snapFromShot();
+    }
     return bShown;
   }
   SDL_WaitForGPUFences(g_device, true, &pFence, 1);
@@ -1561,8 +1667,10 @@ bool PortGpuFrame(const Uint8 *pScreen, const Uint8 *pCover, int nWidth, int nHe
   if (bGrabbed)
     GpuDesignTake();
 #endif
-  if (bShot)
+  if (bShot) {
     GpuShotSave();
+    snapFromShot();
+  }
   if (snap.bOn) {
     const void *pGot = SDL_MapGPUTransferBuffer(g_device, snap.pDown, false);
     if (pGot != NULL) {
@@ -1583,4 +1691,41 @@ bool PortGpuFrame(const Uint8 *pScreen, const Uint8 *pCover, int nWidth, int nHe
   // compare with.
   GpuCompare(pScreen, pColors, shown.bCompose && PortSceneGpuOnly() ? pCover : NULL);
   return bShown;
+}
+
+bool PortGpuFrameAgain(void)
+{
+  if (g_device == NULL || !g_claimed || !g_kept.bOk || g_frameCmd != NULL)
+    return false;
+  // the frame submitted g_nAhead before this one is not waited for, as a frame of the game's
+  // is (GpuAheadWait): while the card is behind, this one is not shown
+  SDL_GPUFence *&pOldest = g_apAhead[g_nAheadAt];
+  if (pOldest != NULL) {
+    if (!SDL_QueryGPUFence(g_device, pOldest))
+      return false;
+    SDL_ReleaseGPUFence(g_device, pOldest);
+    pOldest = NULL;
+  }
+  SDL_GPUCommandBuffer *pCmd = SDL_AcquireGPUCommandBuffer(g_device);
+  if (pCmd == NULL)
+    return false;
+  g_bAgain = true;
+  // the map where the scroll's steps since have the camera, over the map layer the frame kept
+  GpuFrameShown shown = g_kept.shown;
+  g_bAgainCam = shown.move.bZoom && shown.bGround && !shown.bHd &&
+                PortViewTickCamera(&g_afAgainCam[0], &g_afAgainCam[1]);
+  if (g_bAgainCam)
+    GpuMapMoved(g_kept.nWidth, g_kept.nHeight, &shown.move);
+  const bool bShown = GpuFrameWindow(pCmd, g_kept.nWidth, g_kept.nHeight, shown, g_kept.bFx && GpuFxReady());
+  const bool bScrolled = g_bAgainCam;
+  g_bAgain = g_bAgainCam = false;
+  if (!bShown) {
+    // no image to draw into, and nothing recorded: the buffer is given back
+    SDL_CancelGPUCommandBuffer(pCmd);
+    return false;
+  }
+  if (bScrolled)
+    PortTickCount(PORT_TICK_SCROLL);
+  GpuSubmit(pCmd);
+  return true;
 }

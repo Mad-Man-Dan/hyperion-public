@@ -50,6 +50,7 @@
 #include "port_startup.h"     // PortStartupPending, PortStartupFail, PortStartupCrashed, PortStartupLogPath
 #include "port_sysinfo.h"     // PortSysInfoTextNow, PortSysInfoJsonNow
 #include "../platform/port_paths.h"  // PortLogFile
+#include "../replays/port_record.h"  // PortRecordCrashReplay
 
 // The exceptions the port raises on purpose, with the caller's address.
 static const DWORD ORIGINAL_CODE_REACHED = 0xE0520002;  // port_standalone.cpp
@@ -531,6 +532,7 @@ static uintptr_t g_base, g_end;
 static uintptr_t g_codeBegin, g_codeEnd;  // the image's code, for the stack's scan
 static LONG volatile g_reported;
 static DWORD g_dwMainThread;
+static DWORD g_dwGameThread;  // PortCrashGameThread's
 
 static bool Ours(uintptr_t p) { return p >= g_base && p < g_end; }
 static bool OurCode(uintptr_t p) { return p >= g_codeBegin && p < g_codeEnd; }
@@ -804,6 +806,8 @@ static void PutModules(char *pszList, size_t cbList)
   CloseHandle(hSnap);
 }
 
+static bool CrashReplayGuarded(char *pszPath, unsigned cch);
+
 static void Report(EXCEPTION_POINTERS *pInfo, const char *pszWhat, bool bGoesOn)
 {
   if (InterlockedCompareExchange(&g_reported, 1, 0) != 0)
@@ -913,7 +917,28 @@ static void Report(EXCEPTION_POINTERS *pInfo, const char *pszWhat, bool bGoesOn)
       CloseHandle(h);
     }
   }
+  if ((GetCurrentThreadId() == g_dwMainThread || GetCurrentThreadId() == g_dwGameThread) && !bGoesOn) {
+    char szReplay[MAX_PATH], szCopy[MAX_PATH];
+    if (CrashReplayGuarded(szReplay, MAX_PATH)) {
+      snprintf(szCopy, sizeof szCopy, "%sreplay.rep", g_szFolder);
+      CopyFileA(szReplay, szCopy, FALSE);
+      Put(g_text, "\r\nreplay: the game so far, replay.rep here and %s\r\n", szReplay);
+      Flush(g_text);
+    }
+  }
   Finish(st, rec->ExceptionCode, s_szModules, bGoesOn);
+}
+
+// The game's replay so far, when one is recording, copied into the report's folder as
+// replay.rep: a fault in a game played by hand plays again to its frame. A fault while writing
+// it leaves the parts of the report before.
+static bool CrashReplayGuarded(char *pszPath, unsigned cch)
+{
+  __try {
+    return PortRecordCrashReplay(pszPath, cch);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
 }
 
 // A report for an end that is no fault, from where it is called.
@@ -1005,6 +1030,13 @@ static LONG WINAPI UnhandledFilter(EXCEPTION_POINTERS *pInfo)
 // InitCrashReporter (gds_appcrit.cpp) calls this where the game installed its own.
 void __cdecl PortInstallUnhandledFilter(void) { SetUnhandledExceptionFilter(UnhandledFilter); }
 
+void __cdecl PortCrashGameThread(void)
+{
+  g_dwGameThread = GetCurrentThreadId();
+  ULONG nGuarantee = 64 * 1024;  // as the main thread's, below
+  SetThreadStackGuarantee(&nGuarantee);
+}
+
 void __cdecl PortInstallCrashReporter(void)
 {
   HMODULE hSelf = NULL;
@@ -1088,6 +1120,10 @@ void __cdecl PortInstallCrashReporter(void)
 {
 }
 
+void __cdecl PortCrashGameThread(void)
+{
+}
+
 int __cdecl PortCrashThreadStack(void *, char *, int) { return 0; }
 
 static void ReportError(const char *pszText)
@@ -1100,7 +1136,11 @@ static void ReportError(const char *pszText)
 
 #else  // off Windows
 #include <dlfcn.h>
+#if defined(__ANDROID__)
+#include <unwind.h>  // its C library has backtrace from Android 13 on alone
+#else
 #include <execinfo.h>
+#endif
 #include <signal.h>
 #include <time.h>
 #if defined(__APPLE__)
@@ -1184,6 +1224,29 @@ static void PutModules(char *psz, size_t cb)
   dl_iterate_phdr(OnModule, &list);
 #endif
 }
+
+#if defined(__ANDROID__)
+struct Unwound {
+  void **ap;
+  int n, nMost;
+};
+
+static _Unwind_Reason_Code OnFrame(struct _Unwind_Context *pContext, void *pArg)
+{
+  Unwound &u = *static_cast<Unwound *>(pArg);
+  const uintptr_t ip = _Unwind_GetIP(pContext);
+  if (ip != 0)
+    u.ap[u.n++] = reinterpret_cast<void *>(ip);
+  return u.n < u.nMost ? _URC_NO_REASON : _URC_END_OF_STACK;
+}
+
+static int backtrace(void **ap, int nMost)
+{
+  Unwound u = {ap, 0, nMost};
+  _Unwind_Backtrace(OnFrame, &u);
+  return u.n;
+}
+#endif
 
 // The report: what happened, where, the stack, the notes and the registers.
 static void Report(const char *pszWhat, uintptr_t ip, uintptr_t fault, const ucontext_t *uc, bool bGoesOn)
@@ -1329,6 +1392,17 @@ void __cdecl PortInstallCrashReporter(void)
   const int aSignals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
   for (int sig : aSignals)
     sigaction(sig, &sa, NULL);
+}
+
+void __cdecl PortCrashGameThread(void)
+{
+  // the handler's stack for this thread, as the main thread's above
+  static char s_altStack[1 << 20];
+  stack_t ss;
+  ss.ss_sp = s_altStack;
+  ss.ss_size = sizeof s_altStack;
+  ss.ss_flags = 0;
+  sigaltstack(&ss, NULL);
 }
 
 int __cdecl PortCrashThreadStack(void *, char *, int) { return 0; }

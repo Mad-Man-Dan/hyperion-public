@@ -102,45 +102,10 @@ int Viewer(void)
 
 // ---- the camera -----------------------------------------------------------------------------
 
-// Where the map is drawn and how it is scaled, for a frame: the game's box in the target
-// (fX, fY, fW), the camera over it, and the part of the box the map shows in.
-struct Room {
-  double fCamX, fCamY;  // the map pixel at the game view's top left
-  double fZoom;         // map pixels a pixel of the game's view
-  double fPer;          // the target's pixels a map pixel
-  double fX, fY;        // where the game view's top left sits in the target
-  float afClip[4];      // the map's own box in the target: x0, y0, x1, y1
-};
+typedef PortMapRoom Room;
 
-bool RoomOf(float fX, float fY, float fW, float fH, Room *pRoom)
-{
-  if (g_portView.nWidth <= 0 || g_portView.nHeight <= 0 || fW <= 0.0f || fH <= 0.0f)
-    return false;
-  PortViewCamera(&pRoom->fCamX, &pRoom->fCamY, &pRoom->fZoom);
-  if (pRoom->fZoom <= 0.0)
-    return false;
-  const double fScale = fW / g_portView.nWidth;  // the target's pixels a game pixel
-  pRoom->fPer = fScale / pRoom->fZoom;
-  pRoom->fX = fX;
-  pRoom->fY = fY;
-  // the map's room: beside a HUD design's side columns, and down to the rows the map is drawn
-  // in, which a classic console ends above and a design across the foot keeps to as well
-  double fLeft = 0, fRight = 0;
-  PortHudSides(&fLeft, &fRight);
-  const double k = g_portView.nHeight / 1080.0;
-  fLeft *= k;
-  fRight *= k;
-  const double fRows = fLeft + fRight > 0.0 ? g_portView.nMapRows : g_portView.nViewRows;
-  pRoom->afClip[0] = static_cast<float>(fX + fLeft * fScale);
-  pRoom->afClip[1] = static_cast<float>(fY);
-  pRoom->afClip[2] = static_cast<float>(fX + (g_portView.nWidth - fRight) * fScale);
-  pRoom->afClip[3] = static_cast<float>(fY + fRows * fScale);
-  return pRoom->afClip[2] > pRoom->afClip[0] && pRoom->afClip[3] > pRoom->afClip[1];
-}
-
-// A map pixel where the camera puts it in the target.
-float AtX(const Room &room, double mx) { return static_cast<float>(room.fX + (mx - room.fCamX) * room.fPer); }
-float AtY(const Room &room, double my) { return static_cast<float>(room.fY + (my - room.fCamY) * room.fPer); }
+float AtX(const Room &room, double mx) { return room.X(mx); }
+float AtY(const Room &room, double my) { return room.Y(my); }
 
 // ---- a mark's edge --------------------------------------------------------------------------
 
@@ -1133,7 +1098,7 @@ bool LayerDraw(int nWidth, int nHeight, float fX, float fY, float fW, float fH)
   (void)nWidth;
   (void)nHeight;
   Room room;
-  if (!InGame() || g_marks.empty() || !RoomOf(fX, fY, fW, fH, &room))
+  if (!InGame() || g_marks.empty() || !PortMapRoomOf(fX, fY, fW, fH, &room))
     return false;
   const int nViewer = Viewer();
   // the units are gathered for the marks this layer fades itself: a mark the pass painted is
@@ -1271,6 +1236,32 @@ int NameIn(const char *const *apsz, int n, const char *pszName)
 }
 
 }  // namespace
+
+bool PortMapRoomOf(float fX, float fY, float fW, float fH, PortMapRoom *pRoom)
+{
+  if (g_portView.nWidth <= 0 || g_portView.nHeight <= 0 || fW <= 0.0f || fH <= 0.0f)
+    return false;
+  PortViewCamera(&pRoom->fCamX, &pRoom->fCamY, &pRoom->fZoom);
+  if (pRoom->fZoom <= 0.0)
+    return false;
+  const double fScale = fW / g_portView.nWidth;  // the target's pixels a game pixel
+  pRoom->fPer = fScale / pRoom->fZoom;
+  pRoom->fX = fX;
+  pRoom->fY = fY;
+  // the map's room: beside a HUD design's side columns, and down to the rows the map is drawn
+  // in, which a classic console ends above and a design across the foot keeps to as well
+  double fLeft = 0, fRight = 0;
+  PortHudSides(&fLeft, &fRight);
+  const double k = 480.0 / 1080.0;  // a HUD unit's game pixels
+  fLeft *= k;
+  fRight *= k;
+  const double fRows = fLeft + fRight > 0.0 ? g_portView.nMapRows : g_portView.nViewRows;
+  pRoom->afClip[0] = static_cast<float>(fX + fLeft * fScale);
+  pRoom->afClip[1] = static_cast<float>(fY);
+  pRoom->afClip[2] = static_cast<float>(fX + (g_portView.nWidth - fRight) * fScale);
+  pRoom->afClip[3] = static_cast<float>(fY + fRows * fScale);
+  return pRoom->afClip[2] > pRoom->afClip[0] && pRoom->afClip[3] > pRoom->afClip[1];
+}
 
 void PortMapMarkSet(const PortMapMark &mark)
 {

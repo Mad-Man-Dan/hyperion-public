@@ -20,6 +20,17 @@ REPO = os.path.dirname(ENGINE)
 OUT = os.path.join(ENGINE, "src117", "port", "front", "port_world_table.h")
 SOURCES = [os.path.join(REPO, "design", "11-front-end", "worlds.js")]
 
+# the one line the plate shows under each planet's name; worlds.js's area and note are the design's
+FACTS = {
+    "marsara": "Confederate fringe world", "marsara:glassed": "Glassed by the protoss",
+    "chausara": "First world glassed",
+    "antiga": "World in revolt", "antiga:glassed": "Glassed by the protoss",
+    "tarsonis": "Confederate capital", "tarsonis:fallen": "Fallen Confederate capital",
+    "korhal": "Dominion throne world", "char": "Zerg hive world",
+    "aiur": "Protoss homeworld", "aiur:fallen": "Protoss homeworld",
+    "shakuras": "Dark templar homeworld", "braxis": "Frozen Dominion world", "moria": "Kel-Morian capital",
+}
+
 # worlds.js wants a window; give it one, then print every world and state with its defaults
 NODE = r"""
 const fs = require('fs');
@@ -71,9 +82,9 @@ def row(w):
         moon_rows.append("{{0.0f, 0.0f, 0.0f}, 0.0f, {0.0f, 0.0f, 0.0f}, 0.0f, false}")
     s2 = w.get("star2")
     fields = [
-        # the plate's two lines marked for the catalog (tools/locale_catalog.py), translated where shown
-        "%s, %s, %s, %s, %s" % (c_string(w["slug"]), c_string(w["name"]), marked(w["area"]),
-                                marked(w["note"]), c_string(w.get("state"))),
+        # the plate's line marked for the catalog (tools/locale_catalog.py), translated where shown
+        "%s, %s, %s, %s" % (c_string(w["slug"]), c_string(w["name"]), marked(FACTS[w["slug"]]),
+                            c_string(w.get("state"))),
         "%s, %s, %s" % (f(w["sea"]), vec(w["deep"]), vec(w["shallow"])),
         "{%s}" % ", ".join(vec(x) for x in w["land"]),
         "{%s}, %s" % (", ".join(vec(x) for x in w["alt"]), f(w["moist"])),

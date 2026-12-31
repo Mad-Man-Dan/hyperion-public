@@ -31,6 +31,7 @@
 #include "../render/port_motion.h"     // PortMotionCovered
 #include "../render/port_overlay.h"    // PORT_OVERLAY_LAYER
 #include "../render/port_scene.h"      // PortSceneStage, SCENE_SCREEN
+#include "../render/port_teamcolor.h"  // PortTeamColorGet, PortTeamMinimapShown
 #include "../front/port_ui.h"
 #include "CUnit.h"
 #include "glues.h"           // mem_free
@@ -611,9 +612,52 @@ struct Dot {
 std::vector<Dot> g_dots;
 int g_nPlayersLeft;
 
+// A slot's colour as the game draws it, for a dot, a chip and a row: its full RGB when it has
+// one, else its minimap dot's entry of the game's palette, as Settings show it. Kept from the
+// last walk of the units that found the slot's, so a player who is out keeps the colour; a
+// slot never seen has the design's, by its number.
+unsigned g_anSlotRgb[256];
+bool g_abSlotRgb[256];
+
+unsigned SlotColour(int nSlot)
+{
+  if (nSlot >= 0 && nSlot < 256 && g_abSlotRgb[nSlot])
+    return g_anSlotRgb[nSlot];
+  return nSlot >= 0 ? kColours[nSlot % 32] : 0xb0b0b0;
+}
+
+void SlotColourRead(int nSlot)
+{
+  unsigned char rgb[3];
+  if (!PortTeamColorGet(nSlot, rgb)) {
+    const BYTE *p = sgGamePalette_g + 4 * PortTeamMinimapShown(nSlot);
+    rgb[0] = p[0], rgb[1] = p[1], rgb[2] = p[2];
+  }
+  g_anSlotRgb[nSlot] = static_cast<unsigned>(rgb[0]) << 16 | rgb[1] << 8 | rgb[2];
+  g_abSlotRgb[nSlot] = true;
+}
+
+// A game of this many units and more: the walks of every unit are made ten times a second,
+// not for every frame drawn, and the minimap has a dot for each cell of a grid with a unit in
+// it, not one for each unit. At 80,000 units the walks and the dots were 4 ms of every frame.
+const size_t kUnitsMany = 8192;
+const int kDotGrid = 128;
+size_t g_nUnitsRead;  // the units of the last walk
+
+bool ReadsDue(void)
+{
+  static Uint64 s_nAt;
+  const Uint64 nNow = SDL_GetTicks();
+  if (g_nUnitsRead >= kUnitsMany && nNow - s_nAt < 100)
+    return false;
+  s_nAt = nNow;
+  return true;
+}
+
 void ReadUnits(void)
 {
   g_dots.clear();
+  g_nUnitsRead = 0;
   bool abHas[256] = {};
   const float fW = gwMapWidth * 32.0f, fH = gwMapHeight * 32.0f;
   if (fW <= 0.0f || fH <= 0.0f)
@@ -624,10 +668,37 @@ void ReadUnits(void)
     abHas[nPlayer] = true;
     g_dots.push_back({x / fW, y / fH, nPlayer, (pUnit->dwFlags & 2) != 0});  // 2: a building on the ground
   }
+  g_nUnitsRead = g_dots.size();
+  for (int i = 0; i < 256; ++i)
+    if (abHas[i])
+      SlotColourRead(i);
   // every player with units but the neutral one, 11 in any game
   g_nPlayersLeft = 0;
   for (int i = 0; i < 256; ++i)
     g_nPlayersLeft += abHas[i] && i != 11 ? 1 : 0;
+  if (g_dots.size() < kUnitsMany)
+    return;
+  // a cell's dot is the last unit's in it, as the last drawn lay on top, and a building's
+  // before a unit's; at the cell's middle, so it does not jump as the units change
+  static std::vector<int> s_cell;
+  static std::vector<Dot> s_kept;
+  s_cell.assign(kDotGrid * kDotGrid, -1);
+  s_kept.clear();
+  for (const Dot &dot : g_dots) {
+    if (dot.u < 0.0f || dot.v < 0.0f || dot.u > 1.0f || dot.v > 1.0f)
+      continue;
+    const int cx = SDL_min(kDotGrid - 1, static_cast<int>(dot.u * kDotGrid));
+    const int cy = SDL_min(kDotGrid - 1, static_cast<int>(dot.v * kDotGrid));
+    int &nAt = s_cell[cy * kDotGrid + cx];
+    if (nAt < 0) {
+      nAt = static_cast<int>(s_kept.size());
+      s_kept.push_back({(cx + 0.5f) / kDotGrid, (cy + 0.5f) / kDotGrid, dot.player, dot.bBuilding});
+    } else if (dot.bBuilding || !s_kept[nAt].bBuilding) {
+      s_kept[nAt].player = dot.player;
+      s_kept[nAt].bBuilding = dot.bBuilding;
+    }
+  }
+  g_dots.swap(s_kept);
 }
 
 // The map's ground, from its file, in the minimap's slot of the picture atlas.
@@ -920,7 +991,7 @@ void Minimap(const Pen &p, const Rect &m)
   for (const Dot &dot : g_dots) {
     if (dot.u < 0.0f || dot.v < 0.0f || dot.u > 1.0f || dot.v > 1.0f)
       continue;
-    const unsigned nRgb = dot.player < 32 ? kColours[dot.player] : 0xb0b0b0;
+    const unsigned nRgb = SlotColour(dot.player);
     const float r = dot.bBuilding ? d * 2.2f : d;  // a building larger, as the game's minimap
     UiFill((m.x + dot.u * m.w - r / 2.0f) * p.k, (m.y + dot.v * m.h - r / 2.0f) * p.k, r * p.k, r * p.k, UiRgb(nRgb));
   }
@@ -1450,7 +1521,7 @@ void OneUnit(const Pen &p, const Rect &r, const PortBenchUnit &u, bool bCard)
                                           : PortText("Ground unit");
   Text(p, x + fNameW + 9.0f, y, 11.7f, kLbInkDesc, pszKind);
   y += bCard ? 18.0f : 21.0f;
-  Fill(p, {x, y - 8.0f, 9.0f, 9.0f}, UiRgb(u.nPlayer < 32 ? kColours[u.nPlayer] : 0xb0b0b0), 1.0f);
+  Fill(p, {x, y - 8.0f, 9.0f, 9.0f}, UiRgb(SlotColour(u.nPlayer)), 1.0f);
   TextIn(p, x + 14.0f, y, fInfoW - 14.0f, 12.6f, kLbInkInfo, OwnerLine(u.nPlayer, !bCard));
   // the bars
   const float fSize = bCard ? 11.7f : 12.2f, fLabelW = bCard ? 57.6f : 70.2f, fValW = bCard ? 75.6f : 82.8f;
@@ -1587,7 +1658,7 @@ void ManyUnits(const Pen &p, const Rect &r, const PortBenchUnit *pu, int n, bool
     const float f = u.nHpMax > 0 ? static_cast<float>(u.nHp) / u.nHpMax : 1.0f;
     Fill(p, c, UiRgb(0x000000, 0.45f), 2.0f);
     Ring(p, c, Hot(ACT_PORTRAIT, u.nIndex) ? kLbHyperionRim : kLbItemRim, 2.0f, 0.9f);
-    Fill(p, {c.x, c.y, 2.7f, c.h}, UiRgb(u.nPlayer < 32 ? kColours[u.nPlayer] : 0xb0b0b0));
+    Fill(p, {c.x, c.y, 2.7f, c.h}, UiRgb(SlotColour(u.nPlayer)));
     Wire(p, {c.x + 5.0f, c.y + 2.0f, c.w - 8.0f, c.h - 10.0f}, u.nType, UiRgb(HpRgb(f)));
     const Rect hp = {c.x + 6.6f, c.y + c.h - 6.3f, c.w - 10.2f, 3.6f};
     Fill(p, hp, UiRgb(0x000000, 0.6f));
@@ -1599,10 +1670,13 @@ void ManyUnits(const Pen &p, const Rect &r, const PortBenchUnit *pu, int n, bool
 PortBenchUnit g_sel[PORT_BENCH_SELECT_MAX];
 int g_nSel;
 
-void ReadSelection(void)
+// bPlayers: the players' rows too, a walk of every unit (ReadsDue). With nothing selected
+// PortBenchSelected's walk is left out.
+void ReadSelection(bool bPlayers)
 {
-  g_nSel = NoPicture() ? 0 : PortBenchSelected(g_sel, PORT_BENCH_SELECT_MAX);
-  g_nPlayers = PortBenchPlayersRead(g_players, PLAYER_SLOTS_MAX);
+  g_nSel = NoPicture() || PortBenchSelectedCount() == 0 ? 0 : PortBenchSelected(g_sel, PORT_BENCH_SELECT_MAX);
+  if (bPlayers)
+    g_nPlayers = PortBenchPlayersRead(g_players, PLAYER_SLOTS_MAX);
 }
 
 // the panel's selection (Full overlay, or under the window)
@@ -1700,7 +1774,7 @@ void PlayersList(const Pen &p, const Rect &r, float y, bool bNarrow)
     const bool bOut = !pl.bLeft;
     const UiColor ink = bOut ? kScInkOff : kLbInkInfo;
     const Rect chip = {x, y - 11.0f, 19.8f, 14.4f};
-    Fill(p, chip, UiRgb(pl.nSlot < 32 ? kColours[pl.nSlot] : 0xb0b0b0, bOut ? 0.45f : 1.0f), 2.0f);
+    Fill(p, chip, UiRgb(SlotColour(pl.nSlot), bOut ? 0.45f : 1.0f), 2.0f);
     const std::string num = std::to_string(pl.nSlot + 1);
     Text(p, chip.x + (chip.w - Width(p, 9.9f, num.c_str(), UI_FACE_BOLD)) / 2.0f, y, 9.9f, UiRgb(0x000000),
          num.c_str(), UI_FACE_BOLD);
@@ -2629,7 +2703,9 @@ static bool LayerDraw(int nWidth, int nHeight, float fX, float fY, float fW, flo
   // the run's end: its summary, once
   if (RunState() == STATE_DONE && !g_bSummary && !g_bSummaryClosed)
     g_bSummary = true;
-  ReadUnits();
+  const bool bRead = ReadsDue();
+  if (bRead)
+    ReadUnits();
   ReadMinimap();
   if (g_bHidden) {
     Counter(p, l);
@@ -2659,7 +2735,7 @@ static bool LayerDraw(int nWidth, int nHeight, float fX, float fY, float fW, flo
              apsz[i]);
     }
   }
-  ReadSelection();
+  ReadSelection(bRead);
   DrawOverlay(p, l);
   if (!g_toast.empty() && SDL_GetTicks() < g_nToastUntil) {
     const float w = Width(p, 14.4f, g_toast.c_str()) + 36.0f;

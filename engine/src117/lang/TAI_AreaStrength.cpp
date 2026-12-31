@@ -19,6 +19,8 @@
 #include "../h/TAI_GuardPost.h" // TGuard: the AI record a unit's +0x134 points at
 static_assert(offsetof(TGuard, bType) == offsetof(TSoldier, bType), "the AI records' kind byte");
 #include <math.h>
+#include <stdio.h>   // Hyperion: the check's log
+#include <stdlib.h>  // Hyperion: getenv
 
 #include "../gen/globals117.h"
 #include "../h/playervision.h"  // Hyperion: the slots past 31 (stage D)
@@ -613,6 +615,73 @@ WORD tai_get_total_ground_threat_region(int nPlayer, int nRegion)
 WORD tai_get_total_air_threat_region(int nPlayer, int nRegion)
 {
   return static_cast<WORD>(tai_sum_threat_scores_region(nPlayer, nRegion, 0));
+}
+
+// Hyperion: tai_compute_unit_strength for both classes at once, [0] its 0 and [1] its 1: what
+// the two calls share (the early zeroes, the toughness and the life) read once.
+static void ComputeUnitStrengths(CUnit *pUnit, DWORD adwStrength[2])
+{
+  adwStrength[0] = adwStrength[1] = 0;
+  if (pUnit->wType == 35 || pUnit->wType == 36 || pUnit->wType == 59 || pUnit->wType == 97)
+    return;
+  const auto nToughness = pUnit->GetToughness();
+  if ((pUnit->dwFlags & 0x40000000) != 0 && nToughness < pUnit->MaxToughness())
+    return;
+  const DWORD dwToughness = nToughness;
+  const DWORD dwShields =
+      gbUnitHasShields[pUnit->wType] != 0 ? HandicapShields(guwUnitEnergy[pUnit->wType], pUnit->bPlayer) : 0;
+  DWORD dwLife = pUnit->GetLife() + dwShields;
+  if (dwLife == 0)
+    dwLife = 1;
+  for (int k = 0; k < 2; ++k)
+    adwStrength[k] = dwToughness * static_cast<DWORD>(tai_get_threat_score(pUnit, k)) / dwLife;
+}
+
+void tai_get_total_threats_region(int nPlayer, int nRegion, WORD *pwGround, WORD *pwAir)
+{
+  static int s_nCheck = -1;
+  if (s_nCheck < 0) {
+    const char *psz = getenv("HYPERION_AI_CHECK");
+    s_nCheck = psz != NULL && psz[0] == '1' ? 1 : 0;
+  }
+  if (s_nCheck == 1) {
+    // the classic calls first, then the same sums again by the one search, compared
+    *pwGround = tai_get_total_ground_threat_region(nPlayer, nRegion);
+    *pwAir = tai_get_total_air_threat_region(nPlayer, nRegion);
+  }
+  // the region's units in no order, which a sum needs none of
+  struct Sums {
+    int nPlayer;
+    DWORD adwTotal[2];  // [1] the units with the air flag, tai_sum_threat_scores_region's 1
+  } sums = {nPlayer, {0, 0}};
+  FinderRegionEach(static_cast<WORD>(nRegion), [](CUnit *p, void *pv) {
+    Sums &s = *static_cast<Sums *>(pv);
+    if (!IsEnemyUnit(s.nPlayer, p))
+      return;
+    DWORD adwStrength[2];
+    ComputeUnitStrengths(p, adwStrength);
+    const DWORD dwAir = adwStrength[0], dwGround = adwStrength[1];
+    s.adwTotal[(p->dwFlags & 4) != 0 ? 1 : 0] += dwAir > dwGround ? dwAir : dwGround;
+  }, &sums, nPlayer);
+  const DWORD *adwTotal = sums.adwTotal;
+  if (s_nCheck == 1) {
+    static FILE *s_pf = fopen("hyperion_ai_check.log", "a");
+    static unsigned s_nChecked, s_nDiffer;
+    const bool bDiffer = *pwGround != static_cast<WORD>(adwTotal[1]) || *pwAir != static_cast<WORD>(adwTotal[0]);
+    s_nDiffer += bDiffer ? 1 : 0;
+    if (s_pf != NULL && (bDiffer || ++s_nChecked % 4096 == 0)) {
+      if (bDiffer)
+        fprintf(s_pf, "threats of region %d for player %d: %u %u, one scan %u %u\n", nRegion, nPlayer, *pwGround,
+                *pwAir, static_cast<unsigned>(adwTotal[1] & 0xFFFF), static_cast<unsigned>(adwTotal[0] & 0xFFFF));
+      else
+        fprintf(s_pf, "%u region sums checked, %u differ\n", s_nChecked, s_nDiffer);
+      fflush(s_pf);
+    }
+    return;
+  }
+  FinderSearchSkipped();
+  *pwGround = static_cast<WORD>(adwTotal[1]);
+  *pwAir = static_cast<WORD>(adwTotal[0]);
 }
 
 // 0x4A9860 tai_get_greatest_ground_threat_near (114 B) -- identical to the air

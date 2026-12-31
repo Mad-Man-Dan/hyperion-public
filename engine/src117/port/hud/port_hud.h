@@ -43,10 +43,11 @@ bool PortHudDesignHeld(const std::string &id);
 // A design's files: its layout and its style (empty for none), Mech's by its picks of layout,
 // size and material ("span", "full", "gunmetal" when empty). False for Classic and for a design
 // that is not there. A package's are where it is unpacked (unpacked again when it is newer), and
-// *pPackage is the package.
+// *pPackage is the package. fShape is the screen's width over its height: on one narrower than 1.7,
+// full-width Mech has a layout whose groups' wells are not as wide.
 bool PortHudDesignFiles(const std::string &id, const std::string &layout, const std::string &size,
                         const std::string &material, std::string *pLayout, std::string *pStyle,
-                        std::string *pPackage = nullptr);
+                        std::string *pPackage = nullptr, double fShape = 0);
 
 // Once a presented frame, in a game: the design loaded (again, when the choice changed), laid
 // out on a screen nWidth x nHeight pixels, the events since the last frame fired and its clock
@@ -91,6 +92,10 @@ struct PortHudPreview {
   unsigned long long nMapKey = 0;    // changes with the picture
   const std::vector<bool> *pHidden = nullptr;  // the slots left out, by HUD_SLOT_*
 };
+// The game's minimap as the console has it, drawn in a square of the UI kit's list (port_gpu_hud.cpp),
+// and a number that changes with its pixels.
+void PortHudMinimap(float x, float y, float fSide);
+unsigned int PortHudMinimapSerial(void);
 void PortHudPreviewSet(const PortHudPreview &p);
 const PortHudPreview *PortHudPreviewTake(void);
 // The game's design's side columns as last laid out, in units of a 1080-high screen: the width it

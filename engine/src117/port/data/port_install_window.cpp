@@ -183,7 +183,7 @@ void Draw(Window &w)
          PortTextC("the install", "Classic"), &w.rClassic);
   y += 30.0f;
   y += PortDrawnWrapped(d, PORT_DRAWN_TEXT, 15.0f,
-                        PortText("The other stays linked: switch to it later in Settings, under Hyperion."), kMargin,
+                        PortText("The other stays linked: switch to it later in Settings, under Files and system."), kMargin,
                         y, fInner, t.dim) + 16.0f;
   const float fButton = 100.0f;
   w.rQuit = {kWidth - kMargin - fButton, y, fButton, 34.0f};

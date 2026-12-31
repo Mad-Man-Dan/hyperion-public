@@ -18,6 +18,12 @@ alone; --force builds again. SDL is under the zlib licence.
 The patches:
   d3d12-descriptor-room.patch  a draw or dispatch makes sure its descriptor tables fit the
                                GPU heaps before writing them (the crash of 2026-10-15)
+  vulkan-keep-memory.patch     textures are not moved to pack the graphics memory, as those
+                               moved came back with each other's pictures (2026-12-29)
+  vulkan-new-native-window.patch  on Android the surface follows the window's native window,
+                               which left a black screen after a phone was folded (2026-12-29)
+
+The Linux, Mac and Android builds compile the same patched source (build_engine_linux.py).
 """
 
 import argparse
@@ -30,6 +36,8 @@ import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path
+
+import third_party_patches
 
 VERSION = "3.4.16"
 SOURCE = f"SDL3-{VERSION}.zip"
@@ -46,15 +54,8 @@ BUILD = SRC / "build-x64"
 STAMP = LIB / "SDL3.patches.txt"
 
 
-def patches() -> list:
-    return sorted(PATCHES.glob("*.patch"))
-
-
 def stamp_text() -> str:
-    lines = []
-    for p in patches():
-        lines.append(f"{p.name} {hashlib.sha256(p.read_bytes().replace(b'\r\n', b'\n')).hexdigest()}")
-    return "\n".join(lines) + "\n"
+    return third_party_patches.stamp_text(PATCHES)
 
 
 def fetch_source() -> None:
@@ -72,31 +73,6 @@ def fetch_source() -> None:
             z.extractall(tmp)
         shutil.move(str(Path(tmp) / f"SDL3-{VERSION}"), str(SRC))
     print(f"SDL3 {VERSION} source -> {SRC}")
-
-
-def apply_patches() -> None:
-    """Each patch onto the source as released: a file a patch touches is first put back from
-    the zip's copy (kept as <file>.orig), so a second run applies to the same text."""
-    for p in patches():
-        text = p.read_bytes().replace(b"\r\n", b"\n")
-        # the files it touches, from its +++ lines
-        targets = [line[6:].decode().strip() for line in text.split(b"\n") if line.startswith(b"+++ b/")]
-        for t in targets:
-            f = SRC / t
-            orig = f.with_name(f.name + ".orig")
-            if not orig.exists():
-                shutil.copy2(f, orig)
-            # git apply wants the line endings the patch has
-            f.write_bytes(orig.read_bytes().replace(b"\r\n", b"\n"))
-        with tempfile.NamedTemporaryFile("wb", suffix=".patch", delete=False) as tmp:
-            tmp.write(text)
-        try:
-            r = subprocess.run(["git", "apply", "--unsafe-paths", "-p1", tmp.name], cwd=SRC)
-        finally:
-            Path(tmp.name).unlink()
-        if r.returncode != 0:
-            sys.exit(f"{p.name} does not apply to SDL {VERSION}")
-        print(f"  applied {p.name}")
 
 
 def build() -> None:
@@ -135,7 +111,8 @@ def main() -> int:
         print(f"SDL3.dll in {LIB} is built from these patches")
         return 0
     fetch_source()
-    apply_patches()
+    if not third_party_patches.apply(SRC, PATCHES):
+        sys.exit(f"the patches do not apply to SDL {VERSION}")
     build()
     install()
     return 0

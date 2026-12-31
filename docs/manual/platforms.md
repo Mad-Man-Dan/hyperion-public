@@ -23,13 +23,13 @@ Each also needs StarCraft's own files, one of:
 - **StarCraft from Battle.net**, the free StarCraft: Remastered. The first start asks for its
   folder, filled in when Hyperion finds it (where Battle.net installed it on Windows,
   `/Applications/StarCraft` on a Mac, Lutris's and Wine's usual places on Linux); Settings,
-  Data and mods, **StarCraft from Battle.net** changes it later.
-- **A classic StarCraft folder** (1.16.1 and prior; Settings, Data and mods, **Classic StarCraft
+  Files and system, **Battle.net's StarCraft folder** changes it later.
+- **A classic StarCraft folder** (1.16.1 and prior; Settings, Files and system, **Classic StarCraft
   folder**) with its MPQs: `StarDat.mpq`, `BrooDat.mpq`
   and `patch_rt.mpq`, with `StarCraft.mpq` and `BroodWar.mpq` for the music and movies, and
   `Local.dll`. No `StarCraft.exe` is needed.
 
-**Game files** on the same tab chooses between the two. Either way the game is drawn in its
+**Read the game from** on the same tab chooses between the two. Either way the game is drawn in its
 classic art.
 
 ### Installing

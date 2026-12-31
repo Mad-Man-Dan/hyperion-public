@@ -14,6 +14,8 @@
 #include <windows.h>
 #include <stdio.h>
 #include <algorithm>
+#include <map>
+#include <string>
 #include <unordered_map>
 #include <vector>
 #include "../tools/port_bench.h"  // PortBenchWanted, PortBenchPlaying, PortBenchSecond
@@ -26,6 +28,7 @@
 #include "../../h/port_synchash.h"  // SyncHashTimes
 #include "CUnit.h"
 #include "port_workers.h"  // PortCoresFit
+#include "port_tick.h"     // PortTickRunning
 
 namespace {
 
@@ -45,7 +48,9 @@ struct Count {
   unsigned int nSelf, nAll;
 };
 HANDLE g_hGame;  // the game's thread
+HANDLE g_hTick;  // the tick thread, sampled while it has the game's frame (port_tick.cpp)
 std::unordered_map<DWORD64, Count> g_counts;  // by a function's start
+std::map<std::pair<DWORD64, DWORD64>, unsigned int> g_calls;  // samples with a function (first) called by another
 unsigned int g_nSamples;
 CRITICAL_SECTION g_csProfile;  // the counts, which the sampler takes only with the game running
 
@@ -73,6 +78,21 @@ SymFromAddrFn SymbolsReady(void)
   return s_pfnFromAddr;
 }
 
+// A function's name from its start, "?" when it has none.
+std::string ProfileName(SymFromAddrFn pfnFromAddr, DWORD64 qStart)
+{
+  if (pfnFromAddr != NULL) {
+    // SYMBOL_INFO: 88 bytes before its name on x64, the name's room given in MaxNameLen
+    alignas(8) BYTE ab[88 + 256] = {};
+    *reinterpret_cast<ULONG *>(ab) = 88;        // SizeOfStruct
+    *reinterpret_cast<ULONG *>(ab + 80) = 255;  // MaxNameLen
+    DWORD64 qOff = 0;
+    if (pfnFromAddr(GetCurrentProcess(), qStart, &qOff, ab))
+      return reinterpret_cast<const char *>(ab + 84);
+  }
+  return "?";
+}
+
 void ProfileWrite(const char *pszPath)
 {
   const SymFromAddrFn s_pfnFromAddr = SymbolsReady();
@@ -85,18 +105,24 @@ void ProfileWrite(const char *pszPath)
     return;
   fprintf(pf, "samples=%u (about 1 ms each); %%all is the function with what it calls, %%self alone\n", g_nSamples);
   const double f = g_nSamples > 0 ? 100.0 / g_nSamples : 0.0;
-  for (size_t i = 0; i < rows.size() && i < 120; ++i) {
-    char szName[200] = "?";
-    if (s_pfnFromAddr != NULL) {
-      // SYMBOL_INFO: 88 bytes before its name on x64, the name's room given in MaxNameLen
-      alignas(8) BYTE ab[88 + 256] = {};
-      *reinterpret_cast<ULONG *>(ab) = 88;              // SizeOfStruct
-      *reinterpret_cast<ULONG *>(ab + 80) = 255;        // MaxNameLen
-      DWORD64 qOff = 0;
-      if (s_pfnFromAddr(GetCurrentProcess(), rows[i].first, &qOff, ab))
-        snprintf(szName, sizeof szName, "%s", reinterpret_cast<const char *>(ab + 84));
-    }
-    fprintf(pf, "%6.2f %%all %6.2f %%self  %s\n", rows[i].second.nAll * f, rows[i].second.nSelf * f, szName);
+  for (size_t i = 0; i < rows.size() && i < 120; ++i)
+    fprintf(pf, "%6.2f %%all %6.2f %%self  %s\n", rows[i].second.nAll * f, rows[i].second.nSelf * f,
+            ProfileName(s_pfnFromAddr, rows[i].first).c_str());
+  // the callers of the heaviest below the loop, each with the share of samples through it
+  fprintf(pf, "\ncallers (%%all through each caller)\n");
+  int nShown = 0;
+  for (size_t i = 0; i < rows.size() && nShown < 120; ++i) {
+    if (rows[i].second.nAll * f > 90.0)
+      continue;
+    ++nShown;
+    std::vector<std::pair<unsigned int, DWORD64>> callers;
+    for (auto it = g_calls.lower_bound(std::make_pair(rows[i].first, DWORD64(0)));
+         it != g_calls.end() && it->first.first == rows[i].first; ++it)
+      callers.push_back(std::make_pair(it->second, it->first.second));
+    std::sort(callers.rbegin(), callers.rend());
+    fprintf(pf, "%6.2f %%all  %s\n", rows[i].second.nAll * f, ProfileName(s_pfnFromAddr, rows[i].first).c_str());
+    for (size_t k = 0; k < callers.size() && k < 6; ++k)
+      fprintf(pf, "        %6.2f  <- %s\n", callers[k].first * f, ProfileName(s_pfnFromAddr, callers[k].second).c_str());
   }
   fclose(pf);
 }
@@ -106,15 +132,18 @@ DWORD WINAPI ProfileThread(void *)
 {
   ULONGLONG qLastWrite = GetTickCount64();
   std::vector<DWORD64> seen;
+  std::vector<std::pair<DWORD64, DWORD64>> calls;
   for (;;) {
     Sleep(1);
-    if (SuspendThread(g_hGame) == static_cast<DWORD>(-1))
+    // the thread the game's work is on now: the tick thread while it has a frame
+    const HANDLE hGame = g_hTick != NULL && PortTickRunning() ? g_hTick : g_hGame;
+    if (SuspendThread(hGame) == static_cast<DWORD>(-1))
       return 0;
     CONTEXT ctx;
     ctx.ContextFlags = CONTEXT_FULL;
     seen.clear();
 #if defined(_M_X64)  // the 32-bit build compiles this file only for tools/wide_globals.py's probes
-    if (GetThreadContext(g_hGame, &ctx)) {
+    if (GetThreadContext(hGame, &ctx)) {
       // the stack, by the unwind tables, while the thread is stopped
       for (int nDepth = 0; nDepth < 48 && ctx.Rip != 0; ++nDepth) {
         DWORD64 qBase = 0;
@@ -136,11 +165,18 @@ DWORD WINAPI ProfileThread(void *)
       }
     }
 #endif
-    ResumeThread(g_hGame);
+    ResumeThread(hGame);
     EnterCriticalSection(&g_csProfile);
     if (!seen.empty()) {
       ++g_nSamples;
       ++g_counts[seen[0]].nSelf;
+      calls.clear();
+      for (size_t i = 0; i + 1 < seen.size(); ++i)
+        calls.push_back(std::make_pair(seen[i], seen[i + 1]));
+      std::sort(calls.begin(), calls.end());
+      calls.erase(std::unique(calls.begin(), calls.end()), calls.end());
+      for (const auto &c : calls)
+        ++g_calls[c];
       std::sort(seen.begin(), seen.end());
       seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
       for (DWORD64 q : seen)
@@ -164,6 +200,7 @@ bool CmdProfile(const PortJson &j, std::string *pAnswer)
     ProfileWrite(j["write"].Str().c_str());
   if (j["reset"].kind == PortJson::BOOL && j["reset"].b) {
     g_counts.clear();
+    g_calls.clear();
     g_nSamples = 0;
   }
   LeaveCriticalSection(&g_csProfile);
@@ -191,6 +228,16 @@ void ProfileStart(void)
 #endif
 
 }  // namespace
+
+void PortPerfProfileThreadHere(void)
+{
+#if defined(_WIN32)
+  HANDLE h = NULL;
+  if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &h,
+                      THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0))
+    g_hTick = h;
+#endif
+}
 
 bool PortSymbolName(unsigned long long qAddress, char *psz, size_t n)
 {

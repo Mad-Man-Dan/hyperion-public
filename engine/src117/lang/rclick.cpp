@@ -20,6 +20,7 @@
 #include "../port/data/port_modrules.h"  // Hyperion: a mod's race's building rules and advisor
 #include "../port/render/port_view.h"  // Hyperion: PortViewScreenToMap
 #include "../h/selectlimits.h"  // Hyperion: SELECTION_MAX
+#include "../port/gameplay/port_formations.h"  // Hyperion: FormationsPlan
 
 // The globals this TU reaches, each spelled once for the standalone build and
 // once for the payload.
@@ -168,6 +169,8 @@ int rclick_query_worker(CUnit *pUnit, int nX, int nY, CUnit **ppTarget, WORD wUn
 // x before y, so y lands in esi and in the [ebp-4] spill as in the oracle.
 void __fastcall gamemap_rclick_default(dlgevt_t *pEvent)
 {
+  if (usel_attack_start(pEvent))  // Hyperion: the group attack's box may follow
+    return;
   if (console_collision(pEvent->nX, pEvent->nY))
     return;
   if (GetSelectedOwner() != g_LocalNationID)
@@ -280,6 +283,7 @@ void __fastcall sub_47F680(int nX, int nY, CUnit *pTarget, int nTargetType, BYTE
   form.ptTarget.x = nX;
   form.ptTarget.y = nY;
   select_form_calc_offset(&form, 1);
+  FormationsPlan(nX, nY, 0x06);  // Hyperion: a formation's slots, for a move (port_formations.h)
   int nType;
   if (pTarget != NULL) {
     nType = 0xE4;
@@ -291,6 +295,7 @@ void __fastcall sub_47F680(int nX, int nY, CUnit *pTarget, int nTargetType, BYTE
       nType = 0xE4;
     }
   }
+  FormationsRoute(bQueued == 0 && pTarget == NULL);  // Hyperion: a formation's route (port_formations.h)
   // Declared outside the loop it gets [ebp-8]; inside, it takes nTargetType's home.
   CUnit *pClick;
   for (CUnit *pUnit = select_get_first(); pUnit != NULL && pUnit != NULL; pUnit = select_get_next()) {

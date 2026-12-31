@@ -10,6 +10,7 @@
 #include "../h/COrder.h"
 #include "../h/CLink.h"          // the free list is a CLink head/tail pair
 #include "../h/CUnit.h"          // GetUnitID / FromId across the save pass
+#include "../port/gameplay/port_unitrefs.h"  // Hyperion: the references' index
 #include "../h/saveload.h"       // compress / decompress / pfread / pfwrite
 #include "../gen/globals117.h"
 
@@ -77,6 +78,7 @@ COrder *COrder::AllocOrder(order_id_t bOrderId, int nUnitType,
       reinterpret_cast<CLink **>(&sgpOrderPoolHead_g),
       reinterpret_cast<CLink **>(&sgpOrderPoolTail_g));
   ++sgnOrderPoolUsed_g;
+  UnitRefsOrderMade(pOrder);  // Hyperion: the references' index (port_unitrefs.h)
   return pOrder;
 }
 
@@ -85,6 +87,7 @@ COrder *COrder::AllocOrder(order_id_t bOrderId, int nUnitType,
 // register picks up a +4 bias and a lea before the exit compare.
 void COrder::FixupSave()
 {
+  UnitRefsDirty();  // Hyperion: the targets are rewritten in place (port_unitrefs.h)
   int i = ORDER_POOL_SIZE;
   do {
     i--;
@@ -101,6 +104,7 @@ void COrder::FixupSave()
 // the body is four instructions.
 void COrder::FreeOrder()
 {
+  UnitRefsOrderFreed(this);  // Hyperion: the references' index (port_unitrefs.h)
   --sgnOrderPoolUsed_g;
   reinterpret_cast<CLink *>(this)->PrependThis(
       reinterpret_cast<CLink **>(&sgpOrderPoolHead_g),
@@ -129,6 +133,7 @@ int COrder::GetOrderID(COrder *pOrder)
 // literal 0.
 void COrder::InitOrders()
 {
+  UnitRefsDirty();  // Hyperion: the pool is cleared (port_unitrefs.h)
   memset(sgOrders, 0, ORDER_POOL_SIZE * sizeof(COrder));
   sgpOrderPoolHead_g = 0;
   sgpOrderPoolTail_g = 0;
@@ -150,6 +155,7 @@ BOOL COrder::LoadOrders(void *pFile)
   if (!PortSave117Decompress(SAVE117_COrder, sgOrders, ORDER_POOL_SIZE, pFile))  // Hyperion
     return FALSE;
 
+  UnitRefsDirty();  // Hyperion: the pool is read back (port_unitrefs.h)
   for (int i = 0; i < ORDER_POOL_SIZE; i++)
     sgOrders[i].PostLoad();
   UnfixupSave();

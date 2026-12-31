@@ -26,6 +26,7 @@
 #include "../h/CUnitProtoss.h"      // IsCellPowered (mtx_query_powered)
 #include "../h/order.h"             // get_units_in_rect (sub_412360)
 #include "../gen/globals117.h"
+#include "../h/finderidx.h"  // Hyperion: FinderIdx, the finder's indices
 #include <string.h>                 // memset -- mtx_query_place's off-map tail
 
 // ---------------------------------------------------------------------------
@@ -146,10 +147,10 @@ extern pos_sort_ent_t g_pos_sort_y[POOL_FINDER_STORE];
 // range; the derivation for naming them is recorded on that placeholder. The axis
 // of each is fixed by which array it indexes, and the polarity within a pair is
 // read off the compare senses, which is the one inferred part.
-#define UNIT_BOUND_LEFT(u)   (*reinterpret_cast<int *>(reinterpret_cast<BYTE *>(u) + offsetof(CUnit, _unmapped_138) + 0x04))
-#define UNIT_BOUND_RIGHT(u)  (*reinterpret_cast<int *>(reinterpret_cast<BYTE *>(u) + offsetof(CUnit, _unmapped_138) + 0x08))
-#define UNIT_BOUND_TOP(u)    (*reinterpret_cast<int *>(reinterpret_cast<BYTE *>(u) + offsetof(CUnit, _unmapped_138) + 0x0C))
-#define UNIT_BOUND_BOTTOM(u) (*reinterpret_cast<int *>(reinterpret_cast<BYTE *>(u) + offsetof(CUnit, _unmapped_138) + 0x10))
+#define UNIT_BOUND_LEFT(u)   FinderIdx(u, 0)  // Hyperion: finderidx.h
+#define UNIT_BOUND_RIGHT(u)  FinderIdx(u, 1)  // Hyperion: finderidx.h
+#define UNIT_BOUND_TOP(u)    FinderIdx(u, 2)  // Hyperion: finderidx.h
+#define UNIT_BOUND_BOTTOM(u) FinderIdx(u, 3)  // Hyperion: finderidx.h
 
 // ---------------------------------------------------------------------------
 // the bodies
@@ -808,10 +809,10 @@ int mtx_unit_there(CUnit *pUnit, CUnit **ppList, int nX, int nY,
         && pU->wType != 0x69
         && (!bEnemy || bArg5 != 0)
         && !(pU->pSprite->flags.b & 0x20)
-        && g_pos_sort_x[*(DWORD *)&pU->_unmapped_138[0x04]].nCoord < nX * 32 + 32
-        && g_pos_sort_x[*(DWORD *)&pU->_unmapped_138[0x08]].nCoord > nX * 32
-        && g_pos_sort_y[*(DWORD *)&pU->_unmapped_138[0x0C]].nCoord < nY * 32 + 32
-        && g_pos_sort_y[*(DWORD *)&pU->_unmapped_138[0x10]].nCoord > nY * 32)
+        && g_pos_sort_x[reinterpret_cast<DWORD &>(FinderIdx(pU, 0))].nCoord < nX * 32 + 32
+        && g_pos_sort_x[reinterpret_cast<DWORD &>(FinderIdx(pU, 1))].nCoord > nX * 32
+        && g_pos_sort_y[reinterpret_cast<DWORD &>(FinderIdx(pU, 2))].nCoord < nY * 32 + 32
+        && g_pos_sort_y[reinterpret_cast<DWORD &>(FinderIdx(pU, 3))].nCoord > nY * 32)
       return bEnemy ? 1 : 4;
 
     ppList++;

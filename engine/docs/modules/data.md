@@ -113,13 +113,15 @@ Two kinds of install give the game's files, and the player chooses
 (`port_install.cpp`): StarCraft from Battle.net, the free StarCraft, whose files are
 Remastered's storage, or a classic StarCraft folder with its MPQs (1.16.1's and earlier, or
 1.17's). `settings.json` keeps the kind as `"data"` (`remastered` or `mpq`) and each one's
-folder, `"remastered"` and `"classic"`; Settings' Data and mods tab sets them (Game files,
+folder, `"remastered"` and `"classic"`; Settings' Files and system tab sets them (Game files,
 Classic StarCraft folder, StarCraft from Battle.net), and so does the first start. The game's
 folder (`GameFolder`, `hyperion.cpp`) is the `"classic"` folder when one is kept and
 StarCraft from Battle.net is not the kind chosen, so the MPQs need not be beside
 `Hyperion.exe`; the data folder stays beside it. `HYPERION_GAME`, `HYPERION_DATA_SOURCE` and
 `HYPERION_REMASTERED` come before them, and with no kind kept `PortGameSource` finds one as
-before. Either way the art is the classic game's (below).
+before. Either way the art is the classic game's (below). On Android both kinds go in the app's own
+`StarCraft` folder (`files/StarCraft`): a Remastered install needs its `.build.info` and `Data` there, and
+with both there and no kind kept the MPQs are read.
 
 A script names the install for one run on the command line, before everything else and
 without keeping it: `--install classic` (or `mpq`) or `--install remastered` (or
@@ -542,6 +544,19 @@ it (`PortSoundMaster`, `masterVolume`). The interfaces are COM's, each method in
 DirectSound's own vtable gives it, so a pointer made here also serves `lang/snd.h`'s
 declarations. `port_dsound.h` stands in for `<dsound.h>`: a TU includes one or the other.
 
+Settings' Sounds at once (`soundsAtOnce`, 8 unless set, up to 128; `HYPERION_SOUNDS=<n>` goes
+before it) is how many of the game's sounds play together. Classic keeps eight playing slots
+(`sgSoundsPlaying`, 0x6AA990): a new sound takes a free one or that of a sound of lower
+priority, else it is not heard. The x64 build keeps 128 in `lang/snd.cpp` and chooses among as
+many as the setting gives (`PortSoundSlots`), live; a slot past the count is not chosen and is
+freed when its sound ends, and classic's rules that keep a sound from playing over itself (the
+per-sound and per-unit-type flags) walk them all. The mixer has no limit of its own. In a
+canvas battle of 120 marines against 200 zerglings, 8 gives 9 buffers at most (the slots and
+the music) and 128 gives 19, all the sounds the battle makes at once once the repeats are
+merged; the mix then takes 2.7 ms of a core a second of sound, 0.16 ms at most a pass, about
+0.14 ms a second for each sound. `HYPERION_SOUND_LOG=1` writes those numbers to
+`hyperion_front.log` once a second of sound.
+
 Beside the buffers the mixer takes one source of Hyperion's own (`PortSoundSource`, 2026-10-24):
 a function the mixer's thread calls each time it mixes, which adds its frames, float stereo at
 the mix's rate, before a listener's tap and Master volume. Its `bHeard` is false while the
@@ -620,10 +635,16 @@ the 8-bit drawing.
 ### Mods and mod data
 
 An installed mod is a folder under `mods\` in the data folder with a `mod.json`
-(`port_mods.cpp`). StarCraft and Brood War are built in. One mod is active at a time: the one
+(`port_mods.cpp`). The base game is built in, one entry (`bw`) for StarCraft and Brood War both:
+which of the two a game is played with is chosen in its set-up (`front-end.md`, "StarCraft or
+Brood War"), and a stored `sc`, the entry StarCraft once had, reads as the base game. One mod is active at a time: the one
 `--mod <id>` names, else the `"hyperion"` / `"mod"` setting, which outranks `--mod` once the
 front end's Mods screen picks one. A folder whose `mod.json` is missing or does not read is
 skipped and `hyperion_mods.log` says why.
+
+Hyperion's own game types are the same kind of folder under `modes\` in the data folder
+(`PortModesFolder`; `engine/modes/` here, Defense the only one). They are last in `PortMods` with
+`bOwnMode` set, a mod with the id of one is left out, and a player never sees them as mods.
 
 A mod with a `"data"` folder brings new rows (`port_moddata.cpp`, `../../../docs/mod-data.md`).
 `ModDataStartUp` runs at the end of `LoadGraphics` and reads `types.json`, `iscript.txt` and
@@ -872,6 +893,7 @@ dropped as a game starts, so a game plays the same with it on or off.
 | `HYPERION_TEST_LOCALE_FILES` | environment | a test: a folder that serves the `locales\` files of the test's language, as `tools/assets/fetch_locale.py` writes it |
 | `HYPERION_LANGUAGE` | environment | the language, before the setting: `install` or a locale (`deDE`, `ruRU`) |
 | `"hyperion"` / `"language"` | `settings.json` | Settings' Language: `install` (the default), the install's text language, or a locale |
+| `HYPERION_MODES` | environment | the folder Hyperion's own game types are read from, in place of the data folder's `modes\`; a LAN room gives its own to the Hyperions it starts (`ChildMods`) |
 | `HYPERION_DATA_SOURCE` | environment | where the game's files come from: `mpq`, `remastered`, `both` (Remastered's over the MPQs) or `auto` (the default); before the setting |
 | `"hyperion"` / `"data"` | `settings.json` | the same choice, when the environment gives none; Settings' Game files and the first start write `remastered` or `mpq` |
 | `--install classic\|remastered` | command line | this run's kind of install, before the environment and `settings.json`, and not kept; `mpq` and `battlenet` too |

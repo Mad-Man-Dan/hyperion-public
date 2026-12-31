@@ -306,6 +306,7 @@ extern "C" BYTE count_race(int nUnitType);
 #include "../h/CImage.h"       // IsSelfOwned
 #include "../port/render/port_view.h"  // Hyperion: PortViewSeenRect, g_portView
 #include "../h/playervision.h"  // Hyperion: the replay viewer past slot 7 (stage D)
+#include "../h/mask.h"  // Hyperion: MaskStampHxLowBeforeRead
 #include "../h/typelimits.h"  // Hyperion: a mod's types
 #include "../port/hud/port_hudstate.h"  // Hyperion: the HUD's data layer
 #include "../h/handicap.h"  // Hyperion: a player's handicap
@@ -837,6 +838,7 @@ void __fastcall gamesnd_play_mtx(int nSound, int a2, snd_pos_t pos, int a4) {
 
   int nY = PosS(pos.y);
   int nX = PosS(pos.x);
+  MaskStampHxLowBeforeRead();  // Hyperion: the sight a game of cells has kept, made first
   if (gPlayback == 0) {
     if (gpSquareMap[nY / 32 * gwMapWidth + nX / 32] & gdwLocalMask)
       return;

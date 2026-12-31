@@ -18,6 +18,7 @@
 #include "../h/TAI_Captain.h"       // TSoldier, soldier_id, soldier_ptr
 #include "../h/saveload.h"          // get_upgrade_level
 #include "../gen/globals117.h"
+#include "../h/finderidx.h"  // Hyperion: FinderIdx, the finder's indices
 #include "../port/data/port_modrules.h"  // Hyperion: a mod's race's building rules and advisor
 
 // The globals this TU reaches, dual-spelled: one #ifdef per name, never one over the
@@ -42,7 +43,8 @@ extern sai_path *sai_PathPoolBuf;
 // CUnit +0x13C and +0x144, two of the four collision-bound indices
 // CUnitBounds.cpp reaches by offset for the same reason: CUnit.h still spells
 // the range `_unmapped_138[0x18]`.
-#define UNIT_BOUND_LEFT(u) (*reinterpret_cast<int *>(reinterpret_cast<BYTE *>(u) + offsetof(CUnit, _unmapped_138) + 0x04))
+#define UNIT_BOUND_LEFT(u) FinderIdx(u, 0)  // Hyperion: finderidx.h; the top below is the unit's own,
+                                            // the save's mark
 #define UNIT_BOUND_TOP(u)  (*reinterpret_cast<int *>(reinterpret_cast<BYTE *>(u) + offsetof(CUnit, _unmapped_138) + 0x0C))
 
 // The bodies, in oracle VA order.
@@ -115,13 +117,13 @@ void CUnit::DecodeFromSave(int nArg0)
   pOrderQueueHead = COrder::GetOrder((int)reinterpret_cast<intptr_t>(pOrderQueueHead));
   pOrderQueueTail = COrder::GetOrder((int)reinterpret_cast<intptr_t>(pOrderQueueTail));
   dwUnion7C = reinterpret_cast<DWORD_PTR>(CUnit::FromId((DWORD)dwUnion7C));
-  pUnion80 = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnion80));
+  pUnion80 = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnion80.v));
 
   if (dwFlags & 2)
   {
     // The temporary is what keeps the upgrade byte out of AL: the store of the
     // decoded pointer has to come after the byte load, not before.
-    CUnit *pOwner = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionC0));
+    CUnit *pOwner = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionC0.v));
     upgrade_id_t bUpgrade = bUpgradeType;
 
     pUnionC0 = pOwner;
@@ -131,39 +133,39 @@ void CUnit::DecodeFromSave(int nArg0)
 
   if (gulUnitTypeFlags[wType] & 8)
   {
-    pUnionC0 = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionC0));
+    pUnionC0 = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionC0.v));
     pUnionC8_SavedOrderTarget =
-        CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionC8_SavedOrderTarget));
+        CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionC8_SavedOrderTarget.v));
   }
 
   if (wType == 0x48 || wType == 0x52 || wType == 0x53 || wType == 0x51)
   {
-    pUnionC0 = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionC0));
+    pUnionC0 = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionC0.v));
     pHangarNext = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pHangarNext));
   }
 
   if (wType == 0x49 || wType == 0x55)
   {
-    pUnionC0 = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionC0));
+    pUnionC0 = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionC0.v));
     pHangarNext = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pHangarNext));
     pUnionC8_SavedOrderTarget =
-        CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionC8_SavedOrderTarget));
+        CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionC8_SavedOrderTarget.v));
   }
 
   if (wType == 0x6C)
-    pUnionD0 = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionD0));
+    pUnionD0 = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionD0.v));
 
   if (wType == 0x86)
-    pUnionD0 = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionD0));
+    pUnionD0 = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionD0.v));
 
   if (wType == 1 || wType == 0x10 || wType == 0x64 || wType == 0x63 ||
       wType == 0x68)
     pUnionD0 = reinterpret_cast<CUnit *>(
-        CThingy::GetDoodadThingy((int)reinterpret_cast<intptr_t>(pUnionD0)));
+        CThingy::GetDoodadThingy((int)reinterpret_cast<intptr_t>(pUnionD0.v)));
 
   if (ModRulesPowerSource(wType))  // Hyperion: and a mod's power source
     pUnionD0 = reinterpret_cast<CUnit *>(
-        CSprite::GetSprite((int)reinterpret_cast<intptr_t>(pUnionD0)));
+        CSprite::GetSprite((int)reinterpret_cast<intptr_t>(pUnionD0.v)));
 
   if (gulUnitTypeFlags[wType] & 0x800)
     pUnionD4 = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionD4));
@@ -173,7 +175,7 @@ void CUnit::DecodeFromSave(int nArg0)
 
   if (gulUnitTypeFlags[wType] & 8)
   {
-    pUnionD0 = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionD0));
+    pUnionD0 = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionD0.v));
     pUnionD4 = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionD4));
     pUnionD8_HarvestNext =
         CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pUnionD8_HarvestNext));
@@ -190,16 +192,16 @@ void CUnit::DecodeFromSave(int nArg0)
   if (ModRulesPowerSource(wType))  // Hyperion: and a mod's power source
   {
     pPsiLinkPrev = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pPsiLinkPrev));
-    pRallyUnit = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pRallyUnit));
+    pRallyUnit = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pRallyUnit.v));
   }
 
   if (IsRallyer())
-    pRallyUnit = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pRallyUnit));
+    pRallyUnit = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pRallyUnit.v));
 
   dwPath = reinterpret_cast<DWORD_PTR>(pPath);
   pPath = reinterpret_cast<sai_path *>(dwPath == 0 ? 0 : dword_69B574 + dwPath);
 
-  pIrradiateSource = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pIrradiateSource));
+  pIrradiateSource = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pIrradiateSource.v));
 
   dwNode = dwUnion134;
   if (dwNode != 0)
@@ -251,7 +253,7 @@ void CUnit::EncodeToSave(int nArg0)
       reinterpret_cast<COrder *>((intptr_t)COrder::GetOrderID(pOrderQueueHead));
   pOrderQueueTail =
       reinterpret_cast<COrder *>((intptr_t)COrder::GetOrderID(pOrderQueueTail));
-  dwUnion7C = reinterpret_cast<CUnit *>(dwUnion7C)->GetUnitID();
+  dwUnion7C = reinterpret_cast<CUnit *>(dwUnion7C.v)->GetUnitID();
   pUnion80 = reinterpret_cast<CUnit *>((intptr_t)pUnion80->GetUnitID());
 
   if (dwFlags & 2)
@@ -287,11 +289,11 @@ void CUnit::EncodeToSave(int nArg0)
   if (wType == 1 || wType == 0x10 || wType == 0x64 || wType == 0x63 ||
       wType == 0x68)
     pUnionD0 = reinterpret_cast<CUnit *>((intptr_t)CThingy::GetDoodadThingyID(
-        reinterpret_cast<CThingy *>(pUnionD0)));
+        reinterpret_cast<CThingy *>(pUnionD0.v)));
 
   if (ModRulesPowerSource(wType))  // Hyperion: and a mod's power source
     pUnionD0 = reinterpret_cast<CUnit *>(
-        (DWORD_PTR)CSprite::GetSpriteID(reinterpret_cast<CSprite *>(pUnionD0)));
+        (DWORD_PTR)CSprite::GetSpriteID(reinterpret_cast<CSprite *>(pUnionD0.v)));
 
   if (gulUnitTypeFlags[wType] & 0x800)
     pUnionD4 = reinterpret_cast<CUnit *>(
@@ -310,7 +312,7 @@ void CUnit::EncodeToSave(int nArg0)
         reinterpret_cast<CUnit *>((intptr_t)pUnionD8_HarvestNext->GetUnitID());
   }
 
-  dwUnionEC = reinterpret_cast<CUnit *>(dwUnionEC)->GetUnitID();
+  dwUnionEC = reinterpret_cast<CUnit *>(dwUnionEC.v)->GetUnitID();
 
   if (!(gulUnitTypeFlags[wType] & 1))
   {

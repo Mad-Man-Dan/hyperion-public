@@ -33,8 +33,12 @@ extern SDL_GPUDevice *g_device;
 extern SDL_Window *g_window;
 extern bool g_claimed;
 extern SDL_GPUTextureFormat g_swapFormat;
-// The overlay over a game's frame (port_overlay.cpp), drawn into the swapchain after it.
-void GpuUiOverlay(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pSwap, Uint32 nWidth, Uint32 nHeight, const SDL_FRect &box);
+// The overlay over a game's frame (port_overlay.cpp), drawn into the swapchain after it; under draws
+// what goes beneath it once the layers have been asked.
+void GpuUiOverlay(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pSwap, Uint32 nWidth, Uint32 nHeight, const SDL_FRect &box,
+                  const std::function<void()> &under);
+// What lies on the map's ground, under the HUD (gameplay/port_ways.cpp), drawn before it.
+void GpuUiGround(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pSwap, Uint32 nWidth, Uint32 nHeight, const SDL_FRect &box);
 extern SDL_GPUGraphicsPipeline *g_composeFullPipeline;  // the full colour's (stage G)
 extern SDL_GPUSampler *g_nearest;
 extern SDL_GPUSampler *g_linear;
@@ -131,6 +135,12 @@ struct GpuMapMove {
   float afMapAt[4], afFrameAt[4], afLightAt[4];
 };
 void GpuMapMoved(int nWidth, int nHeight, GpuMapMove *pMove);
+// Whether the frame being drawn is the last one shown again (PortGpuFrameAgain): the passes
+// under GpuFrameWindow then draw what they kept of it and read nothing of the game.
+bool GpuFrameIsAgain(void);
+// What the presenter kept of the last frame names textures or buffers being let go: it is not
+// shown again until the next frame is presented.
+void GpuKeptDrop(void);
 // The last scene shown, when its map was the render view's (port_gpu_scene.cpp, CSHud).
 struct GpuZoomShown {
   bool bOn;
@@ -244,6 +254,11 @@ void GpuSubmit(SDL_GPUCommandBuffer *pCmd);
 SDL_GPUCommandBuffer *GpuFrameCmd(void);
 SDL_GPUCommandBuffer *GpuFrameCmdTake(void);
 void GpuUiRelease(void);
+// The realistic planet drawn into pTarget, nW x nH; false when its maps are not up. Idle lets go of
+// the maps of worlds not drawn for a while.
+bool GpuPlanetDraw(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pTarget, int nW, int nH, const PlanetReal &real);
+void GpuPlanetIdle(void);
+void GpuPlanetRelease(void);
 // A cinematic in full colour (port_gpu_video.cpp): its pipelines, its picture sent up and put in
 // colour when a new one waits, and drawn into the swapchain, fitted to it.
 void GpuVideoInit(SDL_GPUShader *pVertex);
@@ -271,10 +286,17 @@ void GpuHudDraw(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pSwap, Uint32 nWidth
 struct PortHudPreview;
 void GpuHudPreview(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pTarget, Uint32 nWidth, Uint32 nHeight,
                    const PortHudPreview &p);
+// A lower screen's plates (port_low.h) over what is in pTarget, RGBA8, nWidth x nHeight; and the whole
+// picture of it, drawn when it has changed, brought back from the card and given to it
+// (port_gpu_low.cpp): once a frame.
+struct PortLowPicture;
+void GpuHudLow(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pTarget, Uint32 nWidth, Uint32 nHeight, const PortLowPicture &p);
+void GpuLowFrame(void);
+void GpuLowRelease(void);
 void GpuHudRelease(void);
 // The menus' frame is between PortGpuUiBegin and PortGpuUiEnd, holding a swapchain image.
 bool GpuUiFrameOpen(void);
-// Makes the vsync and frames-ahead changes held while it was (PortGpuVsyncSet,
-// PortGpuAheadSet); each frame calls it before it takes an image.
+// Makes the vsync change held while it was (PortGpuVsyncSet); each frame calls it before it
+// takes an image.
 void GpuSwapchainWaiting(void);
 void GpuWriteLog(void);

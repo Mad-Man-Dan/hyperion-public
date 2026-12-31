@@ -135,7 +135,8 @@ struct SceneFrame {
   // The primitives, and for each SCENE_BIN-pixel square of the map the ones that
   // reach it, in order: square i's are pBinList[pBinStart[i]] up to pBinStart[i + 1].
   // A distortion is in no square: it reads the map around it, so the GPU draws it in
-  // a pass of its own.
+  // a pass of its own. With nDistortIn it is in the squares its box reaches, and the scene's
+  // one pass draws it (scene.hlsl, MapBefore).
   const ScenePrim *pPrims;
   unsigned int nPrims;
   // For each primitive, the image of images.dat and the frame of its GRP it drew (the
@@ -205,6 +206,10 @@ struct SceneFrame {
   // layer nWidth by nRows, but with the camera far out (PortGpuSceneStep).
   int nStep;
   int nLayerW, nLayerRows;
+  // The distortions in the squares, drawn by the scene's own pass and not each in a pass of
+  // its own: from a layer step of 2, or past 32 of them (HYPERION_SCENE_DISTORT=batch never,
+  // =pass always).
+  int nDistortIn;
 };
 
 // The frame the game has just described, or NULL when there is none (no game, the
@@ -280,6 +285,9 @@ int PortSceneCreep(int nX, int nY, const void *pFrame, int nFrame);
 void PortSceneSpritesDone(void);
 int PortSceneRle(unsigned int nKind, int nX, int nY, const void *pFrame, const void *pClip,
                  const void *pTable, unsigned int nTableBytes, unsigned int nParam);
+// prepare_visible_cloak_draw: the cloak's translucency has its player rows staged for colour
+// slot nColor from now on, so the table store keeps it by that colour.
+void PortSceneTableStaged(const void *pTable, unsigned int nColor);
 int PortSceneRleUncloaked(int nX, int nY, const void *pFrame, const void *pClip, const void *pRemap,
                           const void *pBrightness, int nThreshold, int bMirror);
 int PortSceneSpan(const void *pFirst, unsigned int nCount, unsigned int nStride, unsigned int nColor);
@@ -311,11 +319,58 @@ int PortSceneGlyph(const void *pDest, const void *pBits, int nWidth, int nHeight
 int PortSceneBlit(const void *pDst, int nDstPitch, const void *pSrc, int nSrcPitch, int nWidth, int nHeight,
                    const void *pTable, int nMode);
 void PortSceneScreenDone(const struct _HSTRANS *pMask);
+// The sprite pass shared with the worker threads (CSprite::DrawAll). A part is a run of the
+// draw list's sprites recorded on one thread into a store of its own; the parts are then joined
+// in the list's order, so the description is the one a single walk makes.
+struct ScenePart;
+// From the game's thread, before the parts: whether the pass can be recorded so (the GPU alone
+// draws the map, and no image has a look), with nParts stores made ready and each colour
+// slot's remap in the table store.
+bool PortScenePartsBegin(int nParts);
+ScenePart *PortScenePartAt(int nPart);
+// From a part's thread: an image's frame as its sprite routine reports it, the sprite's colour
+// slot nColor; nArt and nArtGrp are PortSceneImage's. nDraw is the routine: rle_draw_normal
+// (the slot's remap), rle_draw_shadow, rle_draw_effect (pTable its translucency),
+// rle_draw_invis_asm's distortion, and rle_draw_uncloaked_part (nArg its threshold). False when
+// the frame is not in the atlas yet or the table not in the store as it is now: its sprite is
+// then drawn by the game's thread, which puts them there.
+enum ScenePartDraw {
+  SCENE_PART_NORMAL,
+  SCENE_PART_SHADOW,
+  SCENE_PART_EFFECT,
+  SCENE_PART_DISTORT,
+  SCENE_PART_UNCLOAKED
+};
+bool PortScenePartImage(ScenePart *pPart, int nDraw, bool bMirror, int nX, int nY, const void *pFrame,
+                        int nClipLeft, int nClipTop, int nClipWidth, int nClipHeight, unsigned int nColor,
+                        const void *pTable, unsigned int nArg, unsigned int nArt, unsigned int nArtGrp);
+// How many primitives a part holds, and the part cut back to that many.
+unsigned int PortScenePartCount(const ScenePart *pPart);
+void PortScenePartCut(ScenePart *pPart, unsigned int nCount);
+// From the game's thread, in the list's order: a part's primitives nFirst up to nEnd joined to
+// the pass's.
+void PortScenePartJoin(const ScenePart *pPart, unsigned int nFirst, unsigned int nEnd);
+// HYPERION_SCENE_PARTS=check: the pass's primitives from nFrom on are set aside
+// (PortScenePartsCheckBegin, which answers how many the pass then holds), the single walk
+// records them again, and PortScenePartsCheckEnd writes hyperion_scene_parts.log where the two
+// differ, with a line every 256 passes: the sprites the game's thread drew, counted by why
+// (pnByGame, CSprite.cpp's DRAW_PART_ reasons). A translucency's table is compared by its bytes,
+// since the store may hold it twice.
+unsigned int PortScenePrimCount(void);
+void PortScenePartsCheckBegin(unsigned int nFrom);
+void PortScenePartsCheckEnd(unsigned int nFrom, unsigned int nSprites, const unsigned int *pnByGame, int nWhys);
 // Each report above answers non-zero when the GPU alone draws what it reported
 // (HYPERION_GPU_SCENE=gpu), and the caller then skips its own drawing;
 // PortSceneSkipDraw says the same for the pass (the ring's copy into the buffer), and
 // PortSceneGpuOnly whether the mode is on at all.
 int PortSceneSkipDraw(void);
+// Whether the map being drawn is the camera's from so far out that a unit is a few pixels of
+// the window's (the layer's step 4 or more; HYPERION_SCENE_FAR another step, 0 never): what
+// cannot be told apart there is drawn the cheap way or left out.
+int PortSceneFar(void);
+// The same, for a small frame's shadow, which is left out there (HYPERION_SCENE_FAR_SHADOWS=1
+// draws it).
+int PortSceneFarNoShadows(void);
 // A benchmark run in 1.17's 256 colours (port_bench.cpp): the software drawing between games
 // while true, the GPU scene again after (unless HYPERION_GPU_SCENE chose a stage).
 void PortSceneSoftware(bool bSoftware);

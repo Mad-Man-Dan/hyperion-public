@@ -92,6 +92,8 @@
 #include "port_synchash.h"   // SyncHashCompute
 #include "port_hxreplay.h"   // ReplayHxSync
 #include "port_pathstats.h"  // g_pathStats
+#include "../gameplay/port_pathing.h"  // PathingHyperion
+#include "../../h/hxrules.h"           // HX_OPT_CELLS
 #include "sai_PathCreate.h"  // ep_glob_t, the regions
 #include "sai_Contours.h"    // contours_t
 #include "SAI_Banker.h"      // GetRegion_xy
@@ -1242,6 +1244,7 @@ std::string Units(const PortJson &j) {
          ",\"player\":" + std::to_string(pUnit->bPlayer) + ",\"x\":" + std::to_string(pUnit->wPositionX) +
          ",\"y\":" + std::to_string(pUnit->wPositionY) + ",\"order\":" + std::to_string(pUnit->bOrderId) +
          ",\"to\":[" + std::to_string(pUnit->wMoveTargetX) + "," + std::to_string(pUnit->wMoveTargetY) + "]" +
+         ",\"at\":[" + std::to_string(pUnit->wOrderTargetX) + "," + std::to_string(pUnit->wOrderTargetY) + "]" +
          ",\"hp\":" + std::to_string(pUnit->lHitPoints >> 8) + ",\"shields\":" + std::to_string(pUnit->lShields >> 8) +
          ",\"energy\":" + std::to_string(pUnit->wEnergy >> 8) + ",\"paralyzed\":" + std::to_string(pUnit->bParalyzeTimer) +
          ModUnitJson(pUnit) + "}";
@@ -1378,11 +1381,12 @@ std::string PathStatsJson() {
   const PathStats &p = g_pathStats;
   char szMs[32];
   sprintf_s(szMs, "%.1f", p.fBuildMs);
-  return "\"frame\":" + std::to_string(oc_dwReplayFrame) + ",\"map\":[" + std::to_string(gwMapWidth) + "," +
+  return std::string("\"pathing\":\"") + (PathingHyperion() ? "hyperion" : "classic") + "\",\"cells\":" +
+         ((g_hxRuleOptions & HX_OPT_CELLS) != 0 ? "true" : "false") + ",\"frame\":" + std::to_string(oc_dwReplayFrame) + ",\"map\":[" + std::to_string(gwMapWidth) + "," +
          std::to_string(gwMapHeight) + "],\"regions\":" + std::to_string(nRegions) + ",\"areas\":" +
          std::to_string(nAreas) + ",\"max_neighbours\":" + std::to_string(nMaxPaths) + ",\"contours\":" + contours +
          ",\"build_ms\":" + szMs + ",\"area_searches\":" + std::to_string(p.nArea) + ",\"area_capped\":" +
-         std::to_string(p.nAreaCapped) + ",\"area_short\":" + std::to_string(p.nAreaShort) +
+         std::to_string(p.nAreaCapped) + ",\"area_short\":" + std::to_string(p.nAreaShort) + ",\"area_route\":" + std::to_string(p.nAreaRoute) +
          ",\"local_searches\":" + std::to_string(p.nLocal) + ",\"local_capped\":" + std::to_string(p.nLocalCapped) +
          ",\"local_short\":" + std::to_string(p.nLocalShort) + ",\"local_nodes\":" + std::to_string(p.nLocalNodes);
 }
@@ -1413,6 +1417,33 @@ void Select(int nClient, const std::string &id, const PortJson &j) {
   if (nCount != 0)
     select_units(nCount, apUnits, bSound ? 1 : 0, 1);
   Send(nClient, Answer(id, "\"selected\":" + std::to_string(nCount)));
+}
+
+// The selection's command to the ground at (x, y), sent as a click sends it: a right click, or
+// with "order" a move, attack, patrol or an order's number (a test of group moves, formations).
+void SelectionCommand(int nClient, const std::string &id, const PortJson &j) {
+  const int x = static_cast<int>(j["x"].Num(-1)), y = static_cast<int>(j["y"].Num(-1));
+  const int nQueued = j["queued"].kind == PortJson::BOOL && j["queued"].b ? 1 : 0;
+  const PortJson &o = j["order"];
+  int nOrder = -1;
+  if (o.kind == PortJson::NUMBER)
+    nOrder = static_cast<int>(o.Num());
+  else if (o.Str() == "move")
+    nOrder = 0x06;
+  else if (o.Str() == "attack")
+    nOrder = 0x0E;
+  else if (o.Str() == "patrol")
+    nOrder = 0x98;
+  if (x < 0 || y < 0 || (o.kind != PortJson::NONE && nOrder < 0)) {
+    Send(nClient, Error(id, "command needs x and y, and an order of move, attack, patrol or a number"));
+    return;
+  }
+  if (nOrder < 0)
+    send_net_cmd_RightClick(x, y, NULL, 0xE4, nQueued);
+  else
+    send_net_cmd_Action(static_cast<WORD>(x), static_cast<WORD>(y), NULL, 0xE4, static_cast<order_id_t>(nOrder), nQueued);
+  Send(nClient, Answer(id, "\"x\":" + std::to_string(x) + ",\"y\":" + std::to_string(y) + ",\"order\":" +
+                               std::to_string(nOrder)));
 }
 
 // The player's alliance row with the slots in "with" allied, sent as 1.17's diplomacy
@@ -1561,7 +1592,7 @@ void CmdSnapshot(const Call &r) {
     g_bSnapFront = true;
   } else if (PortPresentGpu()) {
     g_bSnapGpu = true;
-    PortGpuSnapAsk(g_snapPath.c_str());
+    PortGpuSnapAsk(g_snapPath.c_str(), r.j["window"].kind == PortJson::BOOL && r.j["window"].b);
   } else {
     // the SDL presenter: 1.17's own screen, at the game's size
     if (PortScreenshot(g_snapPath.c_str()) != 0)
@@ -1684,14 +1715,18 @@ void CmdMapSwitch(const Call &r) {
       map.nHeight = static_cast<int>(r.j["height"].Num(64));
       // the size before the tiles: a fill asks for width x height cells, and a size past the
       // largest map the canvas plays overflows that count (PortCanvasCheck says which sizes)
-      if (map.nWidth < 1 || map.nWidth > 256 || map.nHeight < 1 || map.nHeight > 256) {
-        r.Fail("width and height are each 64, 96, 128, 192 or 256 tiles");
+      if (map.nWidth < 1 || map.nWidth > 512 || map.nHeight < 1 || map.nHeight > 512) {
+        r.Fail("width and height are each 64, 96, 128, 192, 256 or 512 tiles");
         return;
       }
       if (!PushTiles(r.j, map.nWidth * map.nHeight, &map.tiles, &why)) {
         r.Fail(why);
         return;
       }
+    }
+    if (r.j["start"].items.size() == 2) {
+      map.nStartX = static_cast<int>(r.j["start"].items[0].Num(-1));
+      map.nStartY = static_cast<int>(r.j["start"].items[1].Num(-1));
     }
     for (const PortJson &rect : r.j["rects"].items)
       map.rects.push_back({static_cast<int>(rect["x"].Num()), static_cast<int>(rect["y"].Num()),
@@ -1952,11 +1987,16 @@ void CmdPress(const Call &r) {
     r.Fail("press needs a key or a vk");
   } else {
     void *hWnd = WinMsgWindowHandle();
-    WinMsgPost(hWnd, WM_KEYDOWN, vk, 1);
-    const std::string ch = r.j["char"].Str();
-    if (!ch.empty())
-      WinMsgPost(hWnd, WM_CHAR, static_cast<unsigned char>(ch[0]), 1);
-    WinMsgPost(hWnd, WM_KEYUP, vk, static_cast<LONG_PTR>(0xC0000001u));
+    const std::string ch = r.j["char"].Str(), phase = r.j["phase"].Str();
+    if (!phase.empty()) {
+      // half of it, for a key held, with the state of the keys as a real one leaves it
+      WinMsgRemoteKey(static_cast<int>(vk), phase == "down", ch.empty() ? 0 : static_cast<unsigned char>(ch[0]));
+    } else {
+      WinMsgPost(hWnd, WM_KEYDOWN, vk, 1);
+      if (!ch.empty())
+        WinMsgPost(hWnd, WM_CHAR, static_cast<unsigned char>(ch[0]), 1);
+      WinMsgPost(hWnd, WM_KEYUP, vk, static_cast<LONG_PTR>(0xC0000001u));
+    }
     r.Ok("\"vk\":" + std::to_string(vk));
   }
 }
@@ -1968,8 +2008,9 @@ void CmdClick(const Call &r) {
   const bool bDouble = r.j["double"].kind == PortJson::BOOL && r.j["double"].b;  // a second press, a double click
   const LONG_PTR lp = static_cast<LONG_PTR>((y & 0xFFFF) << 16 | (x & 0xFFFF));
   void *hWnd = WinMsgWindowHandle();
-  // marked as a test's, so a background window run with HYPERION_TEST_MOUSE=1 takes it
-  WinMsgPost(hWnd, WM_MOUSEMOVE, PORT_TEST_MOUSE, lp);
+  // marked as a test's, so a background window run with HYPERION_TEST_MOUSE=1 takes it; "held" for
+  // a move with the button down
+  WinMsgPost(hWnd, WM_MOUSEMOVE, PORT_TEST_MOUSE | (r.j["held"].b ? MK_LBUTTON : 0), lp);
   // the wheel there, 120 a notch away from the player
   const int nWheel = static_cast<int>(r.j["wheel"].Num());
   if (nWheel != 0)
@@ -2040,6 +2081,10 @@ void CmdScroll(const Call &r) {
 
 void CmdSelect(const Call &r) {
   Select(r.nClient, r.id, r.j);
+}
+
+void CmdCommand(const Call &r) {
+  SelectionCommand(r.nClient, r.id, r.j);
 }
 
 void CmdAllies(const Call &r) {
@@ -2115,7 +2160,7 @@ void CmdHudEvents(const Call &r) {
 
 // A press the HUD would make: the card's place 0 to 8, a button by its name (menu, terrain,
 // diplomacy, messaging, idle, army, and a replay's play, slower, faster, tv and follow), a control
-// group 0 to 9, or a replay's player's eye by slot, each as 1.17's own would.
+// group 0 to 9 (with "set" true made of the selection), or a replay's player's eye by slot, each as the original's own would.
 void CmdHudPress(const Call &r) {
   const char *pszWhy = "hud_press needs a place, a button, a group or an eye";
   bool bDone = false;
@@ -2124,7 +2169,8 @@ void CmdHudPress(const Call &r) {
   else if (r.j["button"].kind == PortJson::STRING)
     bDone = PortHudPressButton(PortHudButtonByName(r.j["button"].Str().c_str()), &pszWhy);
   else if (r.j["group"].kind == PortJson::NUMBER)
-    bDone = PortHudPressGroup(static_cast<int>(r.j["group"].Num(-1)), &pszWhy);
+    bDone = PortHudPressGroup(static_cast<int>(r.j["group"].Num(-1)), &pszWhy,
+                              r.j["set"].b ? PORT_HUD_USE_SET : PORT_HUD_USE_RECALL);
   else if (r.j["eye"].kind == PortJson::NUMBER)
     bDone = PortHudPressEye(static_cast<int>(r.j["eye"].Num(-1)), &pszWhy);
   if (bDone)
@@ -2182,7 +2228,7 @@ const Command kCommands[] = {
     {"cutscene_play", NEED_NOTHING, CmdCutscenePlay},  // {steps, hold?, skip?, rest?}
     {"cutscene_stop", NEED_NOTHING, CmdCutsceneStop},
     {"cutscene_status", NEED_NOTHING, CmdCutsceneStatus},
-    {"map_push", NEED_NOTHING, CmdMapSwitch},        // sandbox: {tileset?, width?, height?, tiles?, ...} or {from, ...}
+    {"map_push", NEED_NOTHING, CmdMapSwitch},        // sandbox: {tileset?, width?, height?, start?, tiles?, ...} or {from, ...}
     {"map_load", NEED_NOTHING, CmdMapSwitch},        // sandbox: {path, ums?, ms?, scene?, reveal?}
     {"canvas", NEED_NOTHING, CmdCanvas},             // sandbox, from the menus: {tileset?, battle?}
     {"spawn", NEED_SINGLE, CmdSpawn},                // sandbox: {unit, x, y, player?, count?, attack? | move?: [x, y]}
@@ -2202,10 +2248,11 @@ const Command kCommands[] = {
     {"mod_submissions", NEED_NOTHING, CmdModSubmissions},
     {"trainer", NEED_NOTHING, CmdTrainer},           // {key?, ctrl?, shift?}
     {"overlay", NEED_NOTHING, CmdOverlay},           // {mode?}: off, window, full or counter
-    {"press", NEED_NOTHING, CmdPress},               // {key | vk, char?}, posted as Windows posts it
+    {"press", NEED_NOTHING, CmdPress},               // {key | vk, char?, phase?: down | up}, posted as Windows posts it
     {"click", NEED_NOTHING, CmdClick},               // {x, y, right?, move?, double?, wheel?, phase?}, at a client position
     {"clock", NEED_NOTHING, CmdClock},               // {on?}
     {"scroll", NEED_NOTHING, CmdScroll},             // {dir, ms}
+    {"command", NEED_SINGLE, CmdCommand},            // sandbox: {x, y, order?, queued?}, for the selection
     {"select", NEED_SINGLE, CmdSelect},              // sandbox: {x, y, player?, radius?, sound?}
     {"allies", NEED_NOTHING, CmdAllies},             // sandbox: {with}
     {"dialogs", NEED_NOTHING, CmdDialogs},

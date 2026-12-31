@@ -1,0 +1,347 @@
+{
+ "version": 3,
+ "screen": 1080,
+ "name": "Mech, with a lower screen",
+ "note": "Hyperion's: made by engine/tools/hud/export_low.mjs.",
+ "race": "terran",
+ "assets": {},
+ "panels": [
+  {
+   "id": "alerts",
+   "ax": "left",
+   "ay": "bottom",
+   "x": 24,
+   "y": 380,
+   "w": 620,
+   "h": 110,
+   "layers": [
+    {
+     "id": "alerts",
+     "slot": "alerts",
+     "x": 0,
+     "y": 0,
+     "w": 620,
+     "h": 110
+    }
+   ]
+  },
+  {
+   "id": "chat",
+   "ax": "left",
+   "ay": "bottom",
+   "x": 24,
+   "y": 500,
+   "w": 620,
+   "h": 140,
+   "layers": [
+    {
+     "id": "chat",
+     "slot": "chat",
+     "x": 0,
+     "y": 0,
+     "w": 620,
+     "h": 140
+    }
+   ]
+  },
+  {
+   "id": "minimap",
+   "ax": "left",
+   "ay": "bottom",
+   "x": 0,
+   "y": 0,
+   "w": 354,
+   "h": 354,
+   "visible": "{low.map}",
+   "layers": [
+    {
+     "id": "mapHull",
+     "x": 0,
+     "y": 0,
+     "w": 354,
+     "h": 354,
+     "shape": true,
+     "look": "hull",
+     "path": "M 0 0 L 321 0 L 354 33 L 354 354 L 0 354 Z",
+     "pathSize": [
+      354,
+      354
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "mapTrim",
+     "x": 0,
+     "y": 0,
+     "w": 354,
+     "h": 354,
+     "shape": true,
+     "look": "trim",
+     "path": "M 0 0 L 321 0 L 354 33 L 354 354 L 350.5 354 L 350.5 34.45 L 319.55 3.5 L 0 3.5 Z",
+     "pathSize": [
+      354,
+      354
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "mmBezel",
+     "x": 15,
+     "y": 16.5,
+     "w": 322.5,
+     "h": 322.5,
+     "shape": true,
+     "look": "bezel",
+     "path": "M 12 0 L 319.5 0 L 322.5 3 L 322.5 310.5 L 310.5 322.5 L 3 322.5 L 0 319.5 L 0 12 Z M 11 9 L 311.5 9 L 313.5 11 L 313.5 311.5 L 311.5 313.5 L 11 313.5 L 9 311.5 L 9 11 Z",
+     "pathSize": [
+      322.5,
+      322.5
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "mmGlass",
+     "x": 24,
+     "y": 25.5,
+     "w": 304.5,
+     "h": 304.5,
+     "shape": true,
+     "look": "screen",
+     "corners": 2,
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "mmBr",
+     "x": 20,
+     "y": 21.5,
+     "w": 312.5,
+     "h": 312.5,
+     "shape": true,
+     "look": "bracket",
+     "path": "M 0 0 L 27 0 L 27 1.6 L 1.6 1.6 L 1.6 27 L 0 27 Z M 0 312.5 L 0 285.5 L 1.6 285.5 L 1.6 310.9 L 27 310.9 L 27 312.5 Z M 312.5 0 L 312.5 27 L 310.9 27 L 310.9 1.6 L 285.5 1.6 L 285.5 0 Z M 312.5 312.5 L 285.5 312.5 L 285.5 310.9 L 310.9 310.9 L 310.9 285.5 L 312.5 285.5 Z",
+     "pathSize": [
+      312.5,
+      312.5
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "mmEdge",
+     "x": 23,
+     "y": 24.5,
+     "w": 306.5,
+     "h": 306.5,
+     "shape": true,
+     "look": "edge",
+     "corners": 3,
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "minimap",
+     "slot": "minimap",
+     "x": 26,
+     "y": 27.5,
+     "w": 300.5,
+     "h": 300.5
+    }
+   ]
+  },
+  {
+   "id": "resources",
+   "ax": "right",
+   "ay": "top",
+   "x": 0,
+   "y": 0,
+   "w": 618,
+   "h": 84,
+   "layers": [
+    {
+     "id": "resBody",
+     "x": 0,
+     "y": 0,
+     "w": 618,
+     "h": 84,
+     "shape": true,
+     "look": "hull",
+     "path": "M 0 0 L 618 0 L 618 84 L 36 84 L 0 48 Z",
+     "pathSize": [
+      618,
+      84
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "resTrim",
+     "x": 0,
+     "y": 45.53,
+     "w": 618,
+     "h": 38.47,
+     "shape": true,
+     "look": "trim",
+     "path": "M 618 38.47 L 36 38.47 L 0 2.47 L 2.47 0 L 37.45 34.97 L 618 34.97 Z",
+     "pathSize": [
+      618,
+      38.47
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "rp1",
+     "x": 16.5,
+     "y": 18,
+     "w": 6,
+     "h": 6,
+     "shape": true,
+     "look": "pip",
+     "corners": 1.8,
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "rp2",
+     "x": 16.5,
+     "y": 30,
+     "w": 6,
+     "h": 6,
+     "shape": true,
+     "look": "pip",
+     "corners": 1.8,
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "rp3",
+     "x": 16.5,
+     "y": 42,
+     "w": 6,
+     "h": 6,
+     "shape": true,
+     "look": "pip",
+     "corners": 1.8,
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "res0",
+     "x": 39,
+     "y": 13.5,
+     "w": 180,
+     "h": 55.5,
+     "shape": true,
+     "look": "cell",
+     "corners": [
+      2,
+      7,
+      2,
+      7
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "res1",
+     "x": 228,
+     "y": 13.5,
+     "w": 168,
+     "h": 55.5,
+     "shape": true,
+     "look": "cell",
+     "corners": [
+      2,
+      7,
+      2,
+      7
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "res2",
+     "x": 405,
+     "y": 13.5,
+     "w": 192,
+     "h": 55.5,
+     "shape": true,
+     "look": "cell.lit",
+     "corners": [
+      2,
+      7,
+      2,
+      7
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "resources",
+     "slot": "resources",
+     "x": 39,
+     "y": 13.5,
+     "w": 558,
+     "h": 55.5,
+     "places": [
+      [
+       0,
+       0,
+       180,
+       55.5
+      ],
+      [
+       189,
+       0,
+       168,
+       55.5
+      ],
+      [
+       366,
+       0,
+       192,
+       55.5
+      ]
+     ]
+    }
+   ]
+  }
+ ],
+ "timelines": [
+  {
+   "id": "attack",
+   "on": "alert.attack",
+   "tracks": [
+    {
+     "target": "minimap.mmEdge",
+     "prop": "energyColor",
+     "keys": [
+      [
+       0,
+       "$alert"
+      ]
+     ]
+    },
+    {
+     "target": "minimap.mmEdge",
+     "prop": "energy",
+     "keys": [
+      [
+       0,
+       0
+      ],
+      [
+       90,
+       1,
+       "out"
+      ],
+      [
+       420,
+       0.2
+      ],
+      [
+       560,
+       1,
+       "out"
+      ],
+      [
+       1300,
+       0,
+       "in"
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}

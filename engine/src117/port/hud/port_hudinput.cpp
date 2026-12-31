@@ -7,6 +7,7 @@
 #include "port_hud.h"
 #include "port_hudfile.h"
 #include "port_hudinput.h"
+#include "port_hudpad.h"  // PortHudCardRect
 #include "port_hudstate.h"
 #include "port_hudstats.h"
 #include "../../h/dialog.h"
@@ -14,6 +15,8 @@
 #include "../../h/rect16.h"
 #include "../../h/rect32.h"
 #include "../../gen/globals117.h"
+#include "../platform/port_globals117.h"
+#include "../../h/dlg_ctrl.h"  // ctrl_find_ndx
 #include "../front/port_text.h"
 #include "../render/port_console.h"
 #include "../render/port_maptext.h"  // MapTextUtf8
@@ -28,6 +31,7 @@
 #include "../../h/order.h"            // status_get_str
 #include "../../h/replay.h"           // replay_get_total_frames, replay_get_initial_game_speed
 #include "../platform/port_winmsg.h"  // WinMsgKeyState
+#include "../platform/port_lowscreen.h"  // PORT_LOW_DOWN
 #include "../render/port_overlay.h"
 #include "../replays/port_replayseek.h"  // PortReplaySeekTo, PortReplaySeekTarget
 #include "../tools/port_bench.h"  // PortBenchPlaying
@@ -48,12 +52,12 @@ namespace {
 // The game's pixels and the HUD's units: the HUD is laid over the game's view.
 void ToUnits(double x, double y, double lw, double *pu, double *pv) {
   *pu = x * lw / g_portView.nWidth;
-  *pv = y * 1080.0 / g_portView.nHeight;
+  *pv = y * 1080.0 / 480.0;  // a unit is the same part of a game pixel at every view's height
 }
 
 void ToGame(double u, double v, double lw, double *px, double *py) {
   *px = u * g_portView.nWidth / lw;
-  *py = v * g_portView.nHeight / 1080.0;
+  *py = v * 480.0 / 1080.0;
 }
 
 void ToBox(const HudHit &h, double u, double v, double *px, double *py) {
@@ -1226,6 +1230,63 @@ bool PortHudReadoutPlace(PortReadoutPlace *pOut) {
     pOut->roomH = (nRoomH - PORT_READOUT_H) * pOut->fScale;
   }
   return true;
+}
+
+bool PortHudCardRect(int nPlace, float out[4]) {
+  if (nPlace < 0 || nPlace > 8)
+    return false;
+  if (!PortConsoleHudOn()) {
+    const ctrl_t *c = sgpStatCmdDlg != NULL ? ctrl_find_ndx(sgpStatCmdDlg, static_cast<short>(nPlace + 1)) : NULL;
+    if (c == NULL)
+      return false;
+    out[0] = static_cast<float>(sgpStatCmdDlg->rc.left + c->rc.left);
+    out[1] = static_cast<float>(sgpStatCmdDlg->rc.top + c->rc.top);
+    out[2] = static_cast<float>(sgpStatCmdDlg->rc.left + c->rc.right + 1);
+    out[3] = static_cast<float>(sgpStatCmdDlg->rc.top + c->rc.bottom + 1);
+    return true;
+  }
+  double lw = 0.0;
+  for (const HudHit &h : PortHudHits(&lw)) {
+    if (h.nSlot != HUD_SLOT_CARD || lw <= 0.0)
+      continue;
+    double q[4];
+    if (!Place(h, nPlace, q))
+      q[0] = h.w * nPlace / 9, q[1] = 0, q[2] = h.w / 9, q[3] = h.h;
+    for (int i = 0; i < 2; ++i) {
+      const double bx = q[0] + (i != 0 ? q[2] : 0), by = q[1] + (i != 0 ? q[3] : 0);
+      double x, y;
+      ToGame(h.m[0] * bx + h.m[2] * by + h.m[4], h.m[1] * bx + h.m[3] * by + h.m[5], lw, &x, &y);
+      out[i * 2] = static_cast<float>(x);
+      out[i * 2 + 1] = static_cast<float>(y);
+    }
+    return true;
+  }
+  return false;
+}
+
+void PortHudMapTouch(int nTouch, float fX, float fY) {
+  static bool s_bDown;
+  static Target s_last;
+  Target t;
+  rect16_t rc;
+  if (gwGameMode != 3 || !PortConsoleHudOn() || !PortConsoleHudPart(PORT_HUD_SRC_MINIMAP, 0, &t.pDlg, &rc)) {
+    s_bDown = false;
+    return;
+  }
+  dlgevt_t e;
+  memset(&e, 0, sizeof e);
+  if (nTouch == PORT_LOW_CANCEL) {
+    t = s_last;
+  } else {
+    t.x = t.pDlg->rc.left + rc.left + static_cast<int>(SDL_clamp(fX, 0.0f, 0.999f) * (rc.right - rc.left + 1));
+    t.y = t.pDlg->rc.top + rc.top + static_cast<int>(SDL_clamp(fY, 0.0f, 0.999f) * (rc.bottom - rc.top + 1));
+  }
+  e.wTag = nTouch == PORT_LOW_DOWN ? 4 : nTouch == PORT_LOW_MOVE ? 3 : 5;
+  if (nTouch != PORT_LOW_DOWN && !s_bDown)
+    return;
+  s_bDown = nTouch == PORT_LOW_DOWN || nTouch == PORT_LOW_MOVE;
+  s_last = t;
+  Give(e, t);
 }
 
 void PortHudCage(rect32_t *pRect) {

@@ -18,6 +18,7 @@
 
 #include "../../h/playertables.h"
 #include "../platform/port_log.h"  // PortLogger
+#include "../loop/port_tick.h"     // PortTickRun: the check on the tick thread
 #include "../../h/maplimits.h"
 #include "../../h/net_cmds.h"   // PlayerData
 #include "../../h/port_hxreplay.h"
@@ -100,6 +101,8 @@ struct RgbRecord {
 struct StressRecord {
   DWORD dwArmy;   // units a computer, given at the first frame
   DWORD dwPools;  // the pools' scale, 0 for the players' own
+  DWORD dwCentre; // 1: the armies made by their bases and sent to the map's middle (port_bench.h);
+                  // a record of the first two alone is a run without
 };
 #pragma pack(pop)
 static_assert(sizeof(Section) == 20, "the save's section header");
@@ -229,7 +232,8 @@ int ReplayHxWrite(void *pFile) {
   std::vector<unsigned int> rich;
   RichBasesRecord(&rich);
   const PortBenchStress stress = PortBenchStressGame();
-  const StressRecord rStress = {static_cast<DWORD>(stress.nArmy), static_cast<DWORD>(stress.nPools)};
+  const StressRecord rStress = {static_cast<DWORD>(stress.nArmy), static_cast<DWORD>(stress.nPools),
+                                static_cast<DWORD>(stress.nCentre)};
   const DWORD dwUnits = static_cast<DWORD>(PoolsUnitsToRecord());
 
   return fwrite(kMarker, sizeof kMarker, 1, f) == 1 && fwrite(&kFormatVersion, 4, 1, f) == 1
@@ -240,7 +244,8 @@ int ReplayHxWrite(void *pFile) {
       && ((g_hxRuleOptions & HX_OPT_MUTATORS) == 0 || Put(f, kMuts, abMutators, 1, MUTATOR_RECORD_BYTES))
       && ((g_hxRuleOptions & HX_OPT_MODE) == 0 || Put(f, kMode, abMode, 1, PORT_MODE_RECORD_BYTES))
       && (!RichBasesInGame() || Put(f, kRich, rich.empty() ? NULL : &rich[0], static_cast<DWORD>(rich.size()), 4))
-      && ((g_hxRuleOptions & HX_OPT_STRESS) == 0 || Put(f, kStrs, &rStress, 1, sizeof rStress))
+      && ((g_hxRuleOptions & HX_OPT_STRESS) == 0 ||
+          Put(f, kStrs, &rStress, 1, stress.nCentre != 0 ? sizeof rStress : 8))
       && (dwUnits == 0 || Put(f, kUnts, &dwUnits, 1, 4))
       && Put(f, kSlot, aSlots, nSlots, sizeof(PlayerData))
       && Put(f, kColr, aColors, nColors, sizeof(ColorRecord))
@@ -346,13 +351,14 @@ int ReplayHxRead(void *pFile) {
       if (s.dwCount && fread(&rich[0], 4, s.dwCount, f) != s.dwCount)
         return 0;
       RichBasesRecorded(&rich);
-    } else if (s.dwId == kStrs && s.dwRecordSize == sizeof(StressRecord) && s.dwCount == 1) {
-      StressRecord r;
-      if (fread(&r, sizeof r, 1, f) != 1)
+    } else if (s.dwId == kStrs && (s.dwRecordSize == sizeof(StressRecord) || s.dwRecordSize == 8) && s.dwCount == 1) {
+      StressRecord r = {0, 0, 0};
+      if (fread(&r, s.dwRecordSize, 1, f) != 1)
         return 0;
       PortBenchStress stress;
       stress.nArmy = static_cast<int>(r.dwArmy < 0x10000 ? r.dwArmy : 0x10000);
       stress.nPools = static_cast<int>(r.dwPools < POOL_SCALE_MAX ? r.dwPools : POOL_SCALE_MAX);
+      stress.nCentre = r.dwCentre >= 1 && r.dwCentre <= 3 ? static_cast<int>(r.dwCentre) : 0;
       PortBenchStressRecorded(&stress);
     } else if (s.dwId == kUnts && s.dwRecordSize == 4 && s.dwCount == 1) {
       DWORD dwUnits;
@@ -462,7 +468,9 @@ static void Check(DWORD dwFrame) {
   if (!gPlayback) {
     if (g_status.nState == REPLAY_SYNC_RECORDING && dwFrame % kSyncEvery == 0) {
       SyncHash h;
-      SyncHashCompute(&h);
+      // the check reads the whole game, a tenth of a second of a large one: on the tick thread,
+      // as the frame, so the window's thread keeps the picture going (port_tick.cpp)
+      PortTickRun([&h] { SyncHashCompute(&h); });
       g_recorded.push_back(h);
       g_status.dwRecorded = static_cast<uint32_t>(g_recorded.size());
     }
@@ -474,7 +482,7 @@ static void Check(DWORD dwFrame) {
     return;
   const SyncHash &want = g_expected[g_nextExpected++];
   SyncHash h;
-  SyncHashCompute(&h);
+  PortTickRun([&h] { SyncHashCompute(&h); });
   DWORD dwDomains = 0;
   for (int d = 0; d < SYNC_DOMAINS; d++)
     if (h.aqDomain[d] != want.aqDomain[d])

@@ -37,6 +37,8 @@
 #include "port_ai.h"       // AiChooseList
 #include "port_handicap.h"  // HandicapChooseList, HandicapChoose
 #include "port_mutators.h"  // MutatorsChooseList, MutatorsChoose
+#include "port_formations.h"  // FormationsChoose
+#include "port_pathing.h"     // PathingChoose
 #include "port_session.h"  // SessionClear
 #include "../front/port_frontscreens.h"  // SkirmishGame, the skirmish set-up's record
 #include "../../h/hxrules.h"      // RulesChooseNext
@@ -420,6 +422,8 @@ void PortLaunchSkirmishChoices(const SkirmishGame &g)
       PlayersSetExtraComputerRace(e, abExtra[e]);
   }
   RulesChooseNext(g.bHyperion ? 1 : 0);
+  PathingChoose((g.nMovement & MOVEMENT_PATHING) != 0 ? 1 : 0);
+  FormationsChoose((g.nMovement & MOVEMENT_FORMATIONS) != 0 ? 1 : 0);
 }
 
 // A game the skirmish set-up recorded (port_frontscreens.h): seated as its Start Game seats one

@@ -49,6 +49,7 @@
 #include "../port/data/port_moddata.h"  // Hyperion: ModRacesWithout, ModTechsForGame
 #include "../h/handicap.h"  // Hyperion: a player's handicap
 #include "../h/mutators.h"  // Hyperion: what a resource holds
+#include "../port/tools/port_bench.h"  // Hyperion: PortBenchMapUnit
 
 #ifndef NULL
 #define NULL 0
@@ -1352,12 +1353,16 @@ BOOL __stdcall maphdr_UNIT(void *pFile, int nSize, int a3) {
     return FALSE;
   }
   pEntry = pChunk;
+  PortBenchMapUnitsBegin();
   while (dwCount--) {
     // Hyperion: a type the game lacks indexes past its tables; the editors write none
     if (!UnitTypeValid(pEntry->wType))
       goto next;
     if (!setup_startloc(pEntry, pStarts)) {
       BYTE bOwner = pEntry->props.bOwner;
+      // Hyperion: a player's unit a melee game leaves out, for a benchmark of the map's armies
+      if (gbValidateUnits_g != 0 && bOwner != 11)
+        PortBenchMapUnit(pEntry);
       if (PlayerIsLobby(bOwner)) {  // Hyperion: < 8 in 1.17
         BYTE bSlotType = gPlayerData[bOwner].nType;
         if (bSlotType == 0)
@@ -1394,6 +1399,15 @@ BOOL __stdcall maphdr_UNIT(void *pFile, int nSize, int a3) {
     p->CircleUpdate();
   RequestJuiceUpdate();
   return TRUE;
+}
+
+CUnit *MapUnitFromRecord(const void *pRecord) {
+  chk_unit_t entry;
+  memcpy(&entry, pRecord, sizeof entry);
+  CUnit *pUnit = unit_create(entry.wType, entry.wX, entry.wY, entry.props.bOwner);
+  if (pUnit)
+    apply_unit_properties(pUnit, &entry.props);
+  return pUnit;
 }
 
 // maphdr_DIM -- reads the map's width and height into the size parameter's

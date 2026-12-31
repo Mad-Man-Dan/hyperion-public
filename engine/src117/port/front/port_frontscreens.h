@@ -28,6 +28,9 @@ struct SkirmishSeat {
   int nStart = -1;   // the map's start it plays from, -1 drawn
   int nHandicap = 100;  // the share of its units' life and shields, 50 to 100 (port_handicap.h)
 };
+// A set-up's Movement: Hyperion's pathing (port_pathing.h) and formations (port_formations.h),
+// each by Hyperion's rules; a game of more than 8 players has formations whatever it says.
+enum { MOVEMENT_PATHING = 1, MOVEMENT_FORMATIONS = 2 };
 struct SkirmishGame {
   std::string map;    // the path the game opens
   std::string title;  // the map's
@@ -37,6 +40,7 @@ struct SkirmishGame {
   bool bColours = false;  // the seats' colours chosen
   int nSpeed = 6;
   bool bHyperion = false;
+  int nMovement = 0;  // MOVEMENT_PATHING | MOVEMENT_FORMATIONS, the set-up's Movement
   MutatorSet mut;  // the game's mutators (port_mutators.h), 1.17's when none was chosen
   std::vector<SkirmishSeat> seats;
   // watched: every seat a computer, the player's own too, and the watch's speed past Fastest,
@@ -92,6 +96,8 @@ struct SkirmishRoomSetUp {
   std::string map, title, type;  // the map's path here, its title, the game type's name
   int nKey = 0, nSpeed = 6, nPlayers = 0;
   bool bHyperion = false;  // the match plays by Hyperion's rules, the host's choice
+  int nMovement = 0;       // its Movement (MOVEMENT_*), the host's
+  bool bExpansion = true;  // Brood War's units and maps rather than StarCraft's, the host's
   MutatorSet mut;          // and its mutators, the host's
   // and the game mode it is played in, the host's too (port_mode.h): its id, "" for none, every
   // setting off the mode's own defaults as JSON object text, and the run's seed, 0 for one every
@@ -120,7 +126,11 @@ enum {
 void SkirmishOpen(int nSpeed, const SkirmishHost *pHost = NULL);
 void SkirmishScreen(void);
 bool SkirmishKeys(void);
+// A controller's shoulder buttons: the set-up's tabs, false on the list of maps.
+bool SkirmishTabStep(void);
+bool SkirmishHasTabs(void);  // those are the shoulder buttons', not the bar's
 int SkirmishResult(void);
+void SkirmishLow(void);  // a device's second screen meanwhile
 
 // The score screen (port_front_score.cpp), in 1.17's score screen's place after a
 // game (PortFrontScore): the game's players and numbers (port_scoregame.h); OK gives
@@ -130,6 +140,7 @@ enum { FRONT_SCORE_DONE = 0x1F };
 void ScoreOpen(const ScoreGame &g, bool bFromHome);
 void ScoreScreen(void);
 bool ScoreKeys(void);
+bool ScoreTabStep(void);
 int ScoreResult(void);
 void ScoreClose(void);
 // The set-up of the game the skirmish screen last started, as the score screen names it: the
@@ -143,6 +154,7 @@ void SkirmishPlayed(std::string *pTitle, std::string *pType, std::vector<std::st
 void CampaignOpen(void);
 void CampaignClose(void);
 void CampaignScreen(void);
+void CampaignLow(void);  // a device's second screen meanwhile
 bool CampaignKeys(void);
 int CampaignResult(void);
 int CampaignGluesMode(void);
@@ -170,12 +182,19 @@ void CampaignReread(void);
 int CampaignEpisodes(void);
 const char *CampaignEpisodeNumber(int nEpisode);
 int CampaignDone(const unsigned char *pRec, int nEpisode, int *pnTotal);
+// The episode the current profile plays on in, kept until CampaignAtRead or another profile;
+// whether an episode is Brood War's; and whether the campaign screen opens in that episode next.
+int CampaignAt(void);
+void CampaignAtRead(void);
+bool CampaignEpisodeExpansion(int nEpisode);
+void CampaignContinue(bool bOn);
 
 // Replays (port_front_replays.cpp): My Replays, the replays folder read for a list; Watch
 // plays one as 1.17's replay list does.
 void ReplaysOpen(void);
 void ReplaysClose(void);
 void ReplaysScreen(void);
+bool ReplaysLow(void);  // what a device's second screen shows with it; false with nothing of its own
 bool ReplaysKeys(void);
 int ReplaysResult(void);
 
@@ -187,7 +206,9 @@ void BenchOpen(bool bRuns);
 bool BenchTake(PortBenchSettings *pOut);
 bool BenchCameBack(void);
 void BenchScreen(void);
+void BenchLow(void);  // a device's second screen meanwhile
 bool BenchKeys(void);
+bool BenchTabStep(void);
 int BenchResult(void);
 
 // The trainer's entry screen (port_front_trainer.cpp), the trainer mod's own screen:
@@ -246,6 +267,8 @@ void ProfileCountGame(void);
 void ProfileToggle(void);
 void ProfileClose(void);
 bool ProfileGate(const char *pszThen);
+bool ProfileOver(void);  // the card or a profile window is over the screen
+bool ProfileCardUp(void);  // the card alone
 const char *ProfileThen(void);
 bool ProfileChanged(void);
 void ProfileScreen(void);
@@ -297,7 +320,11 @@ bool LanFrontFrame(void);
 enum { FRONT_LAN_HOME = 0x1A, FRONT_LAN_ORIGINAL = 0x1B, FRONT_LAN_WATCH = 0x1C };
 void LanOpen(void);
 void LanScreen(void);
+bool LanFull(void);  // whether what it shows fills a device's screen
+bool LanLow(void);   // as ReplaysLow
 bool LanKeys(void);
+bool LanTabStep(void);
+bool LanHasTabs(void);
 int LanResult(void);
 bool LanCameBack(void);
 // --join's room has let this copy in, once: the front end opens the room.

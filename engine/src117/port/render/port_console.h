@@ -17,6 +17,13 @@ struct ctrl_t;
 void PortConsoleArtLoaded(const unsigned char *pPixels, int nWidth, int nHeight, int nSkin);
 void PortConsoleFreed(void);
 int PortConsoleShift(const struct ctrl_t *pDlg);
+// In a view taller than 480 rows the console is at the foot: PortConsoleArtTall gives its image
+// clear rows above it, so the image is the screen's height, PortConsoleShiftDown is how far down a
+// dialog goes, and PortConsoleViewHeight says the view's height changed in a game, for which
+// PortConsoleUpdate builds the console again.
+void PortConsoleArtTall(struct bmp_t *pArt);
+int PortConsoleShiftDown(const struct ctrl_t *pDlg);
+void PortConsoleViewHeight(void);
 int PortConsoleArtX(void);
 int PortConsoleSplit(void);
 void PortConsoleUnsplit(void);

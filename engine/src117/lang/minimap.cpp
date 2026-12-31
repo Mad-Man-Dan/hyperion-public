@@ -972,7 +972,7 @@ void __fastcall sub_46CFD0(LONG *px, LONG *py)
   WORD wScale = sgwMiniScale_g;
   *pX *= wScale;
 
-  if ((short)(*pY += -315 - pCtrl->rc.top) < 0)
+  if ((short)(*pY += -315 - g_portView.nConsoleY - pCtrl->rc.top) < 0)  // Hyperion: and its top the console's
     *pY = 0;
   else if ((WORD)*pY >= sgMiniCacheBMP_g.nHeight)
     *pY = sgMiniCacheBMP_g.nHeight - 1;
@@ -1387,11 +1387,11 @@ void __fastcall sub_46D850(ctrl_t *pDlg)
   {
     ctrl_t *pCtrl = sgpMinimapCtrl;
 
-    // Hyperion: the dialog's left is the console's, 0 in 1.17.
+    // Hyperion: the dialog's left and top are the console's, 0 in classic.
     sgMinimapArea_g.left = pCtrl->rc.left + PortConsoleShift(sgpMinimapDlg);
-    sgMinimapArea_g.top = pCtrl->rc.top + 0x13B;
+    sgMinimapArea_g.top = pCtrl->rc.top + 0x13B + g_portView.nConsoleY;
     sgMinimapArea_g.right = pCtrl->rc.left + PortConsoleShift(sgpMinimapDlg) + (WORD)sgwMiniWdt_g - 1;
-    sgMinimapArea_g.bottom = (WORD)sgwMiniHgt_g + 0x13A + pCtrl->rc.top;
+    sgMinimapArea_g.bottom = (WORD)sgwMiniHgt_g + 0x13A + pCtrl->rc.top + g_portView.nConsoleY;
   }
 }
 

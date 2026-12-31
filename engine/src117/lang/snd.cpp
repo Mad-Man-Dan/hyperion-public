@@ -300,7 +300,18 @@ extern int soundMemoryCache;
 #ifdef OC_DLL_MODE
 #define sgSoundsPlaying (*reinterpret_cast<snd_slot_t (*)[8]>(OC_VA(0x6AA990u)))
 #else
-extern snd_slot_t sgSoundsPlaying[8] OC_UNALIGNED;
+// Hyperion: as many as Settings' Sounds at once asks for, where classic keeps 8; a slot past the
+// count is never chosen and is freed when its sound ends
+static snd_slot_t g_sndSlots[PORT_SOUND_SLOTS];
+#define sgSoundsPlaying g_sndSlots
+#endif
+
+#ifdef OC_DLL_MODE
+#define SND_SLOTS_ALL 8
+#define SndSlots() 8
+#else
+#define SND_SLOTS_ALL PORT_SOUND_SLOTS
+#define SndSlots() PortSoundSlots()
 #endif
 
 // sgStreamedList @0x5093C8, the streamed-music list head, with the 12-byte
@@ -853,14 +864,16 @@ void snd_end_streamed()
 // Two passes over the same eight slots: the first reclaims anything finished
 // and is strength-reduced to a pointer walk (it contains calls), the second
 // picks the lowest-priority victim and is fully unrolled (it does not).
+// Hyperion: over as many slots as Settings' Sounds at once gives.
 int snd_find_slot(BYTE bPriority)
 {
   DWORD dwStatus;
   BYTE bBest = bPriority;
-  int nSlot = 8;
+  const int nSlots = SndSlots();  // Hyperion: Settings' Sounds at once
+  int nSlot = nSlots;
   int i;
 
-  for (i = 0; i < 8; ++i) {
+  for (i = 0; i < SND_SLOTS_ALL; ++i) {
     snd_slot_t *pSlot = &sgSoundsPlaying[i];
 
     if (pSlot->bFlags & 8)
@@ -873,11 +886,12 @@ int snd_find_slot(BYTE bPriority)
         pSlot->pBuffer->Release();
       pSlot->pBuffer = 0;
     }
-    nSlot = i;
+    if (i < nSlots)
+      nSlot = i;
   }
 
-  if (nSlot >= 8) {
-    for (i = 0; i < 8; ++i) {
+  if (nSlot >= nSlots) {
+    for (i = 0; i < nSlots; ++i) {
       BYTE bSlotFlags = sgSoundsPlaying[i].bFlags;
 
       if ((bSlotFlags & 8) == 0 && sgSoundsPlaying[i].pBuffer != 0 &&
@@ -887,7 +901,7 @@ int snd_find_slot(BYTE bPriority)
         nSlot = i;
       }
     }
-    if (nSlot >= 8)
+    if (nSlot >= nSlots)
       return -1;
     sgSoundsPlaying[nSlot].pBuffer->Stop();
     if (sgSoundsPlaying[nSlot].bOwned != 0)
@@ -909,7 +923,7 @@ __declspec(noinline) void snd_free_snd(int nSoundId)
 
   if (pBuffer == 0)
     return;
-  for (i = 0; i < 8; ++i) {
+  for (i = 0; i < SND_SLOTS_ALL; ++i) {
     if (sgSoundsPlaying[i].pBuffer == pBuffer)
       sgSoundsPlaying[i].pBuffer = 0;
   }
@@ -1067,7 +1081,7 @@ ULONG __stdcall snd_loadPlayThread(void *pvArg)
   WaitForSingleObject(sghSndEvent_g, 0xFFFFFFFF);
   while (sgbDS != 0) {
     nTotal = 0;
-    for (i = 0; i < 8; ++i) {
+    for (i = 0; i < SND_SLOTS_ALL; ++i) {
       int nSoundId;
       sound_t *pSound;
       char *pszName;
@@ -1254,7 +1268,7 @@ int sub_49E4E0(int nSoundId, LONG nVolume, int nPan, void *pUnit)
     int i;
 
     if ((pOwner != 0 && (bFlags & 2) != 0) || bPerId != 0) {
-      for (i = 0; i < 8; ++i) {
+      for (i = 0; i < SND_SLOTS_ALL; ++i) {
         snd_slot_t *pSlot = &sgSoundsPlaying[i];
         IDirectSoundBuffer *pBuffer = pSlot->pBuffer;
         DWORD dwStatus;
@@ -1673,7 +1687,7 @@ void stop_digital()
   sgStreamedList.Clear();
 
   pEnt = &sgSoundsPlaying[0];
-  i = 8;
+  i = SND_SLOTS_ALL;
   do {
     BYTE bFlags;
 

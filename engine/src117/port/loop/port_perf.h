@@ -35,6 +35,9 @@ void PortPerfKeep(int nPart, bool bKeep);
 void PortPerfBegin(int nPart);
 void PortPerfEnd(int nPart);
 void PortPerfGameFrame(void);
+// The calling thread is the tick thread (port_tick.cpp): HYPERION_PROFILE samples it while it
+// has the game's frame, and the window's thread otherwise.
+void PortPerfProfileThreadHere(void);
 // A code address's function name from the PDB beside the exe (dbghelp, loaded when first
 // asked); false when there is none.
 bool PortSymbolName(unsigned long long qAddress, char *psz, size_t n);

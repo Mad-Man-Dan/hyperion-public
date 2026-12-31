@@ -346,20 +346,41 @@ static void DrawDistort(int nX, int nY, const FRAME *pHeader, const DrawClip *pC
   }
 }
 
+// The shade of darkness a cloaked unit seen from far out is drawn in; NULL when it is left
+// out, as it is unless asked.
+static const void *FarCloakShade(void);
+
 // rle_draw_invis_asm (0x4063B5) and rle_draw_invis_hflip_asm (0x406C09): a
-// cloaked unit, draw function 3.
+// cloaked unit, draw function 3. From far out its shimmer moves less than a pixel of the
+// window's and each one is a pass of the GPU's by itself, so it is left out there.
 void __fastcall PortRleDrawInvis(int nX, int nY, const void *pGraphic, const void *pClip, DWORD_PTR dwUnused)
 {
   (void)dwUnused;
+  if (PortSceneFar()) {
+    const void *pShade = FarCloakShade();
+    if (pShade == NULL || PortSceneRle(SCENE_PRIM_SHADOW, nX, nY, pGraphic, pClip, pShade, 256, 0))
+      return;
+  }
   if (PortSceneRle(SCENE_PRIM_DISTORT, nX, nY, pGraphic, pClip, byte_666460, 256, 0))
     return;
   DrawDistort(nX, nY, static_cast<const FRAME *>(pGraphic), static_cast<const DrawClip *>(pClip), byte_666460,
               false);
 }
 
+int PortRleInvisFar(void)
+{
+  return !PortSceneFar() ? 0 : FarCloakShade() == NULL ? 1 : 2;
+}
+
 void __fastcall PortRleDrawInvisHflip(int nX, int nY, const void *pGraphic, const void *pClip, DWORD_PTR dwUnused)
 {
   (void)dwUnused;
+  if (PortSceneFar()) {
+    const void *pShade = FarCloakShade();
+    if (pShade == NULL ||
+        PortSceneRle(SCENE_PRIM_SHADOW | SCENE_PRIM_MIRROR, nX, nY, pGraphic, pClip, pShade, 256, 0))
+      return;
+  }
   if (PortSceneRle(SCENE_PRIM_DISTORT | SCENE_PRIM_MIRROR, nX, nY, pGraphic, pClip, byte_666460, 256, 0))
     return;
   DrawDistort(nX, nY, static_cast<const FRAME *>(pGraphic), static_cast<const DrawClip *>(pClip), byte_666460,
@@ -367,10 +388,12 @@ void __fastcall PortRleDrawInvisHflip(int nX, int nY, const void *pGraphic, cons
 }
 
 // rle_draw_emp_asm (0x406533) and rle_draw_emp_hflip_asm (0x406D8E): the EMP shockwave, draw
-// function 8.
+// function 8. From far out it is left out.
 void __fastcall PortRleDrawEmp(int nX, int nY, const void *pGraphic, const void *pClip, DWORD_PTR dwUnused)
 {
   (void)dwUnused;
+  if (PortSceneFar())
+    return;
   if (PortSceneRle(SCENE_PRIM_DISTORT, nX, nY, pGraphic, pClip, NULL, 0, 0))
     return;
   DrawDistort(nX, nY, static_cast<const FRAME *>(pGraphic), static_cast<const DrawClip *>(pClip), NULL, false);
@@ -379,6 +402,8 @@ void __fastcall PortRleDrawEmp(int nX, int nY, const void *pGraphic, const void 
 void __fastcall PortRleDrawEmpHflip(int nX, int nY, const void *pGraphic, const void *pClip, DWORD_PTR dwUnused)
 {
   (void)dwUnused;
+  if (PortSceneFar())
+    return;
   if (PortSceneRle(SCENE_PRIM_DISTORT | SCENE_PRIM_MIRROR, nX, nY, pGraphic, pClip, NULL, 0, 0))
     return;
   DrawDistort(nX, nY, static_cast<const FRAME *>(pGraphic), static_cast<const DrawClip *>(pClip), NULL, true);
@@ -583,6 +608,28 @@ void __fastcall PortShadeMtx(int nX, int nY, const void *pBitmap, DWORD dwPen)
 
 extern BYTE _gbRemapColorTbl[256] OC_UNALIGNED;  // 0x501021, colour to colour, per image
 #define shiftDark_g (reinterpret_cast<const BYTE (*)[256]>(OC_VA(0x66DD20u)))  // 32 shades of darkness
+
+// A cloaked unit's shimmer shows nothing from far out, so the unit is left out there.
+// HYPERION_SCENE_FAR_CLOAK=<shade> draws it in a shade of darkness: of the 32 the higher are the
+// lighter, a shadow's is 18 (a black shape) and 27 a hint.
+static const void *FarCloakShade(void)
+{
+  static int s_nShade = -1;
+  if (s_nShade < 0) {
+    const char *psz = getenv("HYPERION_SCENE_FAR_CLOAK");
+    s_nShade = psz != NULL ? atoi(psz) : 0;
+    if (s_nShade < 0 || s_nShade > 31)
+      s_nShade = 0;
+  }
+  return s_nShade != 0 ? shiftDark_g[s_nShade] : NULL;
+}
+
+// A frame of at most 64 pixels a side: four of the window's or fewer where PortSceneFar begins.
+static bool FarSmall(const void *pGraphic)
+{
+  const FRAME *pFrame = static_cast<const FRAME *>(pGraphic);
+  return pFrame->bWidth <= 64 && pFrame->bHeight <= 64;
+}
 
 // How a routine goes on when the clip's left edge ends inside a transparent
 // code, with part of it, the leftover, inside the clip. Each of the originals
@@ -823,6 +870,8 @@ void __fastcall PortRleDrawShadow(PORT_RLE_ARGS)
 {
   DrawOpShadow op;
   (void)dwArg;
+  if (FarSmall(pGraphic) && PortSceneFarNoShadows())
+    return;
   if (PortSceneRle(SCENE_PRIM_SHADOW, nX, nY, pGraphic, pClip, shiftDark_g[18], 256, 0))
     return;
   DrawRle(nX, nY, PORT_RLE_FRAME, false, OVERFLOW_STAY, op);
@@ -831,6 +880,8 @@ void __fastcall PortRleDrawShadowHflip(PORT_RLE_ARGS)
 {
   DrawOpShadow op;
   (void)dwArg;
+  if (FarSmall(pGraphic) && PortSceneFarNoShadows())
+    return;
   if (PortSceneRle(SCENE_PRIM_SHADOW | SCENE_PRIM_MIRROR, nX, nY, pGraphic, pClip, shiftDark_g[18], 256, 0))
     return;
   DrawRle(nX, nY, PORT_RLE_FRAME, true, OVERFLOW_STAY, op);

@@ -9,6 +9,7 @@
 #include <vector>
 #include <SDL3/SDL.h>
 #include "port_frontlobby.h"
+#include "port_frontdevice.h"
 #include "../gameplay/port_ai.h"         // AiLevelName
 #include "Storm.h"           // SMemFree
 #include "snd.h"             // load_game_data, load_array_data
@@ -19,6 +20,9 @@
 #include "../data/port_moddata.h"    // ModDataId
 #include "../data/port_modtileset.h"  // ModTilesetForPicture
 #include "../data/port_stormbase.h"  // PortMemSize
+#include "../data/port_stormapi.h"   // SFileOpenFileEx
+#include "maphdr.h"                  // get_map_chk
+#include "init.h"                    // OpenNoCDArchive
 
 namespace FrontKit {
 
@@ -180,7 +184,7 @@ const std::vector<std::string> &LevelNames(void)
 {
   static std::vector<std::string> s_names;
   if (s_names.empty())
-    for (int n = 0; n < AI_LEVELS; ++n)
+    for (int n = 0; n < AI_LEVEL_HYPERION; ++n)  // Hyperion AI is not offered in the menus yet
       s_names.push_back(PortText(AiLevelName(n)));
   return s_names;
 }
@@ -217,6 +221,17 @@ void TipOn(Clay_ElementId id, const char *pszTitle, const char *pszText)
 {
   if (!g_lbOpen.empty() || !Over(id))
     return;
+  // with a controller something is always pointed at: its tip waits until the player stays on it
+  static uint32_t s_nOn;
+  static Uint64 s_nSince;
+  if (PadParked()) {
+    const Uint64 nNow = SDL_GetTicks();
+    if (s_nOn != id.id)
+      s_nSince = nNow;
+    s_nOn = id.id;
+    if (nNow - s_nSince < 1500)
+      return;
+  }
   g_tip.bOn = true;
   g_tip.id = id;
   g_tip.title = pszTitle;
@@ -231,6 +246,7 @@ void DrawTip(void)
   const Clay_ElementData at = Clay_GetElementData(g_tip.id);
   if (!at.found)
     return;
+  const FullUnits units(FullMenus() ? 1.5f : UiZoomNow() * 0.9f);
   const bool bRight = at.boundingBox.x + at.boundingBox.width / 2 > UiWidth() / 2;
   const bool bAbove = at.boundingBox.y > UiHeight() * 0.7f;
   Decl t;
@@ -300,6 +316,8 @@ void DrawAva(float x, float y, float w, float h, void *pCtx)
 // opens its list under it, or over it near the screen's foot; the choice made, or -1. Off, it is greyed (not built yet);
 // locked, it shows its choice in Hyperion's gold. Both forms draw this: a row may carry a note
 // at its right, a tip, and the word that greys it.
+float g_fPullHigh = 36.0f;
+
 static int PulldownBody(const char *pszId, int nIndex, float fWidth, const std::vector<PulldownRow> &items, int nCur,
                         int nState, const unsigned *pChips, const char *pszFace, float fListWidth)
 {
@@ -310,8 +328,10 @@ static int PulldownBody(const char *pszId, int nIndex, float fWidth, const std::
   const bool bHot = bEnabled && Over(face.d.id);
   if (bEnabled && Clicked(face.d.id))
     g_lbOpen = bOpen ? std::string() : key;
+  if (bEnabled)
+    PadSee(face.d.id, PortText("Open"));
   face.d.layout.sizing.width = Fixed(Sc(fWidth));
-  face.d.layout.sizing.height = Fixed(Sc(36));
+  face.d.layout.sizing.height = Fixed(Sc(g_fPullHigh));
   face.d.layout.padding = Pad(Fs(10), Fs(34), 0, 0);
   face.d.layout.childGap = Gap(Fs(8));
   face.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
@@ -324,15 +344,22 @@ static int PulldownBody(const char *pszId, int nIndex, float fWidth, const std::
     Chip(pChips[nCur]);
   const char *pszShown =
       pszFace != NULL ? pszFace : nCur >= 0 && nCur < static_cast<int>(items.size()) ? Keep(items[nCur].text) : "";
-  Text(pszShown, UI_FACE_TEXT, Fs(15), 0.0f,
-       nState == PD_OFF ? kScInkOff : nState == PD_LOCKED ? kScInkAccept : kScInkHi);
+  // on one line: a longer language's words are set smaller, then cut
+  TextFitted(pszShown, 15, 12, Sc(fWidth) - Sc(10) - Sc(34) - (pChips != NULL ? Sc(28) : 0.0f),
+             nState == PD_OFF ? kScInkOff : nState == PD_LOCKED ? kScInkAccept : kScInkHi);
   int nChosen = -1;
   if (bOpen) {
     Decl list;
     list.d.id = Id((std::string(pszId) + "_list").c_str(), nIndex);
     list.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+    // on a device its rows are as high as its other things to press, in two columns when they are many
+    const bool bFull = FullMenus();
+    const size_t nDown = bFull && items.size() > 9 ? (items.size() + 1) / 2 : items.size();
+    const float fRowH = bFull ? fmaxf(38.0f, g_fPullHigh) : 34.0f;
     const float fListW = fmaxf(fListWidth, fWidth > 220 ? fWidth : 220);
-    list.d.layout.sizing.width = Fixed(Sc(fListW));
+    if (nDown < items.size())
+      list.d.layout.layoutDirection = CLAY_LEFT_TO_RIGHT;
+    list.d.layout.sizing.width = Fixed(Sc(nDown < items.size() ? 2 * fListW : fListW));
     list.d.layout.padding = Pad(0, 0, Fs(4), Fs(4));
     list.d.backgroundColor = Col(kScMenuFill);
     list.d.border = Border(kScMenuRim, 1, 1, 1, 1);
@@ -342,15 +369,26 @@ static int PulldownBody(const char *pszId, int nIndex, float fWidth, const std::
     bool bUp = false;
     const Clay_ElementData at = Clay_GetElementData(face.d.id);
     if (at.found) {
-      const float fList = Sc(34) * static_cast<float>(items.size()) + Sc(8) + 2.0f;
+      const float fList = Sc(fRowH) * static_cast<float>(nDown) + Sc(8) + 2.0f;
       const float fBelow = static_cast<float>(UiHeight()) - (at.boundingBox.y + at.boundingBox.height);
       bUp = fList > fBelow && at.boundingBox.y > fBelow;
+      // and not past the screen's right edge
+      const float fOver = at.boundingBox.x + list.d.layout.sizing.width.size.minMax.min + Sc(6) - UiWidth();
+      if (bFull && fOver > 0.0f)
+        list.d.floating.offset.x = -fOver;
     }
     list.d.floating.attachPoints.element = bUp ? CLAY_ATTACH_POINT_LEFT_BOTTOM : CLAY_ATTACH_POINT_LEFT_TOP;
     list.d.floating.attachPoints.parent = bUp ? CLAY_ATTACH_POINT_LEFT_TOP : CLAY_ATTACH_POINT_LEFT_BOTTOM;
     list.d.floating.zIndex = 90;
     Open(list);
+    const PadList layer;
     for (size_t i = 0; i < items.size(); ++i) {
+      if (nDown < items.size() && i % nDown == 0) {
+        Decl column;
+        column.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+        column.d.layout.sizing.width = Grow();
+        Open(column);
+      }
       const PulldownRow &row = items[i];
       const bool bOff = !row.why.empty();
       Decl it = Box((std::string(pszId) + "_item").c_str(), nIndex * 64 + static_cast<int>(i));
@@ -359,8 +397,10 @@ static int PulldownBody(const char *pszId, int nIndex, float fWidth, const std::
         nChosen = static_cast<int>(i);
         g_lbOpen.clear();
       }
+      if (static_cast<int>(i) == nCur)
+        PadStart(it.d.id);
       it.d.layout.sizing.width = Grow();
-      it.d.layout.sizing.height = Fixed(Sc(34));
+      it.d.layout.sizing.height = Fixed(Sc(fRowH));
       it.d.layout.padding = Pad(Fs(12), Fs(12), 0, 0);
       it.d.layout.childGap = Gap(Fs(8));
       it.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
@@ -383,6 +423,8 @@ static int PulldownBody(const char *pszId, int nIndex, float fWidth, const std::
       Close();
       if (bOff || !row.tip.empty())
         TipOn(it.d.id, Keep(row.title.empty() ? row.text : row.title), Keep(bOff ? row.why : row.tip));
+      if (nDown < items.size() && (i % nDown == nDown - 1 || i + 1 == items.size()))
+        Close();
     }
     Close();
   }
@@ -477,12 +519,14 @@ void Well(Decl &w)
 // clicked, and the frame, w by h, centred, from y down; the frame is left open.
 bool DialogOpen(const char *pszId, float w, float h, float y, int nZ)
 {
+  DialogIsUp();
   Decl scrim = Box((std::string(pszId) + "_scrim").c_str());
   scrim.d.layout.sizing.width = Fixed(static_cast<float>(UiWidth()));
   scrim.d.layout.sizing.height = Fixed(static_cast<float>(UiHeight()));
   scrim.d.backgroundColor = Col(kScBlackout);
   scrim.d.floating.attachTo = CLAY_ATTACH_TO_ROOT;
   scrim.d.floating.zIndex = static_cast<int16_t>(nZ);
+  PadBox(pszId);
   const bool bOut = Clicked(scrim.d.id);
   Open(scrim);
   Close();
@@ -788,6 +832,54 @@ void MapPictureRead(MapPicture *p, const std::string &of, const BYTE *pChk, DWOR
     p->tiles.assign(pTiles, pTiles + nTiles);
   if (pTiles != NULL && p->nSlot >= 0)
     p->bMinimap = MakeMinimap(p->nSlot, nTileset, nWidth, nHeight, pTiles, nTiles) && g_tileset.nTileset == nTileset;
+}
+
+bool MapPictureOpen(MapPicture *p, const std::string &path)
+{
+  if (p->of == path)
+    return p->w > 0;
+  const int nSlot = p->nSlot;
+  *p = MapPicture();
+  p->nSlot = nSlot;
+  p->of = path;
+  std::vector<BYTE> chk;
+  if (_strnicmp(path.c_str(), "campaign\\", 9) == 0) {
+    const std::string name = path + "\\staredit\\scenario.chk";
+    HANDLE hFile, hDisc = NULL;
+    if (!SFileOpenFileEx(NULL, name.c_str(), 0, &hFile)) {
+      // each game's missions are on its own disc's archive, and one disc's is open at a time
+      char szDisc[260];
+      for (const char *pszDisc : {"\\StarCraft.mpq", "\\BroodWar.mpq"})
+        if (hDisc == NULL)
+          hDisc = reinterpret_cast<HANDLE>(OpenNoCDArchive(reinterpret_cast<intptr_t>(szDisc), reinterpret_cast<intptr_t>(pszDisc),
+                                                           0, reinterpret_cast<intptr_t>(name.c_str())));
+      if (hDisc == NULL)
+        return false;
+      if (!SFileOpenFileEx(hDisc, name.c_str(), 0, &hFile)) {
+        SFileCloseArchive(hDisc);
+        return false;
+      }
+    }
+    const DWORD cb = SFileGetFileSize(hFile, NULL);
+    chk.resize(cb != 0xFFFFFFFF ? cb : 0);
+    if (!chk.empty() && !SFileReadFile(hFile, chk.data(), cb, NULL, NULL))
+      chk.clear();
+    SFileCloseFile(hFile);
+    if (hDisc != NULL)
+      SFileCloseArchive(hDisc);
+  } else if (!path.empty()) {
+    DWORD cb = 0;
+    if (BYTE *pChk = static_cast<BYTE *>(get_map_chk(path.c_str(), &cb))) {
+      chk.assign(pChk, pChk + cb);
+      SMemFree(pChk, __FILE__, __LINE__, 0);
+    }
+  }
+  if (chk.empty())
+    return false;
+  MapPictureRead(p, path, chk.data(), static_cast<DWORD>(chk.size()));
+  p->starts.clear();
+  p->resources.clear();
+  return p->w > 0;
 }
 
 bool MapWalkable(const MapPicture &p, std::vector<unsigned char> *pWalk)

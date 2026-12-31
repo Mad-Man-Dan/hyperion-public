@@ -60,13 +60,21 @@ REPO = os.path.dirname(ENGINE)
 SRC = os.path.join(ENGINE, "src117")
 ARCH = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine().lower(), "x64")
 MAC = sys.platform == "darwin"
-OUT = os.path.join(SRC, "build", ("mac-" if MAC else "linux-") + ARCH)
+# set by tools/build_engine_android.py, which says how an Android build differs
+ANDROID = os.environ.get("HYPERION_TARGET") == "android"
+if ANDROID:
+    ARCH = "arm64"
+    ENGINE = ENGINE.replace("\\", "/")
+    SRC = os.path.join(ENGINE, "src117")
+OUT = os.path.join(SRC, "build", ("mac-" if MAC else "android-" if ANDROID else "linux-") + ARCH)
 PROGRAM = {"x64": "Hyperion.x86_64", "arm64": "Hyperion.aarch64"}
 # a Mac's: one arm64 build for every Apple Silicon Mac, macOS 13 on
 MAC_PROGRAM = "Hyperion.arm64"
 MACOS_MIN = "13.0"
-MAC_MIN = ["-mmacosx-version-min=" + MACOS_MIN] if MAC else []
-SDL_LIB = "libSDL3.0.dylib" if MAC else "libSDL3.so.0"
+ANDROID_API = 29
+TARGET = (["-mmacosx-version-min=" + MACOS_MIN] if MAC
+          else ["--target=aarch64-linux-android%d" % ANDROID_API, "-fPIC"] if ANDROID else [])
+SDL_LIB = "libSDL3.0.dylib" if MAC else "libSDL3.so" if ANDROID else "libSDL3.so.0"
 AR = "ar" if MAC else "llvm-ar"
 NM = "nm" if MAC else "llvm-nm"
 CXXFILT = ["c++filt", "-n"] if MAC else ["llvm-cxxfilt"]
@@ -76,6 +84,7 @@ PKLIB = os.path.join(SL, "pklib")
 CLAY = os.path.join(ENGINE, "third_party", "clay-0.14")
 STB = os.path.join(ENGINE, "third_party", "stb-6e9f34d")
 STB_PATCHES = os.path.join(ENGINE, "tools", "stb-patches")
+SDL_PATCHES = os.path.join(ENGINE, "tools", "sdl3-patches")
 CASCLIB = os.path.join(ENGINE, "third_party", "CascLib-3.0")
 # WebM video: libvpx's VP9 decoder, libwebm's parser, stb_vorbis (build_engine_x64.py)
 LIBVPX = os.path.join(ENGINE, "third_party", "libvpx-1.17.0")
@@ -99,6 +108,7 @@ IMAGE = "hyperion-linux"
 sys.path.insert(0, os.path.join(ENGINE, "tools"))
 sys.path.insert(0, os.path.join(ENGINE, "tools", "wave117"))
 from port_files import port_path, tu_path  # noqa: E402
+import fetch_webrtc  # noqa: E402
 import third_party_patches  # noqa: E402
 
 # Hyperion's own resources: the front end's typefaces (port_ui.cpp) as RT_RCDATA, and the
@@ -130,7 +140,7 @@ COMMON = ["-c", "-g", "-O2", "-w", "-Wno-c++11-narrowing", "-Wno-incompatible-ms
           "-fno-sized-deallocation",
           "-DNDEBUG", "-DHIGHFIRST", "-include", os.path.join(SRC, "h", "compiler.h"),
           "-I" + os.path.join(SRC, "compat"), "-I" + os.path.join(SRC, "h")]
-COMMON += MAC_MIN
+COMMON += TARGET
 LANG = ["-std=c++17"] + COMMON + ["-DOC_PAYLOAD", "-DOC_WITH_HELD"]
 GEN = ["-std=c++17"] + COMMON + ["-DOC_DLL_MODE"]
 PORT = ["-std=c++20"] + COMMON + ["-DOC_WITH_HELD", "-I" + OUT, "-I" + os.path.join(SDL_SRC, "include"),
@@ -139,14 +149,22 @@ PORT = ["-std=c++20"] + COMMON + ["-DOC_WITH_HELD", "-I" + OUT, "-I" + os.path.j
                                   "-I" + LIBWEBM, "-I" + DRLIBS, "-I" + os.path.join(LIBWEBP, "src"),
                                   "-I" + os.path.join(DAV1D, "include"),
                                   # Luau's C API, for a mod's scripts (port_modlua.cpp)
-                                  "-I" + os.path.join(LUAU, "VM", "include"),
+                                  "-I" + os.path.join(LUAU, "VM", "include"), "-I" + os.path.join(LUAU, "Common", "include"),
                                   # libopus's headers, for the Opus decoder (port_audiodecode.cpp)
                                   "-I" + os.path.join(OUT, "webrtc", "include")]
 # third-party code, compiled as its own makers do
 THIRD = ["-c", "-g", "-O2", "-w", "-fPIC", "-fsigned-char", "-DNDEBUG"]
-THIRD += MAC_MIN
-# CMake's for a Mac: the same lowest macOS and the one architecture
-CMAKE_MAC = ["-DCMAKE_OSX_DEPLOYMENT_TARGET=" + MACOS_MIN, "-DCMAKE_OSX_ARCHITECTURES=arm64"] if MAC else []
+THIRD += TARGET
+# CMake's compilers; a Mac's lowest macOS and the one architecture; the NDK's toolchain, which names its own
+CMAKE_TARGET = ["-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++"]
+if MAC:
+    CMAKE_TARGET += ["-DCMAKE_OSX_DEPLOYMENT_TARGET=" + MACOS_MIN, "-DCMAKE_OSX_ARCHITECTURES=arm64"]
+if ANDROID:
+    CMAKE_TARGET = ["-DCMAKE_TOOLCHAIN_FILE=" + os.environ["HYPERION_NDK"] + "/build/cmake/android.toolchain.cmake",
+                    "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-%d" % ANDROID_API,
+                    # what is built and installed before is found outside the NDK's own tree
+                    "-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH", "-DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH",
+                    "-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH"]
 STORMLIB_FILES = [
     "FileStream.cpp", "LibTomCrypt.c", "LibTomMath.c", "LibTomMathDesc.c", "SBaseCommon.cpp", "SBaseFileTable.cpp",
     "SBaseSubTypes.cpp", "SCompression.cpp", "SFileAddFile.cpp", "SFileAttributes.cpp", "SFileCompactArchive.cpp",
@@ -167,9 +185,19 @@ def say(what):
     print("[build_engine_linux]", what, flush=True)
 
 
+def response(cmd):
+    """The command with its arguments in a file, where it is too long for Windows (an Android build's)."""
+    if os.name != "nt" or sum(len(c) + 3 for c in cmd) < 30000:
+        return cmd
+    path = os.path.join(OUT, "command.rsp")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("".join('"%s"\n' % c.replace("\\", "/") for c in cmd[1:]))
+    return [cmd[0], "@" + path]
+
+
 def run(cmd, what, cwd=None):
     say(what)
-    r = subprocess.run(cmd, cwd=cwd or OUT)
+    r = subprocess.run(response(cmd), cwd=cwd or OUT)
     if r.returncode:
         sys.exit("[build_engine_linux] %s FAILED" % what)
 
@@ -242,18 +270,49 @@ def write_build_id():
 def build_sdl(again):
     """SDL3 as a shared library, built once into OUT/sdl3."""
     lib = os.path.join(OUT, SDL_LIB)
-    if os.path.exists(lib) and not again:
+    if not third_party_patches.apply(SDL_SRC, SDL_PATCHES):
+        sys.exit("SDL's patches do not apply to %s" % SDL_SRC)
+    # what the library was built from, so a patch added since builds it again
+    stamp, want = lib + ".patches.txt", third_party_patches.stamp_text(SDL_PATCHES)
+    built_so = os.path.exists(stamp) and open(stamp).read() == want
+    if os.path.exists(lib) and built_so and not again:
         return
     work = os.path.join(OUT, "sdl3")
     # a build from the start: CMake's cache keeps what it found of the last system's C
     # library (a newer glibc's strlcpy, for one)
     shutil.rmtree(work, ignore_errors=True)
     run(["cmake", "-S", SDL_SRC, "-B", work, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-         "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++", "-DSDL_SHARED=ON", "-DSDL_STATIC=OFF",
-         "-DSDL_TESTS=OFF", "-DSDL_EXAMPLES=OFF", "-DSDL_INSTALL=OFF"] + CMAKE_MAC, "cmake SDL3")
+         "-DSDL_SHARED=ON", "-DSDL_STATIC=OFF",
+         "-DSDL_TESTS=OFF", "-DSDL_EXAMPLES=OFF", "-DSDL_INSTALL=OFF"] + CMAKE_TARGET, "cmake SDL3")
     run(["ninja", "-C", work], "ninja SDL3")
     real = os.path.realpath(os.path.join(work, SDL_LIB))
     shutil.copy2(real, lib)
+    with open(stamp, "w") as f:
+        f.write(want)
+
+
+def build_shell_sdl(again):
+    """SDL3 for the program adb's shell runs (the replay harness's), into OUT/shell: built as a Linux
+    without a window system's, since its Android half needs an app's Java."""
+    lib = os.path.join(OUT, "shell", SDL_LIB)
+    if os.path.exists(lib) and not again:
+        return
+    work = os.path.join(OUT, "sdl3-shell")
+    shutil.rmtree(work, ignore_errors=True)
+    flags = "--target=aarch64-linux-android%d -U__ANDROID__" % ANDROID_API
+    run(["cmake", "-S", SDL_SRC, "-B", work, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_SYSTEM_NAME=Linux",
+         "-DCMAKE_SYSTEM_PROCESSOR=aarch64", "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++",
+         "-DCMAKE_C_FLAGS=" + flags, "-DCMAKE_CXX_FLAGS=" + flags, "-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld",
+         # named as the app's, whose name the program is linked with
+         "-DCMAKE_PLATFORM_NO_VERSIONED_SONAME=ON", "-DSDL_SHARED=ON", "-DSDL_STATIC=OFF", "-DSDL_TESTS=OFF", "-DSDL_EXAMPLES=OFF", "-DSDL_INSTALL=OFF",
+         "-DSDL_UNIX_CONSOLE_BUILD=ON", "-DSDL_X11=OFF", "-DSDL_WAYLAND=OFF", "-DSDL_HIDAPI=OFF", "-DSDL_JOYSTICK=OFF",
+         "-DSDL_HAPTIC=OFF", "-DSDL_CAMERA=OFF", "-DSDL_GPU=OFF", "-DSDL_OPENGL=OFF", "-DSDL_OPENGLES=OFF",
+         "-DSDL_VULKAN=OFF", "-DSDL_DBUS=OFF", "-DSDL_IBUS=OFF", "-DSDL_LIBUDEV=OFF"],
+        "cmake SDL3 for the shell")
+    run(["ninja", "-C", work], "ninja SDL3 for the shell")
+    os.makedirs(os.path.dirname(lib), exist_ok=True)
+    built = [f for f in glob.glob(os.path.join(work, "libSDL3.so*")) if os.path.getsize(f) > 100000]
+    shutil.copy2(built[0], lib)
 
 
 def build_libs(again, workers):
@@ -296,12 +355,13 @@ def build_image_lib(libs, cc, ar, third, again, workers):
     from fetch_libwebp import WEBP_SOURCES
     from fetch_stb import STB_IMAGE_IMPL
     lib = os.path.join(libs, "libimage.a")
-    if os.path.exists(lib) and not again:
+    if os.path.exists(lib) and not again and os.path.getmtime(lib) >= webm_config_time():
         return lib
     if not os.path.exists(os.path.join(LIBWEBP, "src", "webp", "decode.h")):
         sys.exit("no libwebp in %s: run python tools/fetch_libwebp.py" % LIBWEBP)
     if not os.path.exists(os.path.join(STB, "stb_image.h")):
         sys.exit("no stb_image in %s: run python tools/fetch_stb.py" % STB)
+    third_party_patches.check(STB, STB_PATCHES, "fetch_stb.py")
     os.makedirs(libs, exist_ok=True)
     jobs = []
     for s in WEBP_SOURCES:
@@ -406,7 +466,7 @@ def build_webm_lib(libs, cc, cxx, ar, third, again, workers):
 def symbols(objs):
     """-> ({defined names}, {undefined name: [objects]}), from nm."""
     defined, undef = set(), {}
-    r = subprocess.run([NM, "-P", "-A"] + objs, capture_output=True, text=True, check=True)
+    r = subprocess.run(response([NM, "-P", "-A"] + objs), capture_output=True, text=True, check=True)
     for line in r.stdout.splitlines():
         head, _, rest = line.rpartition(": ")
         f = rest.split()
@@ -545,17 +605,20 @@ def build_webrtc(again, workers):
     as tools/build_webrtc.py builds them for Windows, into OUT/webrtc, once."""
     dest = os.path.join(OUT, "webrtc")
     lib = os.path.join(dest, "lib")
-    if all(os.path.exists(os.path.join(lib, l)) for l in WEBRTC_LIBS) and not again:
+    patches = os.path.join(ENGINE, "tools", "webrtc-patches")
+    if (all(os.path.exists(os.path.join(lib, l)) for l in WEBRTC_LIBS) and not again
+            and third_party_patches.built(dest, patches, fetch_webrtc.versions())):
         return dest
     ldc = os.path.join(WEBRTC_SRC, "libdatachannel-0.24.6")
-    for d in (ldc, os.path.join(WEBRTC_SRC, "mbedtls-3.6.7"), os.path.join(WEBRTC_SRC, "opus-1.5.2"),
+    for d in (ldc, os.path.join(WEBRTC_SRC, "mbedtls-3.6.8"), os.path.join(WEBRTC_SRC, "opus-1.5.2"),
               os.path.join(WEBRTC_SRC, "openh264-2.6.0"), os.path.join(WEBRTC_SRC, "nv-codec-headers-13.1.15.0")):
         if not os.path.isdir(d):
             sys.exit("[build_engine_linux] no %s: run python tools/fetch_webrtc.py" % d)
+    third_party_patches.check(ldc, patches, "fetch_webrtc.py")
     work = os.path.join(dest, "work")
     flags = "-fsigned-char -DMBEDTLS_SSL_DTLS_SRTP"
     for name, src, defs in (
-            ("mbedtls", os.path.join(WEBRTC_SRC, "mbedtls-3.6.7"),
+            ("mbedtls", os.path.join(WEBRTC_SRC, "mbedtls-3.6.8"),
              ["-DENABLE_PROGRAMS=OFF", "-DENABLE_TESTING=OFF", "-DMBEDTLS_FATAL_WARNINGS=OFF"]),
             ("libdatachannel", ldc, ["-DUSE_MBEDTLS=ON", "-DNO_WEBSOCKET=ON", "-DNO_EXAMPLES=ON", "-DNO_TESTS=ON"]),
             ("opus", os.path.join(WEBRTC_SRC, "opus-1.5.2"),
@@ -563,10 +626,10 @@ def build_webrtc(again, workers):
         build = os.path.join(work, name)
         shutil.rmtree(build, ignore_errors=True)
         run(["cmake", "-S", src, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-             "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+             "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
              "-DBUILD_SHARED_LIBS=OFF", "-DCMAKE_INSTALL_PREFIX=" + dest, "-DCMAKE_PREFIX_PATH=" + dest,
              "-DCMAKE_INSTALL_LIBDIR=lib", "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
-             "-DCMAKE_C_FLAGS=" + flags, "-DCMAKE_CXX_FLAGS=" + flags] + CMAKE_MAC + defs, "cmake " + name)
+             "-DCMAKE_C_FLAGS=" + flags, "-DCMAKE_CXX_FLAGS=" + flags] + CMAKE_TARGET + defs, "cmake " + name)
         run(["ninja", "-C", build], "ninja " + name)
         run(["cmake", "--install", build], "install " + name)
     # OpenH264's encoder, its common and processing parts, without their assembly
@@ -581,7 +644,7 @@ def build_webrtc(again, workers):
         for src in sorted(glob.glob(os.path.join(c, d, "*.cpp"))):
             if os.path.basename(src) == "DllEntry.cpp":
                 continue
-            obj = os.path.join(h264, os.path.relpath(src, c).replace("/", "_").replace(".cpp", ".o"))
+            obj = os.path.join(h264, os.path.relpath(src, c).replace(os.sep, "_").replace(".cpp", ".o"))
             jobs.append((["clang++", "-std=c++11"] + THIRD + ["-I" + os.path.join(c, i) for i in incs]
                          + ["-o", obj, src], obj))
     compile_many(jobs, "OpenH264", workers)
@@ -599,6 +662,7 @@ def build_webrtc(again, workers):
     if missing:
         sys.exit("[build_engine_linux] the stream's libraries are missing %s (in lib/: %s)"
                  % (", ".join(missing), ", ".join(sorted(os.listdir(lib)))))
+    third_party_patches.mark_built(dest, patches, fetch_webrtc.versions())
     return dest
 
 
@@ -618,6 +682,8 @@ def build(a):
         if f.endswith(".o"):
             os.remove(os.path.join(OUT, f))
     build_sdl(a.sdl)
+    if ANDROID:
+        build_shell_sdl(a.sdl)
     storm, casc = build_libs(a.libs, workers)
     webm = build_webm_lib(os.path.join(OUT, "libs"), "clang", "clang++", AR, THIRD, a.libs, workers)
     image = build_image_lib(os.path.join(OUT, "libs"), "clang", AR, THIRD, a.libs, workers)
@@ -669,9 +735,9 @@ def build(a):
     jobs.append((["clang++", "-std=c++17"] + COMMON + ["-fPIC", "-fno-exceptions", "-fno-rtti", "-o", obs_obj, src],
                  obs_obj))
     write_resources()
-    jobs.append((["clang++", "-std=c++17", "-c"] + MAC_MIN + ["-o", os.path.join(OUT, "resources_posix.o"),
+    jobs.append((["clang++", "-std=c++17", "-c"] + TARGET + ["-o", os.path.join(OUT, "resources_posix.o"),
                   os.path.join(OUT, "resources_posix.cpp")], os.path.join(OUT, "resources_posix.o")))
-    jobs.append((["clang", "-c"] + MAC_MIN + ["-o", os.path.join(OUT, "resources_s.o"),
+    jobs.append((["clang", "-c"] + TARGET + ["-o", os.path.join(OUT, "resources_s.o"),
                   os.path.join(OUT, "resources_posix.S")],
                  os.path.join(OUT, "resources_s.o")))
     compile_many(jobs, "clang -c", workers)
@@ -680,7 +746,7 @@ def build(a):
     game = [o for o in objs if os.path.basename(o) not in NOT_GAME + ["resources_s.o"]]
     abs_s = os.path.join(OUT, "abs_globals.S")
     bind_globals(game, abs_s)
-    run(["clang", "-c"] + MAC_MIN + ["-o", os.path.join(OUT, "abs_globals.o"), abs_s], "as abs_globals.S")
+    run(["clang", "-c"] + TARGET + ["-o", os.path.join(OUT, "abs_globals.o"), abs_s], "as abs_globals.S")
     objs.append(os.path.join(OUT, "abs_globals.o"))
     # hyperion.def's exports, and the observer's hooks (port_posix.cpp), for dlsym
     exports = [ln.strip() for ln in open(os.path.join(ENGINE, "hyperion", "hyperion.def"), encoding="utf-8")
@@ -694,6 +760,9 @@ def build(a):
     libs = [storm, casc, webm, image, dav1d, luau] +[os.path.join(webrtc, "lib", l) for l in WEBRTC_LIBS]
     if MAC:
         link_mac(objs, libs, exports, obs_obj, len(for_observer))
+        return
+    if ANDROID:
+        link_android(objs, libs, exports, obs_obj, len(for_observer))
         return
     # The C++ library linked in, as /MT links it on Windows, and none of it exported: the
     # game's operator new and delete are Storm's (Storm.cpp), and so only the program's
@@ -717,6 +786,28 @@ def build(a):
         check_align(workers)
 
 
+def link_android(objs, libs, exports, obs_obj, n_observer):
+    """The app's library, libmain.so, which SDL's activity loads and calls main in, and the same objects
+    as a program for adb's shell, which the replay harness runs. Bionic has the threads and the clock in
+    its C library."""
+    base = ["clang++"] + TARGET + ["-fuse-ld=lld", "-g", "-static-libstdc++", "-Wl,--exclude-libs,ALL"]
+    rest = objs + libs[:2] + ["-Wl,--start-group"] + libs[2:] + ["-Wl,--end-group"] \
+        + [os.path.join(OUT, SDL_LIB), "-Wl,--no-undefined", "-Wl,--error-limit=0", "-Wl,--build-id",
+           "-Wl,-z,max-page-size=16384", "-Wl,--wrap=fopen", "-Wl,--wrap=remove"] \
+        + ["-Wl,--export-dynamic-symbol=" + e for e in exports] + ["-ldl", "-lm", "-llog", "-landroid"]
+    # only what is listed is exported, as an exe's symbols are not
+    listed = os.path.join(OUT, "exports.txt")
+    with open(listed, "w", encoding="utf-8") as f:
+        f.write("{ global: %s; local: *; };\n" % "; ".join(["main", "Java_dev_hyperionhq_*"] + exports))
+    run(base + ["-shared", "-Wl,-soname,libmain.so", "-Wl,--version-script=" + listed,
+                "-o", os.path.join(OUT, "libmain.so")] + rest, "link libmain.so")
+    run(base + ["-Wl,-rpath,$ORIGIN", "-o", os.path.join(OUT, PROGRAM[ARCH])] + rest, "link Hyperion")
+    run(["clang++"] + TARGET + ["-shared", "-fuse-ld=lld", "-g", "-static-libstdc++", "-Wl,--exclude-libs,ALL",
+         "-o", os.path.join(OUT, "rt_observer.so"), obs_obj], "link rt_observer.so (%d calls from Hyperion)" % n_observer)
+    copy_web()
+    say("OK -> %s and libmain.so" % os.path.relpath(os.path.join(OUT, PROGRAM[ARCH]), ENGINE))
+
+
 def link_mac(objs, libs, exports, obs_obj, n_observer):
     """The Mac's link: Apple's linker, the system's libc++, and only the listed names exported, so
     the game's operator new and delete (Storm.cpp) stay the program's own and dyld cannot give them
@@ -724,7 +815,7 @@ def link_mac(objs, libs, exports, obs_obj, n_observer):
     listed = os.path.join(OUT, "exports.txt")
     open(listed, "w", encoding="utf-8").write("".join("_%s\n" % e for e in exports))
     program = os.path.join(OUT, MAC_PROGRAM)
-    run(["clang++", "-g"] + MAC_MIN + ["-o", program] + objs + libs
+    run(["clang++", "-g"] + TARGET + ["-o", program] + objs + libs
         + [os.path.join(OUT, SDL_LIB), "-Wl,-rpath,@executable_path", "-Wl,-exported_symbols_list," + listed]
         # NSProcessInfo's activity, through the Objective-C runtime (port_posix.cpp, PortPosixKeepRunning)
         + ["-lobjc", "-framework", "Foundation"]
@@ -737,7 +828,7 @@ def link_mac(objs, libs, exports, obs_obj, n_observer):
     if subprocess.run(["dsymutil", program, "-o", program + ".dSYM"], cwd=OUT).returncode:
         say("dsymutil failed: no %s.dSYM, so a crash report's frames are named only here" % MAC_PROGRAM)
     # the observer's calls into Hyperion are found when Hyperion loads it
-    run(["clang++", "-dynamiclib", "-g"] + MAC_MIN + ["-undefined", "dynamic_lookup",
+    run(["clang++", "-dynamiclib", "-g"] + TARGET + ["-undefined", "dynamic_lookup",
          "-o", os.path.join(OUT, "rt_observer.dylib"), obs_obj],
         "link rt_observer.dylib (%d calls from Hyperion)" % n_observer)
     copy_web()
@@ -802,7 +893,7 @@ def main():
     ap.add_argument("--arch", choices=["x64", "arm64"], default="x64", help="the machine to build for (on Windows)")
     ap.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
-    if sys.platform.startswith("linux") or MAC:
+    if sys.platform.startswith("linux") or MAC or ANDROID:
         if not a.inside:
             write_build_id()
         return build(a)

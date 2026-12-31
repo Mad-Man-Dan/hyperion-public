@@ -17,8 +17,11 @@
 #include <string>
 #include <vector>
 #include "../gameplay/port_launch.h"  // PortLaunchLoadFile
+#include "grid.h"         // IsBroodwar
 #include "saveload.h"     // MakeSaveDir, GetSaveExtension, sub_498B30
 #include "port_frontkit.h"
+#include "port_frontdevice.h"
+#include "../gameplay/port_pad.h"
 #include "port_frontlobby.h"
 #include "port_frontscreens.h"
 #include "port_gamemenu.h"  // PortGameLoad, PortGameSave
@@ -31,7 +34,9 @@ namespace {
 
 struct Save {
   std::string path, name, title, type;
+  std::string map;  // its map, in the game's archives or a file
   bool bCampaign = false;
+  bool bExpansion = false;  // Brood War's rather than StarCraft's, as its extension says
   FILETIME when;
 };
 
@@ -79,21 +84,17 @@ void ReadSave(Save &s)
       s.type = value;
     else if (key == "SCM Title")
       s.title = value;
-    else if (key == "SCM Path")
+    else if (key == "SCM Path") {
       s.bCampaign = _strnicmp(value.c_str(), "campaign\\", 9) == 0;
+      s.map = value;
+    }
   }
   fclose(f);
 }
 
-// The saves of the kind GetSaveExtension names: a single-player game's in the menus and in one,
-// a multiplayer game's in one.
-void ListSaves(void)
+// The saves of the kind GetSaveExtension names, added to the list.
+void AddSaves(const std::string &dir)
 {
-  g_saves.clear();
-  char szDir[MAX_PATH];
-  if (!MakeSaveDir(gLocalPlayerName, szDir, sizeof szDir, 0))
-    return;
-  const std::string dir = szDir;
   WIN32_FIND_DATAA fd;
   const HANDLE h = FindFirstFileA((dir + "*" + GetSaveExtension()).c_str(), &fd);
   if (h == INVALID_HANDLE_VALUE)
@@ -108,10 +109,27 @@ void ListSaves(void)
     if (nDot != std::string::npos)
       s.name.erase(nDot);
     s.when = fd.ftLastWriteTime;
+    s.bExpansion = gbIsExpansion != 0;
     ReadSave(s);
     g_saves.push_back(s);
   } while (FindNextFileA(h, &fd));
   FindClose(h);
+}
+
+// The saves a list shows: a single-player game's in the menus, of both games, and in one, or a
+// multiplayer game's in one, of the game played.
+void ListSaves(void)
+{
+  g_saves.clear();
+  char szDir[MAX_PATH];
+  if (!MakeSaveDir(gLocalPlayerName, szDir, sizeof szDir, 0))
+    return;
+  AddSaves(szDir);
+  if (g_nMode == SAVES_MENU && IsBroodwar()) {
+    gbIsExpansion ^= 1;
+    AddSaves(szDir);
+    gbIsExpansion ^= 1;
+  }
   std::sort(g_saves.begin(), g_saves.end(),
             [](const Save &a, const Save &b) { return CompareFileTime(&a.when, &b.when) > 0; });
 }
@@ -136,11 +154,15 @@ void LoadSave(void)
     g_asked = s.name;
     return;
   }
+  // a save loads only in its own game
+  const BYTE bWasExpansion = gbIsExpansion;
+  gbIsExpansion = s.bExpansion ? 1 : 0;
   if (PortLaunchLoadFile(s.path.c_str())) {
     FrontLog("load game: %s\n", s.path.c_str());
     g_bLoadUp = false;
     g_bLoaded = true;
   } else {
+    gbIsExpansion = bWasExpansion;
     g_loadNote = PortText("That save could not be loaded.");
     FrontLog("load game: %s did not load\n", s.path.c_str());
   }
@@ -171,7 +193,11 @@ void DeleteSave(void)
   if (g_nSave < 0 || g_nSave >= static_cast<int>(v.size()))
     return;
   const Save &s = g_saves[v[g_nSave]];
-  if (!sub_498B30(s.name.c_str())) {
+  const BYTE bWasExpansion = gbIsExpansion;
+  gbIsExpansion = s.bExpansion ? 1 : 0;  // the file's extension
+  const bool bDeleted = sub_498B30(s.name.c_str()) != 0;
+  gbIsExpansion = bWasExpansion;
+  if (!bDeleted) {
     g_loadNote = PortText("That save could not be deleted.");
     return;
   }
@@ -206,6 +232,10 @@ void SaveTab(int i, const char *pszLabel)
   t.d.custom.customData = Custom(DrawScRaised, bOn ? kScTabOn : bHot ? kScTabHi : kScTab);
   Open(t);
   Text(pszLabel, UI_FACE_WIDE, Fs(16), 0.03f, bOn || bHot ? kScInkHi : kScInkButton);
+  if (bOn && PadShown()) {
+    Spacer();
+    PadShoulders();
+  }
   Close();
 }
 
@@ -232,16 +262,202 @@ void NameBox(bool bFocus)
   Close();
 }
 
+// The questions over the dialog, and what its buttons do.
+void SavesAnswer(const std::vector<int> &v, bool bLoad, bool bDelete, bool bClose)
+{
+  const bool bSave = g_nMode == SAVES_GAME_SAVE, bPicked = g_nSave >= 0 && g_nSave < static_cast<int>(v.size());
+  if (g_bDeleteSave && bPicked) {
+    const char *const kButtons[] = {PortText("Delete"), PortText("Cancel")};
+    // {0} the save's name
+    const int n = FrontDialog(Keep(PortTextF("Delete {0}?", {g_saves[v[g_nSave]].name})),
+                              PortText("The saved game is deleted. Your campaign progress stays."), kButtons, "DC", 2);
+    if (n == 0)
+      DeleteSave();
+    else if (n == 1)
+      g_bDeleteSave = false;
+    return;
+  }
+  if (g_bReplaceSave) {
+    const char *const kButtons[] = {PortText("Replace"), PortText("Cancel")};
+    // {0} the name the game would be saved under
+    const int n = FrontDialog(Keep(PortTextF("Replace {0}?", {g_asked})),
+                              PortText("A saved game of that name is there already. Saving replaces it."), kButtons,
+                              "RC", 2);
+    if (n == 0)
+      g_nAsked = ASKED_REPLACE;
+    if (n >= 0)
+      g_bReplaceSave = false;
+    return;
+  }
+  if (bLoad && bSave)
+    SaveName();
+  else if (bLoad)
+    LoadSave();
+  else if (bDelete)
+    g_bDeleteSave = true;
+  else if (bClose)
+    g_bLoadUp = false;
+}
+
+// What a save is of: the campaign or a skirmish, its type, its map and its game.
+std::string SaveWhat(const Save &s)
+{
+  std::string what = s.bCampaign ? std::string(PortText("Campaign"))
+                     : s.type.empty() ? std::string(PortText("Skirmish"))
+                                      : PortText("Skirmish") + std::string(kDot) + s.type;
+  if (!s.title.empty())
+    what += kDot + s.title;
+  if (g_nMode == SAVES_MENU)
+    what += std::string(kDot) + (s.bExpansion ? "Brood War" : "StarCraft");
+  return what;
+}
+
+// The dialog on a device (port_frontdevice.h): over everything, the list beside the chosen save's map.
+void SavesFull(void)
+{
+  const bool bSave = g_nMode == SAVES_GAME_SAVE;
+  std::vector<int> v = TabSaves();
+  bool bLoad, bDelete, bClose;
+  {
+    const FullUnits units;
+    const FullSheet sheet("lgdlg", bSave ? PortText("SAVE GAME") : PortText("LOAD GAME"));
+    const char *const apTabs[] = {PortText("All Saves"), PortText("Campaign"), PortText("Skirmish")};
+    const int nTab = FullTabs("lgtab", apTabs, 3, g_nLoadTab);
+    if (nTab >= 0) {
+      g_nLoadTab = nTab;
+      g_nSave = bSave ? -1 : 0;
+    }
+    v = TabSaves();
+    if (g_nSave >= static_cast<int>(v.size()))
+      g_nSave = static_cast<int>(v.size()) - 1;
+    const bool bPicked = g_nSave >= 0;
+    const float W = FullWidth(), H = FullPanelHeight(), fList = 1238, fRow = 122;
+    float fTop = 14;
+    if (bSave) {
+      Decl name = At("lgnamerow", 14, fTop, W - 28, 80);
+      name.d.floating.zIndex = static_cast<int16_t>(FullZ(22));
+      Open(name);
+      {
+        const FullUnits larger(1.5f);
+        NameBox(!g_bDeleteSave && !g_bReplaceSave);
+      }
+      Close();
+      fTop += 96;
+    }
+    const int nFit = SDL_max(1, static_cast<int>((H - fTop) / fRow)), nMost = SDL_max(0, static_cast<int>(v.size()) - nFit);
+    static int s_nFirst, s_nSeen;
+    Decl well = At("lgwell", 14, fTop, fList, H - fTop);
+    well.d.floating.zIndex = static_cast<int16_t>(FullZ(21));
+    well.d.clip.vertical = true;
+    Open(well);
+    s_nFirst += WheelRows(Id("lgwell"), 1);
+    if (s_nSeen != g_nSave) {
+      s_nSeen = g_nSave;
+      if (g_nSave >= 0)
+        s_nFirst = SDL_clamp(s_nFirst, g_nSave - nFit + 1, g_nSave);
+    }
+    s_nFirst = SDL_clamp(s_nFirst, 0, nMost);
+    bool bRow = false;
+    for (int k = s_nFirst; k < static_cast<int>(v.size()) && (k - s_nFirst) * fRow < H - fTop; ++k) {
+      const Save &s = g_saves[v[k]];
+      Decl row = Floating("lgrow", k, 0.0f, Sc((k - s_nFirst) * fRow), FullZ(22), CLAY_ATTACH_POINT_LEFT_TOP,
+                          CLAY_ATTACH_POINT_LEFT_TOP);
+      row.d.floating.clipTo = CLAY_CLIP_TO_ATTACHED_PARENT;
+      const bool bHot = Over(row.d.id);
+      if (RowPicked(row.d.id)) {
+        Pick(k, v);
+        s_nSeen = k;
+        bRow = DoubleClicked(row.d.id);
+      }
+      const bool bOn = k == g_nSave;
+      if (bOn)
+        PadStart(row.d.id);
+      row.d.layout.sizing.width = Fixed(Sc(fList));
+      row.d.layout.sizing.height = Fixed(Sc(fRow - 6));
+      row.d.layout.padding = Pad(Fs(28), Fs(26), 0, 0);
+      row.d.layout.childGap = Gap(Fs(20));
+      row.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+      row.d.custom.customData = Custom(DrawFullRow, kScTab, 0.0f, (bOn ? 1 : 0) | (bHot ? 2 : 0));
+      Open(row);
+      const std::string date = FileDate(s.when);
+      const float fDate = UiTextWidth(UI_FACE_TEXT, roundf(UiPx(Fs(25))), 0.0f, date.c_str()) / Sc(1) + 6;
+      Decl t;
+      t.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+      t.d.layout.childGap = Gap(Fs(4));
+      Open(t);
+      FullText(s.name, UI_FACE_BOLD, 34, fList - 80 - fDate, bOn || bHot ? kScInkHi : kLbInkInfo);
+      FullText(SaveWhat(s), UI_FACE_TEXT, 25, fList - 80 - fDate, kScInkLabel);
+      Close();
+      Spacer();
+      Text(Keep(date), UI_FACE_TEXT, Fs(25), 0.0f, kLbInkInfo);
+      Close();
+    }
+    if (bSave)
+      PadStart(Id("lgname"));
+    if (v.empty()) {
+      if (!bSave)
+        PadStart(Id("lgtab", g_nLoadTab));
+      Decl em;
+      em.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+      em.d.layout.padding = Pad(Fs(24), Fs(24), Fs(30), 0);
+      em.d.layout.childGap = Gap(Fs(12));
+      Open(em);
+      // {0} the profile's name
+      Text(Keep(!g_saves.empty() ? std::string(PortText("No saves of this kind."))
+                                 : PortTextF("{0} has no saved games yet.", {gLocalPlayerName})),
+           UI_FACE_BOLD, Fs(32), 0.0f, kLbInkInfo);
+      if (!bSave)
+        Text(PortText("Save during a mission or a skirmish from the game's menu, with Save Game."), UI_FACE_TEXT, Fs(26), 0.0f,
+             kLbInkDesc, -1, 1.3f);
+      Close();
+    }
+    Close();
+    if (bPicked) {
+      const Save &s = g_saves[v[g_nSave]];
+      static MapPicture s_pic;
+      s_pic.nSlot = 46;
+      const float fX = 14 + fList + 24, fW = W - fX - 18;
+      Decl side = At("lgside", fX, fTop, fW, H - fTop - 10);
+      side.d.floating.zIndex = static_cast<int16_t>(FullZ(21));
+      side.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+      side.d.layout.childGap = Gap(Fs(8));
+      Open(side);
+      if (!s.map.empty() && MapPictureOpen(&s_pic, s.map) && s_pic.bMinimap)
+        MapPreview("lgmap", &s_pic, s_pic.tileset, "", s_pic.w, s_pic.h, fW, fminf(fW, H - fTop - 190), FullZ(23), false, false,
+                   NULL);
+      Text(Keep(s.name), UI_FACE_BOLD, Fs(36), 0.0f, kScInkHi, -1, 1.15f);
+      Text(Keep(SaveWhat(s) + kDot + FileDate(s.when)), UI_FACE_TEXT, Fs(26), 0.0f, kScInkLabel, -1, 1.25f);
+      Close();
+    }
+    float fFoot = 14;
+    bLoad = bSave ? FullFootButton("lgload", &fFoot, 388, PortText("Save"), 0, PAD_WEST, true, !g_name.empty())
+                  : FullFootButton("lgload", &fFoot, 388, PortText("Load"), 'L', PAD_WEST, true, bPicked);
+    bDelete = FullFootButton("lgdelete", &fFoot, 292, PortText("Delete"), bSave ? 0 : 'D', PAD_NORTH, false, bPicked);
+    bClose = FullFootButton("lgclose", &fFoot, 292, PortText("Cancel"), bSave ? 0 : 'C', PAD_EAST);
+    if (!g_loadNote.empty()) {
+      Decl note = Floating(NULL, 0, Sc(fFoot + 8), Sc(H + 8), FullZ(22), CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+      note.d.layout.sizing.width = Fixed(Sc(480));
+      note.d.layout.sizing.height = Fixed(Sc(72));
+      note.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+      Open(note);
+      Text(Keep(g_loadNote), UI_FACE_BOLD, Fs(22), 0.0f, kScInkAccept, -1, 1.2f);
+      Close();
+    }
+    bLoad |= bRow;
+  }
+  SavesAnswer(v, bLoad, bDelete, bClose);
+}
+
 }  // namespace
 
 namespace FrontKit {
 
 void LoadGameOpen(void)
 {
+  g_nMode = SAVES_MENU;
   ListSaves();
   g_bLoadUp = true;
   g_bLoaded = false;
-  g_nMode = SAVES_MENU;
   g_nLoadTab = 0;
   g_nSave = 0;
   g_bDeleteSave = g_bReplaceSave = false;
@@ -315,6 +531,10 @@ void LoadGameDialog(void)
 {
   if (!g_bLoadUp)
     return;
+  if (FullMenus()) {
+    SavesFull();
+    return;
+  }
   const bool bSave = g_nMode == SAVES_GAME_SAVE;
   const float lw = fminf(1545, UiWidth() / Sc(1) - 160), lh = fminf(925, UiHeight() / Sc(1) - 220);
   const bool bOut = DialogOpen("lgdlg", lw, lh, 150);
@@ -329,6 +549,10 @@ void LoadGameDialog(void)
   tabs.d.layout.sizing.width = Fixed(Sc(320));
   tabs.d.layout.childGap = Gap(Fs(12));
   Open(tabs);
+  if (g_nTabStep != 0) {
+    g_nLoadTab = TabStepped(g_nLoadTab, 3);
+    g_nSave = g_nMode == SAVES_GAME_SAVE ? -1 : 0;
+  }
   SaveTab(0, PortText("All Saves"));
   SaveTab(1, PortText("Campaign"));
   SaveTab(2, PortText("Skirmish"));
@@ -346,6 +570,7 @@ void LoadGameDialog(void)
   if (g_nSave >= static_cast<int>(v.size()))
     g_nSave = static_cast<int>(v.size()) - 1;
   if (v.empty()) {
+    PadStart(Id("lgtab", g_nLoadTab));
     Decl em;
     em.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
     em.d.layout.sizing.width = Grow();
@@ -377,7 +602,9 @@ void LoadGameDialog(void)
     Decl row = Box("lgrow", k);
     const bool bOn = k == g_nSave;
     const bool bHot = Over(row.d.id);
-    if (Clicked(row.d.id)) {
+    if (bOn)
+      PadStart(row.d.id);
+    if (RowPicked(row.d.id)) {
       Pick(k, v);
       if (DoubleClicked(row.d.id)) {
         if (bSave)
@@ -395,12 +622,7 @@ void LoadGameDialog(void)
     Radius(row, 3);
     Open(row);
     Text(Keep(s.name), UI_FACE_BOLD, Fs(19), 0.0f, bOn || bHot ? kScInkHi : kLbInkInfo);
-    std::string what = s.bCampaign ? std::string(PortText("Campaign"))
-                       : s.type.empty() ? std::string(PortText("Skirmish"))
-                                        : PortText("Skirmish") + std::string(kDot) + s.type;
-    if (!s.title.empty())
-      what += kDot + s.title;
-    Text(Keep(what), UI_FACE_TEXT, Fs(15), 0.0f, kLbInkDesc);
+    Text(Keep(SaveWhat(s)), UI_FACE_TEXT, Fs(15), 0.0f, kLbInkDesc);
     // {0} when the game was saved
     Text(Keep(PortTextF("Saved {0}", {FileDate(s.when)})), UI_FACE_TEXT, Fs(14), 0.0f, kScInkOff);
     Close();
@@ -423,51 +645,22 @@ void LoadGameDialog(void)
   Decl db = Box("lgdelete");
   db.d.layout.sizing.width = Fixed(Sc(200));
   db.d.layout.sizing.height = Fixed(Sc(52));
-  const bool bDelete = ScButton(db, PortText("Delete"), bSave ? 0 : 'D', false, bPicked);
+  const bool bDelete = ScButton(PadOn(db, PAD_NORTH), PortText("Delete"), bSave ? 0 : 'D', false, bPicked);
   Decl cb = Box("lgclose");
   cb.d.layout.sizing.width = Fixed(Sc(200));
   cb.d.layout.sizing.height = Fixed(Sc(52));
   const bool bClose =
-      ScButton(cb, g_nMode == SAVES_MENU ? PortText("Close") : PortText("Cancel"), bSave ? 0 : 'C', false);
+      ScButton(PadOn(cb, PAD_EAST), g_nMode == SAVES_MENU ? PortText("Close") : PortText("Cancel"), bSave ? 0 : 'C', false);
   if (!g_loadNote.empty())
     Text(Keep(g_loadNote), UI_FACE_TEXT, Fs(15), 0.0f, kScInkAccept);
   Spacer();
   // {0} the profile's name
-  Text(Keep(PortTextF("Saves of {0}", {gLocalPlayerName}) + kDot + (gbIsExpansion ? "Brood War" : "StarCraft")),
+  Text(Keep(PortTextF("Saves of {0}", {gLocalPlayerName}) +
+            (g_nMode == SAVES_MENU ? std::string() : std::string(kDot) + (gbIsExpansion ? "Brood War" : "StarCraft"))),
        UI_FACE_TEXT, Fs(15), 0.0f, kLbInkDesc);
   Close();
   Close();  // the dialog
-  if (g_bDeleteSave && bPicked) {
-    const char *const kButtons[] = {PortText("Delete"), PortText("Cancel")};
-    // {0} the save's name
-    const int n = FrontDialog(Keep(PortTextF("Delete {0}?", {g_saves[v[g_nSave]].name})),
-                              PortText("The saved game is deleted. Your campaign progress stays."), kButtons, "DC", 2);
-    if (n == 0)
-      DeleteSave();
-    else if (n == 1)
-      g_bDeleteSave = false;
-    return;
-  }
-  if (g_bReplaceSave) {
-    const char *const kButtons[] = {PortText("Replace"), PortText("Cancel")};
-    // {0} the name the game would be saved under
-    const int n = FrontDialog(Keep(PortTextF("Replace {0}?", {g_asked})),
-                              PortText("A saved game of that name is there already. Saving replaces it."), kButtons,
-                              "RC", 2);
-    if (n == 0)
-      g_nAsked = ASKED_REPLACE;
-    if (n >= 0)
-      g_bReplaceSave = false;
-    return;
-  }
-  if (bLoad && bSave)
-    SaveName();
-  else if (bLoad)
-    LoadSave();
-  else if (bDelete)
-    g_bDeleteSave = true;
-  else if (bClose || bOut)
-    g_bLoadUp = false;
+  SavesAnswer(v, bLoad, bDelete, bClose || bOut);
 }
 
 // The dialog's keys. Save's are the name box's, so it has no letters: Enter saves and Escape goes

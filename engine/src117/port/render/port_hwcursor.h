@@ -26,6 +26,11 @@ void PortHwCursorFree(void);
 // the HUD, the overlay's top layer, and not into the game's frame, which the HUD covers: true
 // while it is (cur_display_update, cur.cpp).
 bool PortCursorAbove(void);
+// A frame shown again while the game's frame runs on the tick thread (port_gpu_ui.cpp): the
+// cursor's primitive in the overlay's list as it was last drawn, pPrims, is put where the last
+// mouse message taken in will have the cursor. Reads the window, nothing of the game.
+struct UiPrim;
+void PortCursorAgain(UiPrim *pPrims, int nPrims);
 
 // A GRP frame's pixels as palette indices, bWidth by bHeight, -1 where it is clear.
 void PortGrpFrameDecode(const FRAME &f, std::vector<int> *pPixels);

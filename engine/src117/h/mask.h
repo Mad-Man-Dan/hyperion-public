@@ -101,5 +101,33 @@ void mask_invalidate();
 // Hyperion's own (mask.cpp; playervision.h).
 struct PlayerSet;
 void MaskStampHx(int nPixelX, int nPixelY, int bAir, const PlayerSet &q, int nRange);
+// Between Begin and End, MaskStampHx keeps each stamp, and End makes them all on the worker
+// threads: a stamp only takes bits away from the masks, so in any order they leave what they
+// leave one after another. A read of the masks between (MaskStampHxBeforeRead, which every
+// reader in playervision.h calls) makes the stamps kept so far first, so it reads what it
+// would have. The units' movement walk stamps each unit's sight as it crosses a tile, and
+// every unit's at a vision update. HYPERION_STAMP_CHECK=1 makes them one after another too
+// and compares, to hyperion_stamp_check.log, with how many reads came between.
+void MaskStampHxDeferBegin();
+void MaskStampHxDeferEnd();
+void MaskStampHxBeforeRead();
+// A unit's whole stamp kept the same way, the slots below 8 with the rest, where sub_46BBB0
+// would stamp those at once: between LowBegin and LowEnd, which makes the stamps kept. A game
+// of cells puts each unit's sight off to the walk's end, where it was 70,000 stamps one after
+// another on the frames that refresh every unit's sight; kept, they are made on every thread.
+// The tiles a stamp shows are the pattern's, the map's edges' and the heights', the same for
+// every slot, and a stamp only takes bits away, so the fog is left as the stamps one after
+// another leave it. False where the stamp is not kept, and the caller stamps as before.
+// HYPERION_STAMP_CHECK=1 makes sub_46BBB0's stamps as well and compares the fog.
+bool MaskStampHxBoth(int nPixelX, int nPixelY, int bAir, const PlayerSet &q, int nRange);
+// The stamp CUnit::sub_423260 makes of a unit in a game with slots past 7 (CUnitGUI.cpp);
+// false where the unit stamps none.
+class CUnit;
+bool UnitSightStampHx(CUnit *pUnit, int *pnPixelX, int *pnPixelY, int *pbAir, PlayerSet *pq, int *pnRange);
+void MaskStampHxLowBegin();
+void MaskStampHxLowEnd();
+// Before a read of the fog map's seen bits that can fall between LowBegin and LowEnd (a
+// sound asking whether its place is seen): the stamps kept so far are made first.
+void MaskStampHxLowBeforeRead();
 
 #endif  // OC117_MASK_H

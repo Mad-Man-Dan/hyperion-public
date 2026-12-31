@@ -16,6 +16,7 @@
 #include "CUnit.h"
 #include "oc_data.h"
 #include "port_hudstats.h"
+#include "port_hudpad.h"  // PortHudIcon
 #include "port_hudstate.h"
 #include "port_hud.h"                    // PortHudStatsPlaced
 #include "../../h/CUnitMisc.h"           // get_unit_name_from_type
@@ -158,6 +159,10 @@ void ArmyValues(int anValue[PORT_HUD_PLAYERS]) {
 }
 
 }  // namespace
+
+void PortHudLosses(int nPlayer, int *pnLost, int *pnLostWorth, int *pnKilled, int *pnKilledWorth) {
+  Losses(nPlayer, pnLost, pnLostWorth, pnKilled, pnKilledWorth);
+}
 
 void PortHudStatsReset(void) {
   // the popup closes as any game starts; the side view stays up from replay to replay, and goes when
@@ -796,13 +801,15 @@ const char *const kRace[3] = {PTC_("race letter", "Z"), PTC_("race letter", "T")
 // (ticon.pcx's first row, as statcmd's buttons draw them), on a sheet of 36-pixel cells in the
 // picture atlas's slot 40 (port_ui.h); a type with no icon shows its initials.
 const int kIconSlot = 40, kIconCell = 36, kIconsAcross = UI_PICTURE_SIDE / kIconCell;
+const int ICONS_MOST = 512;  // units, then the orders', techs' and upgrades'
+const int COST_ICONS = 10;   // after them the costs', game\icons.grp's
 struct Icons {
   bool bTried = false;
-  void *pGrp = NULL;
-  DWORD cb = 0;
+  void *pGrp = NULL, *pCosts = NULL;
+  DWORD cb = 0, cbCosts = 0;
   std::vector<unsigned char> sheet;
-  int anCell[228];
-  int anW[228], anH[228];
+  int anCell[ICONS_MOST + COST_ICONS];
+  int anW[ICONS_MOST + COST_ICONS], anH[ICONS_MOST + COST_ICONS];
   int nUsed = 0;
   bool bDirty = false;
 };
@@ -812,23 +819,32 @@ int IconOf(int t) {
   Icons &ic = g_icons;
   if (!ic.bTried) {
     ic.bTried = true;
-    for (int i = 0; i < 228; ++i)
-      ic.anCell[i] = -1;
+    for (int &nCell : ic.anCell)
+      nCell = -1;
     if (!SFileLoadFile("unit\\cmdbtns\\cmdicons.grp", &ic.pGrp, &ic.cb, 0, NULL))
       ic.pGrp = NULL;
+    if (!SFileLoadFile("game\\icons.grp", &ic.pCosts, &ic.cbCosts, 0, NULL))
+      ic.pCosts = NULL;
     ic.sheet.assign(static_cast<size_t>(UI_PICTURE_SIDE) * UI_PICTURE_SIDE * 4, 0);
   }
-  if (t < 0 || t >= 228 || ic.pGrp == NULL)
+  const bool bCost = t >= ICONS_MOST;
+  const BYTE *p = static_cast<const BYTE *>(bCost ? ic.pCosts : ic.pGrp);
+  const DWORD cb = bCost ? ic.cbCosts : ic.cb;
+  if (t < 0 || t >= ICONS_MOST + COST_ICONS || p == NULL)
     return -1;
   if (ic.anCell[t] != -1)
     return ic.anCell[t];
+  if (ic.nUsed >= kIconsAcross * kIconsAcross) {
+    // full: afresh, with the icons shown now
+    std::fill(ic.sheet.begin(), ic.sheet.end(), static_cast<unsigned char>(0));
+    for (int &nCell : ic.anCell)
+      nCell = -1;
+    ic.nUsed = 0;
+  }
   ic.anCell[t] = -2;
-  if (ic.nUsed >= kIconsAcross * kIconsAcross)
-    return -2;
-  const BYTE *p = static_cast<const BYTE *>(ic.pGrp);
-  const int nFrames = ic.cb >= 6 ? p[0] | p[1] << 8 : 0;
-  const size_t at = 6 + static_cast<size_t>(t) * 8;
-  if (t >= nFrames || at + 8 > ic.cb)
+  const int nFrames = cb >= 6 ? p[0] | p[1] << 8 : 0, nFrame = bCost ? t - ICONS_MOST : t;
+  const size_t at = 6 + static_cast<size_t>(nFrame) * 8;
+  if (nFrame >= nFrames || at + 8 > cb)
     return -2;
   DWORD dwOff;
   memcpy(&dwOff, p + at + 4, sizeof dwOff);
@@ -838,10 +854,18 @@ int IconOf(int t) {
   f.bWidth = p[at + 2];
   f.bHeight = p[at + 3];
   f.pData = const_cast<BYTE *>(p + dwOff);
-  if (f.bWidth == 0 || f.bHeight == 0 || f.bWidth > kIconCell || f.bHeight > kIconCell || dwOff + 2u * f.bHeight > ic.cb)
+  if (f.bWidth == 0 || f.bHeight == 0 || f.bWidth > kIconCell || f.bHeight > kIconCell || dwOff + 2u * f.bHeight > cb)
     return -2;
   std::vector<int> px;
-  PortGrpFrameDecode(f, &px);
+  if (bCost) {
+    // its frames are whole, 0 clear
+    if (dwOff + static_cast<DWORD>(f.bWidth) * f.bHeight > cb)
+      return -2;
+    for (int i = 0; i < f.bWidth * f.bHeight; ++i)
+      px.push_back(f.pData[i] != 0 ? f.pData[i] : -1);
+  } else {
+    PortGrpFrameDecode(f, &px);
+  }
   if (px.size() < static_cast<size_t>(f.bWidth) * f.bHeight)
     return -2;
   unsigned char rgb[768];
@@ -853,7 +877,7 @@ int IconOf(int t) {
       int v = px[static_cast<size_t>(y) * f.bWidth + x];
       if (v < 0)
         continue;
-      if (v < 16)
+      if (v < 16 && !bCost)
         v = sgBmpTIcon_g[v];  // the console's colours for a button that can be pressed
       unsigned char *q = &ic.sheet[(static_cast<size_t>(y0 + y) * UI_PICTURE_SIDE + x0 + x) * 4];
       memcpy(q, &rgb[v * 3], 3);
@@ -864,6 +888,13 @@ int IconOf(int t) {
   ic.anCell[t] = n;
   ic.bDirty = true;
   return n;
+}
+
+void IconsShow(void) {
+  if (g_icons.bDirty) {
+    g_icons.bDirty = false;
+    UiPictureSet(kIconSlot, g_icons.sheet.data(), UI_PICTURE_SIDE, UI_PICTURE_SIDE);
+  }
 }
 
 // A unit type's initials, as the page shows them where the art is missing.
@@ -1238,7 +1269,7 @@ void DrawPopup(const HudStatsAt &at, const HudStatsLook &look, const double rowH
 // A view in a place of its own (port_hudstats.h): the side view at the right edge from 112 units
 // down on its own backing, the popup in the middle on a plate in the interface's colours.
 void OwnPlace(int nView, float fX, float fY, float fW, float fH, HudStatsAt *pAt) {
-  const double k = fH / 1080.0, across = fW / k;
+  const double k = (std::min)(fH / 1080.0, fW / 1440.0), across = fW / k;
   if (nView == HUD_STATS_SIDE) {
     pAt->w = 300, pAt->h = 540;
     pAt->x = fX + (across - 16 - pAt->w) * k;
@@ -1310,7 +1341,7 @@ bool LayerDraw(int nWidth, int nHeight, float fX, float fY, float fW, float fH) 
   }
   // a view of its own's tooltip, under the pointer
   if (bDrew && g_nOwnTip >= 0 && !g_ownTip.empty()) {
-    const float k = fH / 1080.0f, size = 12 * k;
+    const float k = (std::min)(fH / 1080.0f, fW / 1440.0f), size = 12 * k;
     const float tw = UiTextWidth(UI_FACE_TEXT, size, 0, g_ownTip.c_str());
     float ascent, descent, gap;
     UiFontMetrics(UI_FACE_TEXT, size, &ascent, &descent, &gap);
@@ -1438,10 +1469,46 @@ void HudStatsDraw(int nView, const HudStatsAt &at, const HudStatsLook &look, dou
     DrawSide(at, look, backing, rowH, st);
   else
     DrawPopup(at, look, rowH, st);
-  if (g_icons.bDirty) {
-    g_icons.bDirty = false;
-    UiPictureSet(kIconSlot, g_icons.sheet.data(), UI_PICTURE_SIDE, UI_PICTURE_SIDE);
-  }
+  IconsShow();
+}
+
+bool PortHudIcon(int nIcon, float x, float y, float fSide, UiColor c) {
+  const int n = IconOf(nIcon);
+  if (n < 0)
+    return false;
+  const float w = static_cast<float>(g_icons.anW[nIcon]), h = static_cast<float>(g_icons.anH[nIcon]);
+  const float s = fSide / (std::max)(w, h);
+  const float u = static_cast<float>((n % kIconsAcross) * kIconCell), v = static_cast<float>((n / kIconsAcross) * kIconCell);
+  UiPicturePart(x + (fSide - w * s) / 2, y + (fSide - h * s) / 2, w * s, h * s, kIconSlot, u, v, u + w, v + h, c, true);
+  IconsShow();
+  return true;
+}
+
+bool PortHudCostIcon(int nCost, int nRace, float x, float y, float fSide, float fAlpha) {
+  return PortHudIcon(ICONS_MOST + (nCost == 0 ? 0 : 1 + 3 * (nCost - 1) + nRace), x, y, fSide, UiColor{1, 1, 1, fAlpha});
+}
+
+bool PortHudPriced(const PortHudButton &b) { return b.anCost[0] > 0 || b.anCost[1] > 0 || b.anCost[3] > 0; }
+
+void PortHudPrices(const PortHudButton &b, float x, float y, float fSize, float fMost, UiColor c, UiColor cShort) {
+  std::string as[4];
+  float w = 0;
+  for (int k : {0, 1, 3})
+    if (b.anCost[k] > 0) {
+      as[k] = std::to_string(b.anCost[k]);
+      w += (w > 0 ? 0.45f : 0) + 1.24f + UiTextWidth(UI_FACE_PETCH_SEMI, fSize, 0, as[k].c_str()) / fSize;
+    }
+  if (w <= 0)
+    return;
+  fSize = (std::min)(fSize, fMost / w);
+  x -= w * fSize / 2;
+  for (int k : {0, 1, 3})
+    if (!as[k].empty()) {
+      const float s = fSize * 1.12f;
+      PortHudCostIcon(k, b.anCostRace[k], x, y - s / 2, s, c.a);
+      x += fSize * 1.24f;
+      x += UiText(x, y + fSize * 0.35f, UI_FACE_PETCH_SEMI, fSize, 0, b.abShort[k] ? cShort : c, as[k].c_str()) + fSize * 0.45f;
+    }
 }
 
 bool HudStatsTakes(int nView, double w, double h, const double rowH[2], double lx, double ly, const PortHudState &st) {

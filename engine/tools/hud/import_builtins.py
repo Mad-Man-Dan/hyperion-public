@@ -18,6 +18,10 @@ The changes:
 - the tooltip shows and goes at once, as the original's does (the user, 2026-10-23): the styles'
   timelines on tip.show and tip.hide are taken out.
 
+- the control groups with their units in view (the user, 2026-12-29): the four Mech positions are
+  read from huds/groups/, the full-width ones also in a form for a screen narrower than 1.7 to 1,
+  which has no room for the wide cells (-narrow).
+
 Each Mech position's replay layout comes with it (the format's reference, "Replays"): the file
 its game layout names in "replay", worn while a replay plays. They carry no
 game timer of their own, so only the grid's columns change.
@@ -35,6 +39,15 @@ DEFAULT_SOURCE = os.path.join(ENGINE, "..", "design", "04-widescreen-ui")
 LAYOUTS = ["mech-span", "mech-span-min", "mech-flank", "mech-flank-right", "terran-r9",
            # the replay layouts the four Mech positions name
            "mech-span-replay", "mech-span-min-replay", "mech-flank-replay", "mech-flank-right-replay"]
+# where a layout is read from, when that is not its own name
+FROM = {n: "groups/%s-g2" % n for n in ("mech-span", "mech-span-min", "mech-flank", "mech-flank-right")}
+for _n in ("mech-span", "mech-span-min"):
+    LAYOUTS.append(_n + "-narrow")
+    FROM[_n + "-narrow"] = "groups/%s-g1" % _n
+# the design center's words, and the engine's: in every file, and in the layouts FROM names
+NAMES = [(" (round 8)", ""), (" (round 9)", "")]
+WORDS = [("as 1.17's do", "as they do in classic StarCraft"), ("1.17", "classic StarCraft"),
+         ("take " "13's selection", "Hyperion's selection")]
 STYLES = ["mech-gunmetal", "mech-graphite", "mech-blackout", "terran-r8"]
 
 # per layout: the layers taken out ("panel.layer") and fields changed ({"panel.layer": {...}})
@@ -51,6 +64,8 @@ EDITS = {
     },
     "terran-r9": {"remove": ["minimap.time", "minimap.clockBox"]},
 }
+for _n in ("mech-span", "mech-span-min"):
+    EDITS[_n + "-narrow"] = EDITS[_n]
 NOTE = ("Hyperion's copy: no game timer in the skin; the time slot and its cell are left out. No flash on a new "
         "selection.")
 # timelines taken out of every layout, by the event they start on
@@ -58,6 +73,8 @@ TIMELINES_REMOVED = ["select.change"]
 # the most columns of the selection's grid, by layout
 GRID_MOST = {"mech-span": 8, "mech-span-min": 8, "terran-r9": 8, "mech-span-replay": 8, "mech-span-min-replay": 8}
 NOTE_GRID = "Hyperion's copy: the selection's grid shows at most 8 columns, 24 units a page as StarCraft II's (the user, 2026-10-23)."
+for _n in ("mech-span", "mech-span-min"):
+    GRID_MOST[_n + "-narrow"] = GRID_MOST[_n]
 # timelines taken out of every style, by the event they start on
 STYLE_TIMELINES_REMOVED = ["tip.show", "tip.hide"]
 NOTE_STYLE = ("Hyperion's copy: the tooltip shows and goes at once, as the original's does, so its tip.show and "
@@ -125,15 +142,21 @@ def main():
     os.makedirs(os.path.join(OUT, "files"), exist_ok=True)
     sounds = set()
     for name in LAYOUTS:
-        with open(os.path.join(huds, name + ".json"), encoding="utf-8") as f:
-            hud = json.load(f)
+        with open(os.path.join(huds, FROM.get(name, name) + ".json"), encoding="utf-8") as f:
+            text = f.read()
+        for a, b in NAMES + (WORDS if name in FROM else []):
+            text = text.replace(a, b)
+        hud = json.loads(text)
         if "replay" in hud and hud["replay"] not in [n + ".json" for n in LAYOUTS]:
             sys.exit("%s names the replay layout %s, which LAYOUTS does not copy" % (name, hud["replay"]))
         write_json(os.path.join(OUT, name + ".json"), edit_layout(name, hud))
         print("layout", name)
     for name in STYLES:
         with open(os.path.join(huds, "styles", name + ".json"), encoding="utf-8") as f:
-            style = json.load(f)
+            text = f.read()
+        for a, b in NAMES:
+            text = text.replace(a, b)
+        style = json.loads(text)
         for a in style.get("assets", {}).values():
             if "art" in a:
                 sys.exit("style %s names the game's art (%s); a built-in carries none" % (name, a["art"]))

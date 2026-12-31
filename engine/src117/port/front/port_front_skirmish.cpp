@@ -29,11 +29,14 @@
 #include "gluBNCreate.h"     // FillMapList, CreateNewGame
 #include "gametype.h"        // the templates
 #include "glues.h"           // mem_free
+#include "grid.h"            // IsBroodwar
 #include "maphdr.h"          // get_map_chk
 #include "net_slot.h"        // slot_set_race
 #include "playertables.h"    // PlayersMapSlot
 #include "../../h/playerlimits.h"  // g_hxPlayers, PlayerSlots
 #include "port_frontkit.h"
+#include "port_frontdevice.h"
+#include "../gameplay/port_pad.h"  // PAD_LT, PAD_RT
 #include "port_frontlobby.h"  // the lobby's pieces, a map's picture
 #include "port_front_modes.h"     // the modes, each a game type of its own
 #include "port_front_mutators.h"  // the Mutators tab
@@ -44,6 +47,7 @@
 #include "../lan/port_lanclient.h"  // LanClientRoom
 #include "../data/port_mods.h"
 #include "../../h/hxrules.h"            // RulesChosenClassic
+#include "../../h/maplimits.h"          // MAP_SIDE_117
 #include "port_ui.h"
 #include "port_world.h"     // the camera's view
 #include "snd.h"             // load_game_data, load_array_data
@@ -52,6 +56,8 @@
 #include "../gameplay/port_ai.h"         // the computers' levels
 #include "../gameplay/port_handicap.h"   // the handicaps
 #include "../gameplay/port_mutators.h"   // the mutators
+#include "../gameplay/port_formations.h"  // FormationsByDefault
+#include "../gameplay/port_pathing.h"     // PathingByDefault
 #include "../../h/mutators.h"            // MUTATOR_RICH_*
 #include "../gameplay/port_watchgame.h"    // PortWatchBegin, a watched game
 #include "../data/port_stormapi.h"  // SFileGetUserDataPath
@@ -127,6 +133,7 @@ struct GameType {
   // it comes from, unless the mode says another word), and what it is for the row's tip. A
   // classic type leaves them empty and means no mode.
   std::string mode, tag, line, about;
+  bool bOwnMode = false;  // Hyperion's own mode, listed as the classic types are
 };
 
 // The map the set-up is for, held apart from the list, which is made again as the browser
@@ -174,6 +181,7 @@ int g_nSub;
 int g_nSpeed = 6;
 int g_nWatchMul = 1;  // a watched game's speed past Fastest, x2 to x16 (port_watchgame.h)
 int g_nRules = -1;                  // the Rules pulldown: 1 Hyperion, 0 classic, -1 not read yet
+int g_nMovement = -1;               // the Movement pulldown (MOVEMENT_*), -1 as the set-up's size has it
 MutatorSet g_mut;                   // the mutators, 1.17's when none is chosen (port_mutators.h)
 PortModeChoice g_mode;              // the game mode and its settings (port_mode.h); no id for none
 bool g_bModeRead;                   // the mode last played has been read from the settings
@@ -205,7 +213,8 @@ struct Held {
   std::string slotsFor;
   int nSlotFirst = 0;
   std::string type;
-  int nSub = 0, nSpeed = 6, nRules = -1;
+  int nSub = 0, nSpeed = 6, nRules = -1, nMovement = -1;
+  bool bStarCraft = false;
   MutatorSet mut;
   std::vector<std::string> teamNames = {"Everyone"};
   int nLayout = 0, nStartsBy = 0, nColourBy = 0;
@@ -215,6 +224,8 @@ std::map<std::string, Held> g_held;
 
 // A room's lobby (SkirmishHost nRoom): 0 none, 1 the host's, 2 a guest's, who sees the host's
 // set-up and changes only their own race.
+bool g_bStarCraft;  // the set-up's game is StarCraft rather than Brood War (gbIsExpansion while it shows)
+
 int RoomMode(void)
 {
   return g_pHost != NULL ? g_pHost->nRoom : 0;
@@ -281,6 +292,8 @@ Held HoldSetUp(void)
   h.nSub = g_nSub;
   h.nSpeed = g_nSpeed;
   h.nRules = g_nRules;
+  h.nMovement = g_nMovement;
+  h.bStarCraft = g_bStarCraft;
   h.mut = g_mut;
   h.teamNames = g_teamNames;
   h.nLayout = g_nLayout;
@@ -305,6 +318,8 @@ void TakeSetUp(const Held &h)
   g_nSub = h.nSub;
   g_nSpeed = h.nSpeed;
   g_nRules = h.nRules;
+  g_nMovement = h.nMovement;
+  g_bStarCraft = h.bStarCraft;
   g_mut = h.mut;
   g_teamNames = h.teamNames;
   g_nLayout = h.nLayout;
@@ -565,7 +580,8 @@ void ListSubs(void)
 void AddModeTypes(void)
 {
   const std::vector<ModeType> modes = ModesTypes();
-  if (modes.empty())
+  // the modes are made with Brood War's units
+  if (modes.empty() || !gbIsExpansion)
     return;
   const size_t nClassic = g_types.size();
   // the classic type by the game header's number, among the ones this map offers; Hyperion's
@@ -589,6 +605,7 @@ void AddModeTypes(void)
     t.tag = m.tag;
     t.line = m.line;
     t.about = m.about;
+    t.bOwnMode = m.bOwn;
     g_types.push_back(t);
   }
 }
@@ -990,8 +1007,11 @@ void TypeFromMode(void)
 }
 
 // Why the game must play by Hyperion's rules (h/hxrules.h), or "" when either
-// will do.
-std::string ForcedWhy(void)
+// will do; without bMovement, what the set-up holds apart from its Movement, which the Rules
+// pulldown sets back to Classic when classic rules are chosen.
+int MovementNow(void);
+
+std::string ForcedWhy(bool bMovement = true)
 {
   if (ModDataId()[0] != '\0')
     return PortTextF("the mod {0}, which brings its own data", {ModDataId()});
@@ -1015,7 +1035,25 @@ std::string ForcedWhy(void)
       return PortText("a handicap (the original has none)");
   if (!MutatorsStandard(g_mut))
     return PortTextF("mutators ({0})", {MutatorsText(g_mut, true)});
+  if (bMovement && (MovementNow() & MOVEMENT_PATHING) != 0)
+    return PortText("Hyperion\xe2\x80\x99s pathing (the original has its own)");
+  if (bMovement && (MovementNow() & MOVEMENT_FORMATIONS) != 0)
+    return PortText("formations (the original has none)");
   return "";
+}
+
+// The set-up's Movement as the game takes it: the one chosen, else the default for its players and
+// its map; formations past 8 players whatever was chosen.
+int MovementNow(void)
+{
+  int n = g_nMovement;
+  if (n < 0) {
+    const bool bLarge = g_slots.size() > 8 || g_map.w > MAP_SIDE_117 || g_map.h > MAP_SIDE_117;
+    n = 0;
+    if (g_nRules != 0 || bLarge)
+      n = (PathingByDefault(bLarge) ? MOVEMENT_PATHING : 0) | (FormationsByDefault() ? MOVEMENT_FORMATIONS : 0);
+  }
+  return n | (g_slots.size() > 8 ? MOVEMENT_FORMATIONS : 0);
 }
 
 bool HyperionRules(void)
@@ -1070,6 +1108,7 @@ SkirmishGame SkirmishRecord(int nComputers)
   g.bColours = ColoursChosen();
   g.nSpeed = g_nSpeed;
   g.bHyperion = HyperionRules();
+  g.nMovement = MovementNow();
   g.mut = g_mut;
   g.bObserve = Watching();
   g.nWatchMul = g.bObserve && g_nSpeed == 6 ? g_nWatchMul : 1;
@@ -1348,15 +1387,16 @@ void ChooseRow(void)
     SetUp(g_nPick);
 }
 
-void UpFolder(void)
+bool UpFolder(void)
 {
   if (lstrcmpiA(g_szDir, "maps") == 0)
-    return;
+    return false;
   char szUp[0x104];
   SStrCopy(szUp, g_szDir, sizeof szUp);
   if (char *p = strrchr(szUp, '\\'))
     *p = 0;
   OpenFolder(szUp);
+  return true;
 }
 
 void MapList(void)
@@ -1395,7 +1435,7 @@ void MapList(void)
   // the rows that pass the filter, from the first shown
   const std::vector<int> shown = ShownRows();
   const int nMaxFirst = static_cast<int>(shown.size()) > g_nShown ? static_cast<int>(shown.size()) - g_nShown : 0;
-  g_nFirst += WheelRows(Over(Id("sklist")));
+  g_nFirst += WheelRows(Id("sklist"));
   if (g_bReveal) {
     g_bReveal = false;
     for (size_t k = 0; k < shown.size(); ++k)
@@ -1421,7 +1461,7 @@ void MapList(void)
     Decl row = Box("skrow", i);
     const bool bPick = i == g_nPick;
     const bool bHot = Over(row.d.id);
-    if (Clicked(row.d.id)) {
+    if (RowPicked(row.d.id)) {
       g_nPick = i;
       g_note.clear();
       if (DoubleClicked(row.d.id)) {
@@ -1438,6 +1478,10 @@ void MapList(void)
     row.d.layout.childGap = Gap(Fs(10));
     row.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
     row.d.border = Border(bPick ? kScSelLine2 : kLbDivider, bPick ? Fs(3) : 0, 0, 0, 1);
+    if (bPick)
+      PadStart(row.d.id);
+    if (IsFolder(r))
+      PadSee(row.d.id, PortText("Open"));
     if (bPick)
       row.d.backgroundColor = Col(kLbItemHi);
     else if (bHot)
@@ -1526,7 +1570,10 @@ void MapList(void)
 // The side: the picked map, or the picked folder (or the one open) and what it holds.
 void BrowserSide(void)
 {
-  Decl side;
+  Decl side = Box("skside");
+  // the picture leaves the map's facts their room under it
+  const Clay_ElementData at = Clay_GetElementData(side.d.id);
+  const float fPic = at.found ? SDL_clamp(at.boundingBox.height / Sc(1) - 165, 200.0f, 480.0f) : 480.0f;
   side.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
   side.d.layout.sizing.width = Fixed(Sc(500));
   side.d.layout.sizing.height = Grow();
@@ -1537,7 +1584,7 @@ void BrowserSide(void)
   if (pPick != NULL && IsMap(*pPick) && pPick->p->dwLoaded) {
     ReadStarts(pPick->p->szName);
     const MapInfo m = InfoOf(*pPick);
-    Preview("skbrpreview", &m, 500, 480, g_bBrowse ? 75 : 30);
+    Preview("skbrpreview", &m, 500, fPic, g_bBrowse ? 75 : 30);
     Decl gap;
     gap.d.layout.sizing.height = Fixed(Sc(6));
     Open(gap);
@@ -1565,7 +1612,7 @@ void BrowserSide(void)
            UI_FACE_TEXT, Fs(16), 0.0f, kScInkAccept);
     }
   } else if (pPick != NULL && IsMap(*pPick)) {
-    Preview("skbrpreview", NULL, 500, 480, 30);
+    Preview("skbrpreview", NULL, 500, fPic, 30);
   } else {
     // a folder: the one picked, else the one open
     const bool bFolder = pPick != NULL && IsFolder(*pPick) && !IsUp(*pPick);
@@ -1593,6 +1640,79 @@ void BrowserSide(void)
       Text(PortText("Double-click or Enter opens it."), UI_FACE_TEXT, Fs(14), 0.0f, kScInkOff);
   }
   Close();
+}
+
+// The game types a set-up offers, the one named kept where it is still there.
+void ListTypes(const std::string &typeWas, int nSubWas)
+{
+  g_types.clear();
+  IterateMainTemplates(AddType);
+  // Team Match after Free For All, on its template: every player for themselves until the
+  // teams ally them (port_teams.h)
+  for (size_t i = 0; i < g_types.size(); ++i)
+    if (g_types[i].params.bCategory == 3) {
+      GameType t = g_types[i];
+      t.name = "Team Match";
+      t.bTeamMatch = true;
+      g_types.insert(g_types.begin() + static_cast<std::ptrdiff_t>(i) + 1, t);
+      break;
+    }
+  // a room's game is made in 1.17's own lobby, which seats Melee and Free For All as it is
+  // told to (port_lanlobby.cpp); the others wait for their own seating
+  if (RoomMode() != 0)
+    for (size_t i = g_types.size(); i-- > 0;)
+      if (g_types[i].bTeamMatch || (g_types[i].params.bCategory != 2 && g_types[i].params.bCategory != 3))
+        g_types.erase(g_types.begin() + static_cast<std::ptrdiff_t>(i));
+  // then a mod's game types: one for every mode installed, each on Melee's template, which is
+  // the game a mode's rules are laid over (port_front_modes.h)
+  AddModeTypes();
+  g_nType = 0;
+  for (size_t i = 0; i < g_types.size(); ++i)
+    if (typeWas.empty() ? g_types[i].params.bCategory == 2 && g_types[i].mode.empty() : g_types[i].name == typeWas)
+      g_nType = static_cast<int>(i);
+  ListSubs();
+  if (nSubWas < static_cast<int>(g_subs.size()))
+    g_nSub = nSubWas;
+}
+
+// Whether the set-up may be played as either game: both are installed, no mod's data (made on
+// Brood War) is loaded, no game mode is chosen, and it is a skirmish's or a room's host's.
+bool GameChoosable(void)
+{
+  return IsBroodwar() && ModDataId()[0] == '\0' && !ModesChosen(g_mode) && (g_pHost == NULL || RoomMode() == 1);
+}
+
+// The set-up's game: StarCraft or Brood War, whose units, rules and maps it has. A map the game
+// cannot play is given up, and the list of maps shown.
+void ChooseGame(bool bExpansion)
+{
+  if ((gbIsExpansion != 0) == bExpansion)
+    return;
+  g_bStarCraft = !bExpansion;
+  gbIsExpansion = bExpansion ? 1 : 0;
+  g_note.clear();
+  ListTypes(g_nType < static_cast<int>(g_types.size()) ? g_types[g_nType].name : std::string(), g_nSub);
+  g_nPick = -1;
+  g_nFirst = 0;
+  ListFolder();
+  if (g_map.name.empty())
+    return;
+  const LISTENTRY *p = MapEntry();
+  if (p != NULL && p->dwLoading == 0) {
+    ShowSetUpMap();
+    return;
+  }
+  // {0} the map's name, {1} StarCraft or Brood War
+  g_note = PortTextF("{0} is not a map for {1}. Choose another.", {g_map.title, bExpansion ? "Brood War" : "StarCraft"});
+  g_map = MapInfo();
+  g_slots.clear();
+  g_nPick = -1;
+  g_nStep = STEP_MAPS;
+  // its folder may hold nothing for this game
+  if (std::none_of(g_rows.begin(), g_rows.end(), [](const Row &r) { return IsMap(r); })) {
+    SStrCopy(g_szDir, "maps", sizeof g_szDir);
+    ListFolder();
+  }
 }
 
 void Browser(void)
@@ -1633,7 +1753,15 @@ void Browser(void)
     g_nFirst = 0;
   }
   Spacer();
-  Label(gbIsExpansion ? PortText("Maps for Brood War") : PortText("Maps for StarCraft"), 16, kLbInkDesc);
+  // the game the maps are for, chosen here before a map is
+  if (!g_bBrowse && GameChoosable()) {
+    const char *const apGames[] = {"StarCraft", "Brood War"};
+    const int nGame = Segments("skmapgame", apGames, 2, gbIsExpansion ? 1 : 0);
+    if (nGame >= 0)
+      ChooseGame(nGame == 1);
+  } else {
+    Label(gbIsExpansion ? PortText("Maps for Brood War") : PortText("Maps for StarCraft"), 16, kLbInkDesc);
+  }
   Close();
 
   Text(Keep(PathLabel(g_szDir)), UI_FACE_BOLD, Fs(18), 0.0f, kLbInkInfo);
@@ -1666,14 +1794,14 @@ void MapStep(void)
   Open(foot);
   const Row *pPick = g_nPick >= 0 && g_nPick < static_cast<int>(g_rows.size()) ? &g_rows[g_nPick] : NULL;
   Decl choose = Box("skchoose");
-  choose.d.layout.sizing.width = Fixed(Sc(250));
+  choose.d.layout.sizing.width = Fixed(Sc(290));
   choose.d.layout.sizing.height = Fixed(Sc(52));
   const bool bChoose = ScButton(choose, pPick != NULL && IsFolder(*pPick) ? PortText("Open Folder") : PortText("Choose Map"),
                                 'O', true, pPick != NULL && (IsMap(*pPick) || IsFolder(*pPick)));
   Decl back = Box("skback");
-  back.d.layout.sizing.width = Fixed(Sc(250));
+  back.d.layout.sizing.width = Fixed(Sc(290));
   back.d.layout.sizing.height = Fixed(Sc(52));
-  const bool bBack = ScButton(back, PortText("Back"), 'B', false);
+  const bool bBack = ScButton(PadOn(back, PAD_EAST), PortText("Back"), 'B', false);
   Decl hint;
   hint.d.layout.padding = Pad(Fs(18), 0, 0, 0);
   Open(hint);
@@ -1690,7 +1818,7 @@ void MapStep(void)
 
   if (bChoose)
     ChooseRow();
-  else if (bBack)
+  else if (bBack && (!PadBit(PAD_EAST) || !UpFolder()))  // a controller's B leaves a folder first
     BackOut();
 }
 
@@ -1719,6 +1847,9 @@ bool BrowserKeys(bool bDialog)
   } else if (!bDialog && (Key(VK_ESCAPE) || Key('B'))) {
     BackOut();
     return true;
+  } else if (!bDialog && Key('E') && GameChoosable()) {
+    ChooseGame(!gbIsExpansion);
+    return true;
   }
   if (k >= 0 && k < static_cast<int>(shown.size()) && shown[k] != g_nPick) {
     g_nPick = shown[k];
@@ -1743,14 +1874,14 @@ void ChangeMapDialog(void)
   Open(row);
   const Row *pPick = g_nPick >= 0 && g_nPick < static_cast<int>(g_rows.size()) ? &g_rows[g_nPick] : NULL;
   Decl choose = Box("skbchoose");
-  choose.d.layout.sizing.width = Fixed(Sc(250));
+  choose.d.layout.sizing.width = Fixed(Sc(290));
   choose.d.layout.sizing.height = Fixed(Sc(52));
   const bool bChoose = ScButton(choose, pPick != NULL && IsFolder(*pPick) ? PortText("Open Folder") : PortText("Choose"),
                                 'O', true, pPick != NULL && (IsMap(*pPick) || IsFolder(*pPick)));
   Decl cancel = Box("skbcancel");
-  cancel.d.layout.sizing.width = Fixed(Sc(250));
+  cancel.d.layout.sizing.width = Fixed(Sc(290));
   cancel.d.layout.sizing.height = Fixed(Sc(52));
-  const bool bCancel = ScButton(cancel, PortText("Cancel"), 'C', false);
+  const bool bCancel = ScButton(PadOn(cancel, PAD_EAST), PortText("Cancel"), 'C', false);
   if (!g_note.empty())
     Label(g_note.c_str(), 16, kScInkAccept);
   Close();
@@ -2010,7 +2141,7 @@ void AnyColour(int i, const std::vector<int> &others)
 
 // The colour tile (lobby.css .lb-swatch): the colour and its name; a click opens the
 // picker. One close to another player's is rimmed in warning and marked.
-void Swatch(int i)
+void Swatch(int i, float fWidth = kSwatchW)
 {
   Slot &s = g_slots[i];
   Decl b = Box("skswatch", i);
@@ -2027,7 +2158,8 @@ void Swatch(int i)
   } else if (g_lbOpen != key && g_colourFor == key) {
     g_colourFor.clear();
   }
-  b.d.layout.sizing.width = Fixed(Sc(kSwatchW));
+  const bool bNamed = fWidth >= 100;  // a device's is a square of the colour alone
+  b.d.layout.sizing.width = Fixed(Sc(fWidth));
   b.d.layout.sizing.height = Fixed(Sc(36));
   b.d.layout.padding = Pad(Fs(8), Fs(8), 0, 0);
   b.d.layout.childGap = Gap(Fs(8));
@@ -2039,13 +2171,15 @@ void Swatch(int i)
   b.d.custom.customData = Custom(DrawScRaised, look);
   Open(b);
   Chip(Chosen(s), 20);
-  Decl nm;
-  nm.d.layout.sizing.width = Grow();
-  Open(nm);
-  // on one line (the user, 2026-10-26: "Pale Yellow" wrapped): the padding and gaps are pixels,
-  // Sc, as Pad and Gap make them
-  TextFitted(ColourWord(s), 14, 12, Sc(kSwatchW) - 3 * Sc(8) - Sc(20), kScInkButton);
-  Close();
+  if (bNamed) {
+    Decl nm;
+    nm.d.layout.sizing.width = Grow();
+    Open(nm);
+    // on one line (the user, 2026-10-26: "Pale Yellow" wrapped): the padding and gaps are pixels,
+    // Sc, as Pad and Gap make them
+    TextFitted(ColourWord(s), 14, 12, Sc(fWidth) - 3 * Sc(8) - Sc(20), kScInkButton);
+    Close();
+  }
   if (nClose >= 0) {
     // the mark sits on the tile's corner, so the name keeps the tile's width ("Pale Dusty Aqua");
     // above the set-up's boxes (At, 21), under an open list
@@ -2069,6 +2203,7 @@ void Swatch(int i)
     }
   }
   if (g_lbOpen == key) {
+    const FullUnits units(bNamed ? UiZoomNow() * 0.9f : 1.6f);
     Decl pop;
     pop.d.id = Id("skpicker");
     pop.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
@@ -2087,8 +2222,12 @@ void Swatch(int i)
     pop.d.floating.zIndex = 90;
     const ScLook tip = {kScTipFill, kScTipFill, kScTipRim, kScTipFill, kScBlack, 4};
     pop.d.custom.customData = Custom(DrawScBox, tip);
-    Clicked(pop.d.id);  // a press anywhere on it is its own, which keeps it open
+    {
+      const PadLeave leave;
+      Clicked(pop.d.id);  // a press anywhere on it is its own, which keeps it open
+    }
     Open(pop);
+    const PadList layer;
     Text(Keep(PortTextF("Colour for player {0}", {std::to_string(i + 1)})), UI_FACE_WIDE, Fs(15), 0.03f, kScInkTipHead);
     static const char *const kTabs[] = {PT_("The game\xe2\x80\x99s colours"), PT_("Any colour")};
     const char *const apTabs[] = {PortText(kTabs[0]), PortText(kTabs[1])};
@@ -2174,6 +2313,161 @@ void ObserverRow(bool bWatch)
   Close();
 }
 
+// A slot's pulldowns, each fWidth units wide: whose it is, its race, its handicap, its computer's level
+// and its team.
+void KindPick(int i, float fWidth)
+{
+  Slot &s = g_slots[i];
+  // the host's kinds: a room's seat may be open to its people, or hold one of them, whom
+  // another kind unseats
+  std::vector<std::string> kinds = {PortText("Computer"), PortText("Closed")};
+  std::vector<int> values = {KIND_COMPUTER, KIND_CLOSED};
+  if (i == 0 && WatchOffered()) {
+    // the player plays, or watches with every seat a computer
+    kinds = {PortText("You"), PortText("Computer")};
+    values = {KIND_YOU, KIND_COMPUTER};
+  } else if (RoomMode() != 0) {
+    kinds.insert(kinds.begin(), PortText("Open"));
+    values.insert(values.begin(), KIND_OPEN);
+    if (s.nKind == KIND_PERSON) {
+      kinds.insert(kinds.begin(), s.name);
+      values.insert(values.begin(), KIND_PERSON);
+    }
+    // the host sits in one seat, or in none and runs the room
+    bool bHostSeated = false;
+    for (const Slot &o : g_slots)
+      bHostSeated = bHostSeated || o.nKind == KIND_YOU;
+    if (s.nKind == KIND_YOU || (!bHostSeated && s.nKind != KIND_PERSON)) {
+      // {0} the player's name
+      kinds.insert(kinds.begin(),
+                   PortTextF("{0} (you)", {!s.name.empty() ? s.name : std::string(gLocalPlayerName)}));
+      values.insert(values.begin(), KIND_YOU);
+    }
+  }
+  int nCur = 0;
+  for (size_t k = 0; k < values.size(); ++k)
+    if (values[k] == s.nKind)
+      nCur = static_cast<int>(k);
+  const int nKind = Pulldown("skkind", i, fWidth, kinds, nCur, UseMapSettings() ? PD_OFF : PD_ON);
+  if (UseMapSettings() && i == 0 && WatchOffered())
+    TipOn(Id("skkind", i), PortText("Use Map Settings"),
+          PortText("The map seats the players and runs the game, and expects you in your seat. Watching a game of "
+                   "computers is for melee games."));
+  else if (UseMapSettings())
+    TipOn(Id("skkind", i), PortText("Use Map Settings"), PortText("The map seats the players and runs the game."));
+  else if (i == 0 && WatchOffered())
+    TipOn(Id("skkind", i), PortText("Your seat"),
+          PortText("Play it yourself, or make it a computer and watch: every seat a computer, the whole map shown, with "
+                   "the replay\xe2\x80\x99s controls and speeds up to 16 times Fastest."));
+  else if (RoomMode() != 0)
+    TipOn(Id("skkind", i), PortText("The seat"),
+          PortText("Open: the next person in the room to join takes it. A person seated here goes back to the room "
+                   "when the seat is made a computer, closed or open. The host may give up their own seat to run "
+                   "the room, and take any seat that is not a person's again."));
+  if (nKind >= 0 && values[nKind] != s.nKind) {
+    s.nKind = values[nKind];
+    s.name.clear();
+    s.chip.clear();
+    s.bReady = false;
+    if (s.nKind == KIND_COMPUTER && i != 0)
+      s.nColour = FreeColour(static_cast<size_t>(i));
+    NoteSlots("a slot");
+  }
+}
+
+void RacePick(int i, float fWidth)
+{
+  Slot &s = g_slots[i];
+  const bool bMine = Mine(s);
+  std::vector<int> values;
+  int nComputer = 0;  // the slot's place among the computers
+  for (int k = 1; k < i; ++k)
+    nComputer += g_slots[k].nKind == KIND_COMPUTER;
+  const std::vector<std::string> names = RaceNames(bMine, nComputer < 7, &values);
+  int nCur = static_cast<int>(names.size()) - 1;
+  for (size_t k = 0; k < values.size(); ++k)
+    if (values[k] == s.nRace)
+      nCur = static_cast<int>(k);
+  // a room's people choose their own races; a guest sees the host's computers'
+  const bool bRaceFree = bMine || (s.nKind == KIND_COMPUTER && !UseMapSettings() && !Guest());
+  const int nRace = Pulldown("skrace", i, fWidth, names, nCur, bRaceFree ? PD_ON : PD_OFF);
+  if (nRace >= 0) {
+    s.nRace = values[nRace];
+    if (bMine)
+      g_qwRaceAt = SDL_GetTicks();
+    NoteSlots("a race");
+  }
+  if (!bRaceFree)
+    TipOn(Id("skrace", i),
+          s.nKind == KIND_PERSON ? PortText("Their race")
+          : UseMapSettings()     ? PortText("Use Map Settings")
+                                 : PortText("The host\xe2\x80\x99s"),
+          s.nKind == KIND_PERSON ? PortText("Each person in the room chooses their own race.")
+          : UseMapSettings()     ? PortText("The map gives the computers their races.")
+                                 : PortText("The host chooses the computers\xe2\x80\x99 races."));
+}
+
+void HandicapPick(int i, float fWidth)
+{
+  Slot &s = g_slots[i];
+  const bool bMine = Mine(s);
+  // the handicap (port_handicap.h): each person's their own, the computers' the host's, as in
+  // StarCraft II's lobby
+  const bool bHandicapFree = bMine || (s.nKind == KIND_COMPUTER && !Guest());
+  std::vector<std::string> handicaps;
+  int nHandicapAt = 0;
+  for (int k = 0; k < HandicapChoices(); ++k) {
+    handicaps.push_back(std::to_string(HandicapChoice(k)) + "%");
+    if (HandicapChoice(k) == s.nHandicap)
+      nHandicapAt = k;
+  }
+  const int nHandicap = Pulldown("skhcap", i, fWidth, handicaps, nHandicapAt, bHandicapFree ? PD_ON : PD_OFF);
+  if (nHandicap >= 0 && HandicapChoice(nHandicap) != s.nHandicap) {
+    s.nHandicap = HandicapChoice(nHandicap);
+    if (bMine)
+      g_qwHandicapAt = SDL_GetTicks();
+    NoteSlots("a handicap");
+  }
+  TipOn(Id("skhcap", i),
+        bHandicapFree            ? PortText("Handicap")
+        : s.nKind == KIND_PERSON ? PortText("Their handicap")
+                                 : PortText("The host\xe2\x80\x99s"),
+        bHandicapFree            ? PortText(kHandicapTip)
+        : s.nKind == KIND_PERSON ? PortText("Each person in the room chooses their own handicap.")
+                                 : PortText("The host chooses the computers\xe2\x80\x99 handicaps."));
+}
+
+void LevelPick(int i, float fWidth)
+{
+  Slot &s = g_slots[i];
+  const bool bComputer = !UseMapSettings() && RoomMode() == 0;
+  const int nLevel = Pulldown("sklevel", i, fWidth, LevelNames(), bComputer ? s.nLevel : AI_LEVEL_CLASSIC,
+                              bComputer ? PD_ON : PD_OFF, NULL, NULL, 200);
+  if (nLevel >= 0) {
+    s.nLevel = nLevel;
+    NoteSlots("a computer level");
+  }
+  TipOn(Id("sklevel", i), PortText("Computer level"),
+        UseMapSettings()  ? PortText("Use Map Settings: the map runs its computers.")
+        : RoomMode() != 0 ? PortText("A room\xe2\x80\x99s computers are the original\xe2\x80\x99s own, Classic AI. Other "
+                                     "levels in a room are not available yet.")
+                          : PortText(kLevelTip));
+}
+
+void TeamPick(int i, float fWidth)
+{
+  Slot &s = g_slots[i];
+  // the row's team (lobby.js slotRow's t-team): one of the teams, or a new one
+  std::vector<std::string> teams;
+  std::vector<unsigned> chips;
+  TeamChoices(g_teamNames, &teams, &chips);
+  const int nTeam = Pulldown("skteam", i, fWidth, teams, s.nTeam, PD_ON, &chips[0]);
+  if (nTeam >= 0 && nTeam != s.nTeam) {
+    JoinTeam(static_cast<size_t>(i), nTeam);
+    NoteSlots("a team");
+  }
+}
+
 void SlotRow(int i)
 {
   Slot &s = g_slots[i];
@@ -2226,61 +2520,7 @@ void SlotRow(int i)
   } else if (Guest()) {
     Text(s.nKind == KIND_COMPUTER ? PortText("Computer") : "", UI_FACE_TEXT, Fs(17), 0.0f, kScInkLabel);
   } else {
-    // the host's kinds: a room's seat may be open to its people, or hold one of them, whom
-    // another kind unseats
-    std::vector<std::string> kinds = {PortText("Computer"), PortText("Closed")};
-    std::vector<int> values = {KIND_COMPUTER, KIND_CLOSED};
-    if (i == 0 && WatchOffered()) {
-      // the player plays, or watches with every seat a computer
-      kinds = {PortText("You"), PortText("Computer")};
-      values = {KIND_YOU, KIND_COMPUTER};
-    } else if (RoomMode() != 0) {
-      kinds.insert(kinds.begin(), PortText("Open"));
-      values.insert(values.begin(), KIND_OPEN);
-      if (s.nKind == KIND_PERSON) {
-        kinds.insert(kinds.begin(), s.name);
-        values.insert(values.begin(), KIND_PERSON);
-      }
-      // the host sits in one seat, or in none and runs the room
-      bool bHostSeated = false;
-      for (const Slot &o : g_slots)
-        bHostSeated = bHostSeated || o.nKind == KIND_YOU;
-      if (s.nKind == KIND_YOU || (!bHostSeated && s.nKind != KIND_PERSON)) {
-        // {0} the player's name
-        kinds.insert(kinds.begin(),
-                     PortTextF("{0} (you)", {!s.name.empty() ? s.name : std::string(gLocalPlayerName)}));
-        values.insert(values.begin(), KIND_YOU);
-      }
-    }
-    int nCur = 0;
-    for (size_t k = 0; k < values.size(); ++k)
-      if (values[k] == s.nKind)
-        nCur = static_cast<int>(k);
-    const int nKind = Pulldown("skkind", i, 150, kinds, nCur, UseMapSettings() ? PD_OFF : PD_ON);
-    if (UseMapSettings() && i == 0 && WatchOffered())
-      TipOn(Id("skkind", i), PortText("Use Map Settings"),
-            PortText("The map seats the players and runs the game, and expects you in your seat. Watching a game of "
-                     "computers is for melee games."));
-    else if (UseMapSettings())
-      TipOn(Id("skkind", i), PortText("Use Map Settings"), PortText("The map seats the players and runs the game."));
-    else if (i == 0 && WatchOffered())
-      TipOn(Id("skkind", i), PortText("Your seat"),
-            PortText("Play it yourself, or make it a computer and watch: every seat a computer, the whole map shown, with "
-                     "the replay\xe2\x80\x99s controls and speeds up to 16 times Fastest."));
-    else if (RoomMode() != 0)
-      TipOn(Id("skkind", i), PortText("The seat"),
-            PortText("Open: the next person in the room to join takes it. A person seated here goes back to the room "
-                     "when the seat is made a computer, closed or open. The host may give up their own seat to run "
-                     "the room, and take any seat that is not a person's again."));
-    if (nKind >= 0 && values[nKind] != s.nKind) {
-      s.nKind = values[nKind];
-      s.name.clear();
-      s.chip.clear();
-      s.bReady = false;
-      if (s.nKind == KIND_COMPUTER && i != 0)
-        s.nColour = FreeColour(static_cast<size_t>(i));
-      NoteSlots("a slot");
-    }
+    KindPick(i, 150);
   }
   if (!bSeated) {
     Decl empty;
@@ -2320,56 +2560,8 @@ void SlotRow(int i)
            kScInkMenu);
       Close();
     }
-    std::vector<int> values;
-    int nComputer = 0;  // the slot's place among the computers
-    for (int k = 1; k < i; ++k)
-      nComputer += g_slots[k].nKind == KIND_COMPUTER;
-    const std::vector<std::string> names = RaceNames(bMine, nComputer < 7, &values);
-    int nCur = static_cast<int>(names.size()) - 1;
-    for (size_t k = 0; k < values.size(); ++k)
-      if (values[k] == s.nRace)
-        nCur = static_cast<int>(k);
-    // a room's people choose their own races; a guest sees the host's computers'
-    const bool bRaceFree = bMine || (s.nKind == KIND_COMPUTER && !UseMapSettings() && !Guest());
-    const int nRace = Pulldown("skrace", i, 130, names, nCur, bRaceFree ? PD_ON : PD_OFF);
-    if (nRace >= 0) {
-      s.nRace = values[nRace];
-      if (bMine)
-        g_qwRaceAt = SDL_GetTicks();
-      NoteSlots("a race");
-    }
-    if (!bRaceFree)
-      TipOn(Id("skrace", i),
-            s.nKind == KIND_PERSON ? PortText("Their race")
-            : UseMapSettings()     ? PortText("Use Map Settings")
-                                   : PortText("The host\xe2\x80\x99s"),
-            s.nKind == KIND_PERSON ? PortText("Each person in the room chooses their own race.")
-            : UseMapSettings()     ? PortText("The map gives the computers their races.")
-                                   : PortText("The host chooses the computers\xe2\x80\x99 races."));
-    // the handicap (port_handicap.h): each person's their own, the computers' the host's, as in
-    // StarCraft II's lobby
-    const bool bHandicapFree = bMine || (s.nKind == KIND_COMPUTER && !Guest());
-    std::vector<std::string> handicaps;
-    int nHandicapAt = 0;
-    for (int k = 0; k < HandicapChoices(); ++k) {
-      handicaps.push_back(std::to_string(HandicapChoice(k)) + "%");
-      if (HandicapChoice(k) == s.nHandicap)
-        nHandicapAt = k;
-    }
-    const int nHandicap = Pulldown("skhcap", i, 92, handicaps, nHandicapAt, bHandicapFree ? PD_ON : PD_OFF);
-    if (nHandicap >= 0 && HandicapChoice(nHandicap) != s.nHandicap) {
-      s.nHandicap = HandicapChoice(nHandicap);
-      if (bMine)
-        g_qwHandicapAt = SDL_GetTicks();
-      NoteSlots("a handicap");
-    }
-    TipOn(Id("skhcap", i),
-          bHandicapFree            ? PortText("Handicap")
-          : s.nKind == KIND_PERSON ? PortText("Their handicap")
-                                   : PortText("The host\xe2\x80\x99s"),
-          bHandicapFree            ? PortText(kHandicapTip)
-          : s.nKind == KIND_PERSON ? PortText("Each person in the room chooses their own handicap.")
-                                   : PortText("The host chooses the computers\xe2\x80\x99 handicaps."));
+    RacePick(i, 130);
+    HandicapPick(i, 92);
     if (s.nKind == KIND_PERSON && !bMine) {
       // a room's person: the seat chip (how they play, on what, how far from the host) and
       // Ready, in the level's and personality's place (the design's seat chip)
@@ -2391,18 +2583,7 @@ void SlotRow(int i)
            s.bReady ? kScInkAccept : kLbInkDesc);
       Close();
     } else if (s.nKind == KIND_COMPUTER) {
-      const bool bComputer = !UseMapSettings() && RoomMode() == 0;
-      const int nLevel = Pulldown("sklevel", i, 200, LevelNames(), bComputer ? s.nLevel : AI_LEVEL_CLASSIC,
-                                  bComputer ? PD_ON : PD_OFF, NULL, NULL, 200);
-      if (nLevel >= 0) {
-        s.nLevel = nLevel;
-        NoteSlots("a computer level");
-      }
-      TipOn(Id("sklevel", i), PortText("Computer level"),
-            UseMapSettings()  ? PortText("Use Map Settings: the map runs its computers.")
-            : RoomMode() != 0 ? PortText("A room\xe2\x80\x99s computers are the original\xe2\x80\x99s own, Classic AI. Other "
-                                         "levels in a room are not available yet.")
-                              : PortText(kLevelTip));
+      LevelPick(i, 200);
       PulldownLater("skpers", i, 150, PortText("Its own script"), PortText("Personality"),
                     PortText("How the computer plays: turtle, rusher, expander and the like. Not available yet."));
     } else {
@@ -2412,15 +2593,7 @@ void SlotRow(int i)
       Close();
     }
     if (HasTeams()) {
-      // the row's team (lobby.js slotRow's t-team): one of the teams, or a new one
-      std::vector<std::string> teams;
-      std::vector<unsigned> chips;
-      TeamChoices(g_teamNames, &teams, &chips);
-      const int nTeam = Pulldown("skteam", i, 140, teams, s.nTeam, PD_ON, &chips[0]);
-      if (nTeam >= 0 && nTeam != s.nTeam) {
-        JoinTeam(static_cast<size_t>(i), nTeam);
-        NoteSlots("a team");
-      }
+      TeamPick(i, 140);
     }
     Close();
   }
@@ -2443,6 +2616,72 @@ void DistinctButton(void)
                           "farthest from those already taken; you keep yours. Hotkey: T")
                : PortText("No two colours are close. Gives each player the colour farthest from those already taken; you "
                           "keep yours. Hotkey: T"));
+}
+
+// Every computer's race and level at once, and the teams from the map's starts.
+void AllRacePick(int nComputers, float fWidth)
+{
+  // the computers' race, at once
+  std::vector<int> values;
+  const std::vector<std::string> names = RaceNames(false, true, &values);
+  int nSame = -2;
+  for (size_t i = 0; i < g_slots.size(); ++i)
+    if (g_slots[i].nKind == KIND_COMPUTER)
+      nSame = nSame == -2 ? g_slots[i].nRace : nSame == g_slots[i].nRace ? nSame : -1;
+  int nCur = -1;
+  for (size_t k = 0; k < values.size(); ++k)
+    if (values[k] == nSame)
+      nCur = static_cast<int>(k);
+  const int nAll = Pulldown("skallrace", 0, fWidth, names, nCur, nComputers && !UseMapSettings() ? PD_ON : PD_OFF, NULL,
+                            nCur < 0 ? PortText("Race") : NULL);
+  if (nAll >= 0) {
+    for (size_t i = 0; i < g_slots.size(); ++i)
+      if (g_slots[i].nKind == KIND_COMPUTER)
+        g_slots[i].nRace = values[nAll];
+    NoteSlots("every computer's race");
+  }
+}
+
+void AllLevelPick(int nComputers, float fWidth)
+{
+  // the computers' level, at once
+  int nSameLevel = -2;
+  for (size_t i = 0; i < g_slots.size(); ++i)
+    if (g_slots[i].nKind == KIND_COMPUTER)
+      nSameLevel = nSameLevel == -2 ? g_slots[i].nLevel : nSameLevel == g_slots[i].nLevel ? nSameLevel : -1;
+  const int nAllLevel = Pulldown("skalllevel", 0, fWidth, LevelNames(), nSameLevel < 0 ? -1 : nSameLevel,
+                                 nComputers && !UseMapSettings() ? PD_ON : PD_OFF, NULL,
+                                 nSameLevel < 0 ? PortText("Level") : NULL, 190);
+  if (nAllLevel >= 0) {
+    for (size_t i = 0; i < g_slots.size(); ++i)
+      if (g_slots[i].nKind == KIND_COMPUTER)
+        g_slots[i].nLevel = nAllLevel;
+    NoteSlots("every computer's level");
+  }
+  TipOn(Id("skalllevel", 0), PortText("Every computer\xe2\x80\x99s level"), PortText(kLevelTip));
+}
+
+void QuickPick(float fWidth)
+{
+  // Quick layout (teams.js presets): sets the teams from where the map's starts are, and
+  // each player's start in their team's part; a player's Team list changes it after
+  const std::vector<TeamLayout> &ls = Layouts();
+  std::vector<std::string> items;
+  std::vector<int> which;
+  QuickLayoutChoices(ls, &items, &which);
+  const int nQuick =
+      Pulldown("skquick", 0, fWidth, items, -1, which.empty() ? PD_OFF : PD_ON, NULL, PortText("Quick layout"), 380);
+  if (nQuick >= 0 && nQuick < static_cast<int>(which.size())) {
+    ApplyLayout(which[nQuick]);
+    NoteSlots("a quick layout");
+  }
+  TipOn(Id("skquick"), PortText("Quick layout"),
+        which.empty()
+            ? PortText("This map\xe2\x80\x99s starts could not be read, so no layout can be worked out from them. "
+                       "New Team and each player\xe2\x80\x99s Team list make the teams.")
+            : PortText("Sets the teams from where the map\xe2\x80\x99s starts are: halves of the map, or groups of "
+                       "nearby starts. Each player starts in their team\xe2\x80\x99s part (Start positions: By "
+                       "slot). Move anyone with their Team list after."));
 }
 
 // The bar over the slots (lobby.js tools): the counts, Fill Empty, everyone's settings at
@@ -2529,40 +2768,8 @@ void SlotTools(float fWidth)
   Open(lbl);
   Label(PortText("All computers:"), 15, kLbInkDesc);
   Close();
-  // the computers' race, at once
-  std::vector<int> values;
-  const std::vector<std::string> names = RaceNames(false, true, &values);
-  int nSame = -2;
-  for (size_t i = 0; i < g_slots.size(); ++i)
-    if (g_slots[i].nKind == KIND_COMPUTER)
-      nSame = nSame == -2 ? g_slots[i].nRace : nSame == g_slots[i].nRace ? nSame : -1;
-  int nCur = -1;
-  for (size_t k = 0; k < values.size(); ++k)
-    if (values[k] == nSame)
-      nCur = static_cast<int>(k);
-  const int nAll = Pulldown("skallrace", 0, 130, names, nCur, nComputers && !UseMapSettings() ? PD_ON : PD_OFF, NULL,
-                            nCur < 0 ? PortText("Race") : NULL);
-  if (nAll >= 0) {
-    for (size_t i = 0; i < g_slots.size(); ++i)
-      if (g_slots[i].nKind == KIND_COMPUTER)
-        g_slots[i].nRace = values[nAll];
-    NoteSlots("every computer's race");
-  }
-  // the computers' level, at once
-  int nSameLevel = -2;
-  for (size_t i = 0; i < g_slots.size(); ++i)
-    if (g_slots[i].nKind == KIND_COMPUTER)
-      nSameLevel = nSameLevel == -2 ? g_slots[i].nLevel : nSameLevel == g_slots[i].nLevel ? nSameLevel : -1;
-  const int nAllLevel = Pulldown("skalllevel", 0, 200, LevelNames(), nSameLevel < 0 ? -1 : nSameLevel,
-                                 nComputers && !UseMapSettings() ? PD_ON : PD_OFF, NULL,
-                                 nSameLevel < 0 ? PortText("Level") : NULL, 190);
-  if (nAllLevel >= 0) {
-    for (size_t i = 0; i < g_slots.size(); ++i)
-      if (g_slots[i].nKind == KIND_COMPUTER)
-        g_slots[i].nLevel = nAllLevel;
-    NoteSlots("every computer's level");
-  }
-  TipOn(Id("skalllevel", 0), PortText("Every computer\xe2\x80\x99s level"), PortText(kLevelTip));
+  AllRacePick(nComputers, 130);
+  AllLevelPick(nComputers, 200);
   PulldownLater("skallpers", 0, 150, PortText("Its own script"), PortText("Every computer\xe2\x80\x99s personality"),
                 PortText("How the computers play: turtle, rusher, expander and the like. Not available yet."));
   // the first row's width with the button, every piece at its own width and the label on one line
@@ -2591,25 +2798,8 @@ void SlotTools(float fWidth)
     }
     TipOn(Id("sknewteam"), PortText("New team"),
           PortText("Adds a team; choose it in a player\xe2\x80\x99s Team list to move them to it. Hotkey: N"));
-    // Quick layout (teams.js presets): sets the teams from where the map's starts are, and
-    // each player's start in their team's part; a player's Team list changes it after
+    QuickPick(190);
     const std::vector<TeamLayout> &ls = Layouts();
-    std::vector<std::string> items;
-    std::vector<int> which;
-    QuickLayoutChoices(ls, &items, &which);
-    const int nQuick =
-        Pulldown("skquick", 0, 190, items, -1, which.empty() ? PD_OFF : PD_ON, NULL, PortText("Quick layout"), 380);
-    if (nQuick >= 0 && nQuick < static_cast<int>(which.size())) {
-      ApplyLayout(which[nQuick]);
-      NoteSlots("a quick layout");
-    }
-    TipOn(Id("skquick"), PortText("Quick layout"),
-          which.empty()
-              ? PortText("This map\xe2\x80\x99s starts could not be read, so no layout can be worked out from them. "
-                         "New Team and each player\xe2\x80\x99s Team list make the teams.")
-              : PortText("Sets the teams from where the map\xe2\x80\x99s starts are: halves of the map, or groups of "
-                         "nearby starts. Each player starts in their team\xe2\x80\x99s part (Start positions: By "
-                         "slot). Move anyone with their Team list after."));
     Decl lbl2;
     lbl2.d.layout.padding = Pad(Fs(6), 0, 0, 0);
     Open(lbl2);
@@ -2660,7 +2850,7 @@ void SlotsBox(float x, float y, float w, float h)
   const bool bCompact = Compact();
   const int nSlots = static_cast<int>(g_slots.size());
   const int nMaxFirst = nSlots > g_nSlotShown ? nSlots - g_nSlotShown : 0;
-  g_nSlotFirst += WheelRows(Over(Id("skscroll")), 1);  // its rows are tall
+  g_nSlotFirst += WheelRows(Id("skscroll"), 1);  // its rows are tall
   g_nSlotFirst = g_nSlotFirst < 0 ? 0 : g_nSlotFirst > nMaxFirst ? nMaxFirst : g_nSlotFirst;
   const int nSlotEnd = nSlots < g_nSlotFirst + g_nSlotShown ? nSlots : g_nSlotFirst + g_nSlotShown;
   int nComputers = 0;
@@ -2823,18 +3013,14 @@ void SlotsBox(float x, float y, float w, float h)
 // The game options' rows (LobbyMatchOptionsFrame), in SC2's units.
 const float kOptionHeight = 54;
 
-void Option(const char *pszName, const char *pszId, const std::vector<std::string> &items, int *pnCur,
-            const char *pszNote = NULL)
+// An option's pulldown, fWidth units wide; a guest sees the host's choice.
+void OptionPick(const char *pszName, const char *pszId, const std::vector<std::string> &items, int *pnCur, float fWidth)
 {
-  Open(OptionRow(kOptionHeight));
-  OptionName(pszName, pszNote);
-  // a guest sees the host's choice
-  const int n = Pulldown(pszId, 0, 188, items, *pnCur, Guest() ? PD_LOCKED : PD_ON);
+  const int n = Pulldown(pszId, 0, fWidth, items, *pnCur, Guest() ? PD_LOCKED : PD_ON);
   if (Guest())
     TipOn(Id(pszId), pszName, PortText("The host chooses it."));
   if (n >= 0)
     *pnCur = n;
-  Close();
 }
 
 // What the Mutators tab and the options' word on it read from the set-up.
@@ -2881,6 +3067,155 @@ ModeSetUp ModeOfSetUp(void)
   return s;
 }
 
+// The options' pulldowns, each fWidth units wide.
+const char *SubName(void)
+{
+  return g_types[g_nType].params.bCategory == 0x0F ? PortText("Top vs Bottom") : PortText("Teams");
+}
+
+std::vector<PulldownRow> TypeRows(void)
+{
+  // the game types: the classic ones, then a mod's with the mod it comes from at its right, then
+  // Hyperion's own, each greyed with the reason where this game cannot be played in its mode
+  std::vector<PulldownRow> types;
+  for (const GameType &gt : g_types) {
+    PulldownRow row;
+    row.text = gt.name;
+    if (!gt.mode.empty()) {
+      // {0} the mod the mode comes from
+      if (!gt.bOwnMode)
+        row.note = gt.tag.empty() ? std::string(PortText("from a mod")) : PortTextF("from {0} mod", {gt.tag});
+      row.title = gt.name;
+      row.tip = gt.about.empty() ? gt.line : gt.about;
+      row.why = ModesWhyNot(gt.mode, SeatedCount(), ModeEnemySeated());
+    }
+    types.push_back(row);
+  }
+  return types;
+}
+
+void TypePick(float fWidth)
+{
+  const int nPick = PulldownRows("sktype", 0, fWidth, TypeRows(), g_nType, Guest() ? PD_LOCKED : PD_ON, 330);
+  if (Guest())
+    TipOn(Id("sktype"), PortText("Game type"), PortText("The host chooses it."));
+  else if (ModesAny())
+    TipOn(Id("sktype"), PortText("Game type"),
+          PortText("The classic types, then one for every mode a mod brings: a mode changes what the game does, how it "
+                   "is won and what comes at you, and its own settings appear here under the type."));
+  if (nPick >= 0 && nPick != g_nType) {
+    g_nType = nPick;
+    ListSubs();
+    ModeFromType();
+  }
+}
+
+void SubPick(float fWidth)
+{
+  std::vector<std::string> subs;
+  for (const GameType &gt : g_subs)
+    subs.push_back(gt.name);
+  OptionPick(SubName(), "sksub", subs, &g_nSub, fWidth);
+}
+
+void SpeedPick(float fWidth)
+{
+  std::vector<std::string> speeds;
+  for (int k = 0; k < 7; ++k)
+    speeds.push_back(PortText(kSpeeds[k]));
+  int nCur = g_nSpeed;
+  if (Watching()) {
+    // a watched game plays as a replay, which goes past Fastest
+    for (int m = 2; m <= 16; m *= 2)
+      speeds.push_back(PortTextF("Fastest \xc3\x97{0}", {std::to_string(m)}));
+    for (int m = g_nWatchMul; g_nSpeed == 6 && m > 1; m /= 2)
+      ++nCur;
+  }
+  OptionPick(PortText("Game speed"), "skspeed", speeds, &nCur, fWidth);
+  g_nSpeed = nCur < 7 ? nCur : 6;
+  if (Watching())
+    g_nWatchMul = nCur < 7 ? 1 : 1 << (nCur - 6);
+}
+
+void RulesPick(float fWidth)
+{
+  // the rules: either, unless the game is past the original's limits or a mod brings its own data
+  const std::string forced = ForcedWhy(false);
+  const std::vector<std::string> rules = {PortText("Classic"), "Hyperion"};
+  // a guest's shows the host's choice; Classic takes the Movement back to classic's
+  const int nRule = Pulldown("skrules", 0, fWidth, rules, HyperionRules() ? 1 : 0,
+                             forced.empty() && !Guest() ? PD_ON : PD_LOCKED);
+  if (nRule >= 0) {
+    g_nRules = nRule;
+    if (nRule == 0)
+      g_nMovement = -1;
+  }
+  if (Guest())
+    TipOn(Id("skrules"), PortText("Rule set"),
+          PortText("The host chooses the rules the room\xe2\x80\x99s match plays by."));
+  else if (forced.empty())
+    TipOn(Id("skrules"), PortText("Rule set"),
+          PortText("Classic plays as the original does, to the frame, and moves units as it does. Hyperion has the "
+                   "improvements. The replay keeps the choice."));
+  else
+    // {0} why the game must play by Hyperion's rules
+    TipOn(Id("skrules"), PortText("Hyperion rules, required"),
+          Keep(PortTextF("Because of {0}. The original never had such games, so there is nothing to match.", {forced})));
+}
+
+void MovePick(float fWidth)
+{
+  const std::vector<std::string> moves = {PortText("Classic"), PortText("Hyperion pathing"), PortText("Formations"),
+                                          PortText("Pathing and formations")};
+  const bool bManyMove = g_slots.size() > 8;
+  const int nMove = Pulldown("skmove", 0, fWidth, moves, MovementNow(), Guest() ? PD_LOCKED : PD_ON);
+  if (nMove >= 0)
+    g_nMovement = nMove | (bManyMove ? MOVEMENT_FORMATIONS : 0);
+  if (Guest())
+    TipOn(Id("skmove"), PortText("Movement"), PortText("The host chooses how units move."));
+  else
+    TipOn(Id("skmove"), PortText("Movement"),
+          bManyMove ? PortText("Hyperion pathing: a pathfinder of Hyperion\xe2\x80\x99s own for crowds. Formations: a group sent "
+                               "to a point marches at its slowest unit\xe2\x80\x99s pace and stands in a block there. A game of "
+                               "more than 8 players always has formations. Either plays by Hyperion\xe2\x80\x99s rules.")
+                    : PortText("Classic: as the original. Hyperion pathing: a pathfinder of Hyperion\xe2\x80\x99s own for "
+                               "crowds. Formations: a group sent to a point marches at its slowest unit\xe2\x80\x99s pace and "
+                               "stands in a block there. Either plays by Hyperion\xe2\x80\x99s rules; the replay keeps the "
+                               "choice."));
+}
+
+void StartsPick(float fWidth)
+{
+  if (StartsOffered() && StartsKnown()) {
+    const std::vector<std::string> starts = {PortText("Random"), PortText("By slot")};
+    const int nStarts = Pulldown("skstarts", 0, fWidth, starts, g_nStartsBy);
+    if (nStarts >= 0)
+      g_nStartsBy = nStarts;
+    TipOn(Id("skstarts"), PortText("Start positions"),
+          PortText("Random: the original draws each player a start. By slot: each player starts where the map\xe2\x80\x99s "
+                   "picture shows their number. Either plays by the original\xe2\x80\x99s rules."));
+  } else {
+    PulldownLater("skstarts", 0, fWidth, UseMapSettings() ? PortText("The map\xe2\x80\x99s") : PortText("Random"),
+                  PortText("Start positions"),
+                  UseMapSettings()
+                      ? PortText("The map places the players.")
+                      : PortText("This game type draws the starts at random. Choosing them is not available for it."));
+  }
+}
+
+void ColoursPick(float fWidth)
+{
+  const std::vector<std::string> by = {PortText("By player"), PortText("By team")};
+  const int nBy = Pulldown("skcolourby", 0, fWidth, by, g_nColourBy);
+  if (nBy >= 0) {
+    g_nColourBy = nBy;
+    TeamsChanged();
+  }
+  TipOn(Id("skcolourby"), PortText("Colours"),
+        PortText("By player: each player\xe2\x80\x99s own colour. By team: each team in shades of one colour, so a team "
+                 "reads at a glance."));
+}
+
 // The options, h high; with bSummary, the mode and the mutators in a word at their foot (a set-up
 // with no box of the host's under them).
 void NoteMutators(void);
@@ -2902,12 +3237,13 @@ void OptionsBox(float x, float y, float h, bool bSummary)
   // a mod's game type puts a card of what its mode has changed under the Game type row, which
   // can take the column past its height: everything under the title scrolls together
   const bool bMode = ModesChosen(g_mode);
-  if (bMode) {
+  const bool bScroll = bMode || UiZoomNow() > 1.0f;  // nor is it that high on a small screen
+  if (bScroll) {
     Decl scroll = Box("skoptsclip");
     scroll.d.layout.sizing.width = Grow();
     scroll.d.layout.sizing.height = Grow();
     scroll.d.clip.vertical = true;
-    g_fOpts += WheelPixels(Over(scroll.d.id), Sc(90));
+    g_fOpts += WheelPixels(scroll.d.id, Sc(90));
     g_fOpts = SDL_clamp(g_fOpts, 0.0f, g_fOptsMax);
     scroll.d.clip.childOffset.y = -g_fOpts;
     Open(scroll);
@@ -2917,39 +3253,13 @@ void OptionsBox(float x, float y, float h, bool bSummary)
     inner.d.layout.childGap = Gap(Fs(4));
     Open(inner);
   }
-  // the game types: the classic ones, then a mod's, each with the mod it comes from at its right
-  // and greyed with the reason where this game cannot be played in its mode
   const ModeSetUp modeUp = ModeOfSetUp();
-  std::vector<PulldownRow> types;
-  for (const GameType &gt : g_types) {
-    PulldownRow row;
-    row.text = gt.name;
-    if (!gt.mode.empty()) {
-      // {0} the mod the mode comes from
-      row.note = gt.tag.empty() ? std::string(PortText("from a mod")) : PortTextF("from {0} mod", {gt.tag});
-      row.title = gt.name;
-      row.tip = gt.about.empty() ? gt.line : gt.about;
-      row.why = ModesWhyNot(gt.mode, SeatedCount(), ModeEnemySeated());
-    }
-    types.push_back(row);
-  }
   Open(OptionRow(kOptionHeight));
   OptionName(PortText("Game type"),
              Watching() && g_types[g_nType].params.bCategory == 2 && FreeForAll() >= 0
                  ? PortText("Free For All while you watch")
                  : NULL);
-  const int nPick = PulldownRows("sktype", 0, 188, types, g_nType, Guest() ? PD_LOCKED : PD_ON, 330);
-  if (Guest())
-    TipOn(Id("sktype"), PortText("Game type"), PortText("The host chooses it."));
-  else if (ModesAny())
-    TipOn(Id("sktype"), PortText("Game type"),
-          PortText("The classic types, then one for every mode a mod brings: a mode changes what the game does, how it "
-                   "is won and what comes at you, and its own settings appear here under the type."));
-  if (nPick >= 0 && nPick != g_nType) {
-    g_nType = nPick;
-    ListSubs();
-    ModeFromType();
-  }
+  TypePick(188);
   Close();
   // what the mode has changed, and the way to its own tab (port_front_modes.h)
   if (bMode && ModesSummary(modeUp))
@@ -2960,88 +3270,42 @@ void OptionsBox(float x, float y, float h, bool bSummary)
                    "Quick layout sets the teams from the map\xe2\x80\x99s starts; New Team and each player\xe2\x80\x99s Team "
                    "list change them. Plays by Hyperion\xe2\x80\x99s rules."));
   if (!g_subs.empty()) {
-    std::vector<std::string> subs;
-    for (const GameType &gt : g_subs)
-      subs.push_back(gt.name);
-    Option(g_types[g_nType].params.bCategory == 0x0F ? PortText("Top vs Bottom") : PortText("Teams"), "sksub", subs,
-           &g_nSub);
+    Open(OptionRow(kOptionHeight));
+    OptionName(SubName(), NULL);
+    SubPick(188);
+    Close();
   }
-  std::vector<std::string> speeds;
-  for (int k = 0; k < 7; ++k)
-    speeds.push_back(PortText(kSpeeds[k]));
-  if (Watching()) {
-    // a watched game plays as a replay, which goes past Fastest
-    for (int m = 2; m <= 16; m *= 2)
-      speeds.push_back(PortTextF("Fastest \xc3\x97{0}", {std::to_string(m)}));
-    int nCur = g_nSpeed;
-    for (int m = g_nWatchMul; g_nSpeed == 6 && m > 1; m /= 2)
-      ++nCur;
-    Option(PortText("Game speed"), "skspeed", speeds, &nCur);
-    g_nSpeed = nCur < 7 ? nCur : 6;
-    g_nWatchMul = nCur < 7 ? 1 : 1 << (nCur - 6);
-  } else {
-    Option(PortText("Game speed"), "skspeed", speeds, &g_nSpeed);
-  }
+  Open(OptionRow(kOptionHeight));
+  OptionName(PortText("Game speed"), NULL);
+  SpeedPick(188);
+  Close();
 
-  // the rules: either, unless the game is past 1.17's limits or a mod brings its own data
-  const std::string forced = ForcedWhy();
   Open(OptionRow(kOptionHeight));
   // a mode that changes what the game computes holds the rules at Hyperion's, and the row says so
   OptionName(PortText("Rules"), bMode ? ModesRulesNote(g_mode) : std::string());
-  const std::vector<std::string> rules = {PortText("Classic"), "Hyperion"};
-  // a guest's shows the host's choice
-  const int nRule = Pulldown("skrules", 0, 188, rules, forced.empty() ? (g_nRules == 1 ? 1 : 0) : 1,
-                             forced.empty() && !Guest() ? PD_ON : PD_LOCKED);
-  if (nRule >= 0)
-    g_nRules = nRule;
-  if (Guest())
-    TipOn(Id("skrules"), PortText("Rule set"),
-          PortText("The host chooses the rules the room\xe2\x80\x99s match plays by."));
-  else if (forced.empty())
-    TipOn(Id("skrules"), PortText("Rule set"),
-          PortText("Classic plays as the original does, to the frame. Hyperion has the improvements, starting with pathing. The "
-                   "replay keeps the choice."));
-  else
-    // {0} why the game must play by Hyperion's rules
-    TipOn(Id("skrules"), PortText("Hyperion rules, required"),
-          Keep(PortTextF("Because of {0}. The original never had such games, so there is nothing to match.", {forced})));
+  RulesPick(188);
+  Close();
+
+  // how units move: classic's, or Hyperion's pathing or formations or both; formations are
+  // every game's past 8 players
+  Open(OptionRow(kOptionHeight));
+  OptionName(PortText("Movement"), NULL);
+  MovePick(188);
   Close();
 
   Open(OptionRow(kOptionHeight));
   OptionName(PortText("Start positions"), UseMapSettings() ? PortText("The map sets them") : NULL);
-  if (StartsOffered() && StartsKnown()) {
-    const std::vector<std::string> starts = {PortText("Random"), PortText("By slot")};
-    const int nStarts = Pulldown("skstarts", 0, 188, starts, g_nStartsBy);
-    if (nStarts >= 0)
-      g_nStartsBy = nStarts;
-    TipOn(Id("skstarts"), PortText("Start positions"),
-          PortText("Random: the original draws each player a start. By slot: each player starts where the map\xe2\x80\x99s "
-                   "picture shows their number. Either plays by the original\xe2\x80\x99s rules."));
-  } else {
-    PulldownLater("skstarts", 0, 188, UseMapSettings() ? PortText("The map\xe2\x80\x99s") : PortText("Random"),
-                  PortText("Start positions"),
-                  UseMapSettings()
-                      ? PortText("The map places the players.")
-                      : PortText("This game type draws the starts at random. Choosing them is not available for it."));
-  }
+  StartsPick(188);
   Close();
 
   if (TeamsOffered()) {
     Open(OptionRow(kOptionHeight));
     OptionName(PortText("Colours"), NULL);
-    const std::vector<std::string> by = {PortText("By player"), PortText("By team")};
-    const int nBy = Pulldown("skcolourby", 0, 188, by, g_nColourBy);
-    if (nBy >= 0) {
-      g_nColourBy = nBy;
-      TeamsChanged();
-    }
-    TipOn(Id("skcolourby"), PortText("Colours"),
-          PortText("By player: each player\xe2\x80\x99s own colour. By team: each team in shades of one colour, so a team "
-                   "reads at a glance."));
+    ColoursPick(188);
     Close();
   }
 
-  if (bMode) {
+  if (bScroll) {
     Close();  // the column
     Close();  // its clipping box
     // how far it scrolls, from this frame's layout for the next
@@ -3137,6 +3401,27 @@ void NoteMode(void)
            g_mode.settings.empty() ? "" : " ", g_mode.settings.c_str(), g_mode.seed);
 }
 
+// The set-up's frame, in pixels, and whether it is laid out for a small screen (MenuZoom): with no
+// column for the map, so that the rest can be drawn larger.
+float g_fPanelW, g_fPanelH;
+
+bool SmallSetUp(void)
+{
+  return UiZoomNow() > 1.0f;
+}
+
+// The larger size the set-up has room for: the players' rows are 1,210 units wide with teams and
+// 1,060 without, beside the options' 438. A room's or the trainer's set-up has a box of its own
+// under the options, which leaves no room for a larger one.
+float SetUpZoom(void)
+{
+  if (g_pHost != NULL && g_pHost->pfnBox != NULL)
+    return 1.0f;
+  const float fNeeds = 13 + (HasTeams() ? 1210 : 1060) + 10 + 438 + 34;
+  const float fRoom = g_fPanelW / (Sc(1) / UiZoomNow());
+  return SDL_clamp(fRoom / fNeeds, 1.0f, UiZoomNow());
+}
+
 void SetupStep(void)
 {
   if (g_map.name.empty()) {
@@ -3151,15 +3436,16 @@ void SetupStep(void)
     FirstTeams();
     NoteSlots("Team Match");
   }
-  const float fW = (UiWidth() - 2 * Sc(58)) / Sc(1), fH = (UiHeight() - Sc(132) - Sc(78)) / Sc(1);
+  const float fW = g_fPanelW / Sc(1), fH = g_fPanelH / Sc(1);
   // the map's column narrows, to 300 at the least, where the slots would be narrower than a
   // computer's row in a team game, 1,210 with the colour kSwatchW wide (the user, 2026-10-26: at
   // 16:9 the rows ran under the options; the map can be enlarged)
-  const float fInfoW = fmaxf(300, fminf(425, fW - 34 - 10 - 438 - 10 - 13 - 1210));
-  const float fInfoX = fW - 34 - fInfoW, fOptsX = fInfoX - 10 - 438;
+  const bool bSmall = SmallSetUp();
+  const float fInfoW = bSmall ? 425 : fmaxf(300, fminf(425, fW - 34 - 10 - 438 - 10 - 13 - 1210));
+  const float fInfoX = fW - 34 - fInfoW, fOptsX = bSmall ? fW - 34 - 438 : fInfoX - 10 - 438;
   const float fFootY = fH - 33 - 52;
 
-  // the header: the map, the line under it, a note, and the map's buttons
+  // the header: the map, the line under it or a note, and the map's buttons
   Decl head = At("skhead", 40, 22, fW - 40 - (g_pHost != NULL ? 1040 : 500), 0);
   head.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
   head.d.layout.childGap = Gap(Fs(2));
@@ -3175,9 +3461,11 @@ void SetupStep(void)
                            gameName + kDot + PortTextF("{0} starts", {std::to_string(g_slots.size())}) + kDot +
                            std::to_string(g_map.w) + " \xc3\x97 " + std::to_string(g_map.h) + kDot +
                            PortText(kTilesets[g_map.tileset & 7]) + kDot + MapKind(g_map.file);
-  Text(Keep(line), UI_FACE_TEXT, Fs(17), 0.0f, kLbInkInfo);
-  if (!g_note.empty())
-    Text(Keep(g_note), UI_FACE_TEXT, Fs(15), 0.0f, kScInkAccept);
+  // a note takes the line's place: there is no room for a third over the boxes
+  if (g_note.empty())
+    Text(Keep(line), UI_FACE_TEXT, Fs(17), 0.0f, kLbInkInfo);
+  else
+    Text(Keep(g_note), UI_FACE_TEXT, Fs(17), 0.0f, kScInkAccept);
   Close();
   Decl hb = Floating("skheadbtns", 0, -Sc(34), Sc(32), 21, CLAY_ATTACH_POINT_RIGHT_TOP, CLAY_ATTACH_POINT_RIGHT_TOP);
   hb.d.layout.childGap = Gap(Fs(8));
@@ -3188,21 +3476,34 @@ void SetupStep(void)
   game.d.layout.sizing.width = Fixed(Sc(240));
   game.d.layout.sizing.height = Fixed(Sc(40));
   const std::string button = bModData ? PortTextF("Mod: {0}", {ModDataName()}) : PortTextF("Game: {0}", {pszBase});
-  ScMini(game, Keep(button), 'E', false);
+  const bool bGame = ScMini(game, Keep(button), 'E', GameChoosable());
   if (bModData) {
     TipOn(Id("skgame"), PortText("The game"),
           Keep(PortTextF("{0}, a mod on {1}: its units, weapons and rules are in every game started here. The Mods "
                          "screen chooses another mod, or the original game.",
                          {ModDataName(), pszBase})));
-  } else {
+  } else if (Guest()) {
+    TipOn(Id("skgame"), PortText("The game"), PortText("The host chooses StarCraft or Brood War."));
+  } else if (ModesChosen(g_mode)) {
+    // {0} the game mode's name
     TipOn(Id("skgame"), PortText("The game"),
-          PortText("StarCraft, Brood War or a mod built on one, chosen for each game: it sets the races, the maps and the "
-                   "rules. For now it is the one Hyperion started in; choosing it here is not available yet."));
+          Keep(PortTextF("{0} is played with Brood War\xe2\x80\x99s units.", {ModesChosenName(g_mode)})));
+  } else if (GameChoosable()) {
+    TipOn(Id("skgame"), PortText("The game"),
+          PortText("Changes between StarCraft and Brood War: the units, the rules and the maps of the one shown. Hotkey: E"));
   }
   Decl change = Box("skchange");
   change.d.layout.sizing.width = Fixed(Sc(200));
   change.d.layout.sizing.height = Fixed(Sc(40));
-  const bool bChange = ScMini(change, PortText("Change Map"), 'A', !Guest());
+  const bool bChange = ScMini(PadOn(change, PAD_NORTH), PortText("Change Map"), 'A', !Guest());
+  if (bSmall) {
+    // the map's column gave its room to the players: the map itself is a press away
+    Decl big = Box("skbigmap");
+    big.d.layout.sizing.width = Fixed(Sc(160));
+    big.d.layout.sizing.height = Fixed(Sc(40));
+    if (ScMini(big, PortText("The map"), 0))
+      g_bEnlarge = true;
+  }
   if (Guest())
     TipOn(Id("skchange"), PortText("The map"), PortText("The host chooses the map."));
   Close();
@@ -3210,12 +3511,23 @@ void SetupStep(void)
   // The right column is tabs (the design's take A2, 2026-10-26): Game Options with the map and
   // Mutators, each taking the column. A host's own box (a room's, the trainer's) stays under the
   // options and the map; with none, the options say at their foot which mutators are on.
-  SlotsBox(13, 93, fOptsX - 10 - 13, fFootY - 10 - 93);
-  const float fColTop = 93 + 46, fBottom = fFootY - 10, fColW = 438 + 10 + fInfoW;
+  const float fColTop = 93 + 46, fBottom = fFootY - 10, fColW = bSmall ? 438 : 438 + 10 + fInfoW;
   const bool bShared = g_pHost != NULL && g_pHost->pfnBox != NULL;
   const float fBoxH = bShared ? 462 : fBottom - fColTop;
   const MutatorsSetUp setUp = MutatorsOfSetUp();
-  if (g_nView == 2 && ModesChosen(g_mode)) {
+  // on a small screen the other tabs have the players' room too
+  const bool bWide = bSmall && (g_nView == 1 || (g_nView == 2 && ModesChosen(g_mode)));
+  if (!bWide)
+    SlotsBox(13, 93, fOptsX - 10 - 13, fBottom - 93);
+  if (bWide && g_nView == 1) {
+    if (MutatorsTab(13, fColTop, fW - 47, fBottom - fColTop, setUp))
+      NoteMutators();
+  } else if (bWide) {
+    const ModeSetUp mode = ModeOfSetUp();
+    if (ModesTab(13, fColTop, fInfoX - 10 - 13, fBottom - fColTop, mode))
+      NoteMode();
+    ModesTabBox(fInfoX, fColTop, fInfoW, fBottom - fColTop, mode);
+  } else if (g_nView == 2 && ModesChosen(g_mode)) {
     // the mode's own tab, in the options' place, with the map and the setting briefed beside it
     const ModeSetUp mode = ModeOfSetUp();
     if (ModesTab(fOptsX, fColTop, 438, fBottom - fColTop, mode))
@@ -3225,8 +3537,10 @@ void SetupStep(void)
     if (MutatorsTab(fOptsX, fColTop, fColW, fBottom - fColTop, setUp))
       NoteMutators();
   } else {
-    OptionsBox(fOptsX, fColTop, fBoxH, !bShared);
-    InfoBox(fInfoX, fColTop, fInfoW, fBoxH);
+    // on a small screen the options have the room of the mutators' word, which their tab gives too
+    OptionsBox(fOptsX, fColTop, fBoxH, !bShared && !bSmall);
+    if (!bSmall)
+      InfoBox(fInfoX, fColTop, fInfoW, fBoxH);
     if (bShared) {
       const float fBoxY = fColTop + fBoxH + 6;
       g_pHost->pfnBox(fOptsX, fBoxY, fColW, fBottom - fBoxY);
@@ -3235,26 +3549,26 @@ void SetupStep(void)
   // the tabs after the boxes, so they draw over the boxes' rims; the mode's own is there while a
   // mod's mode is the game type
   const PortModeDecl *pModeTab = ModesChosen(g_mode) ? PortModeFind(g_mode.id) : NULL;
-  const int nView = MutatorsViewTabs(fOptsX, 93, fColW, g_nView, g_mut, NULL, NULL,
+  const int nView = MutatorsViewTabs(fOptsX, 93, bSmall ? fColW + 22 : fColW, g_nView, g_mut, NULL, NULL,
                                      pModeTab != NULL ? ModesTypeName(g_mode) : NULL,
-                                     pModeTab != NULL ? pModeTab->typeTag.c_str() : NULL,
+                                     pModeTab != NULL && !pModeTab->bOwn ? pModeTab->typeTag.c_str() : NULL,
                                      pModeTab != NULL ? ModesChanged(ModeOfSetUp()) : 0);
   if (nView >= 0)
     g_nView = nView;
 
   // the foot: Start Game, Back, and the rules the game plays by
-  const float fStartW = g_pHost != NULL ? 320 : 250;  // the host's label may be longer
+  const float fStartW = g_pHost != NULL ? 320 : 290;  // the host's label may be longer
   Decl start = At("skstart", 40, fFootY, fStartW, 52);
   const char *pszStart = g_pHost == NULL             ? PT_("Start Game")
                          : g_pHost->pfnStartLabel != NULL ? g_pHost->pfnStartLabel()
                                                           : g_pHost->pszStart;
   const bool bStart = ScButton(start, PortText(pszStart), 'G', true);
-  Decl back = At("skback2", 40 + fStartW + 6, fFootY, 250, 52);
-  const bool bBack = ScButton(back, Guest() ? PortText("Leave") : PortText("Back"), 'B', false);
+  Decl back = At("skback2", 40 + fStartW + 6, fFootY, 290, 52);
+  const bool bBack = ScButton(PadOn(back, PAD_EAST), Guest() ? PortText("Leave") : PortText("Back"), 'B', false);
   // the rules' mark, only where a choice requires Hyperion's (a mod, a team game, a computer
   // level, mutators): its name alone, the reason in its tip. The rules chosen in Game Options,
   // Classic's or the default Hyperion's, leave the place empty (the user, 2026-10-26)
-  const float fRulesX = 40 + fStartW + 250 + 6 + 24;
+  const float fRulesX = 40 + fStartW + 290 + 6 + 24;
   const std::string forced = ForcedWhy();
   if (!forced.empty()) {
     const bool bMod = ModDataId()[0] != '\0';
@@ -3334,7 +3648,7 @@ void EnlargeDialog(void)
   Decl close = Box("skbigclose");
   close.d.layout.sizing.width = Fixed(Sc(250));
   close.d.layout.sizing.height = Fixed(Sc(52));
-  const bool bClose = ScButton(close, PortText("Close"), 'C', false);
+  const bool bClose = ScButton(PadOn(close, PAD_EAST), PortText("Close"), 'C', false);
   Close();
   Close();  // the dialog
   if (bClose || bOut)
@@ -3387,35 +3701,9 @@ void SkirmishOpen(int nSpeed, const SkirmishHost *pHost)
   const std::string typeWas = nSubHeld >= 0 ? typeHeld
                               : g_nType < static_cast<int>(g_types.size()) ? g_types[g_nType].name
                                                                           : std::string();
-  const int nSubWas = nSubHeld >= 0 ? nSubHeld : g_nSub;
-  g_types.clear();
-  IterateMainTemplates(AddType);
-  // Team Match after Free For All, on its template: every player for themselves until the
-  // teams ally them (port_teams.h)
-  for (size_t i = 0; i < g_types.size(); ++i)
-    if (g_types[i].params.bCategory == 3) {
-      GameType t = g_types[i];
-      t.name = "Team Match";
-      t.bTeamMatch = true;
-      g_types.insert(g_types.begin() + static_cast<std::ptrdiff_t>(i) + 1, t);
-      break;
-    }
-  // a room's game is made in 1.17's own lobby, which seats Melee and Free For All as it is
-  // told to (port_lanlobby.cpp); the others wait for their own seating
-  if (pHost != NULL && pHost->nRoom != 0)
-    for (size_t i = g_types.size(); i-- > 0;)
-      if (g_types[i].bTeamMatch || (g_types[i].params.bCategory != 2 && g_types[i].params.bCategory != 3))
-        g_types.erase(g_types.begin() + static_cast<std::ptrdiff_t>(i));
-  // then a mod's game types: one for every mode installed, each on Melee's template, which is
-  // the game a mode's rules are laid over (port_front_modes.h)
-  AddModeTypes();
-  g_nType = 0;
-  for (size_t i = 0; i < g_types.size(); ++i)
-    if (typeWas.empty() ? g_types[i].params.bCategory == 2 : g_types[i].name == typeWas)
-      g_nType = static_cast<int>(i);
-  ListSubs();
-  if (nSubWas < static_cast<int>(g_subs.size()))
-    g_nSub = nSubWas;
+  // the menus around this screen leave the flag as the other games of the run had it
+  gbIsExpansion = IsBroodwar() && !(g_bStarCraft && ModDataId()[0] == '\0') ? 1 : 0;
+  ListTypes(typeWas, nSubHeld >= 0 ? nSubHeld : g_nSub);
   // the mode read before the list was made takes its own entry in it
   TypeFromMode();
   // 1.17's list is made again (a game empties it). The screen comes back on the set-up after a
@@ -3571,6 +3859,8 @@ bool SkirmishRoomNow(SkirmishRoomSetUp *pOut)
     r.seats.push_back(seat);
   }
   r.bHyperion = HyperionRules();
+  r.nMovement = MovementNow();
+  r.bExpansion = gbIsExpansion != 0;
   r.mut = g_mut;
   // the game mode the match is played in, every seat's alike (port_front_modes.h)
   ModeRead();
@@ -3632,6 +3922,13 @@ void SkirmishGuestSetUp(const SkirmishRoomSetUp &r)
 {
   if (!Guest())
     return;
+  // the host's choice of the two games, before the map is read
+  if ((gbIsExpansion != 0) != (r.bExpansion && IsBroodwar())) {
+    g_bStarCraft = !r.bExpansion;
+    gbIsExpansion = r.bExpansion && IsBroodwar() ? 1 : 0;
+    ListTypes(r.type, g_nSub);
+    g_pic.of.clear();
+  }
   if (g_map.name != r.map || g_slots.size() != r.seats.size()) {
     g_map = MapInfo();
     g_map.name = r.map;
@@ -3665,6 +3962,7 @@ void SkirmishGuestSetUp(const SkirmishRoomSetUp &r)
     }
   g_nSpeed = r.nSpeed >= 0 && r.nSpeed <= 6 ? r.nSpeed : 6;
   g_nRules = r.bHyperion ? 1 : 0;
+  g_nMovement = r.nMovement;
   g_mut = r.mut;
   g_mut.nUnits = 0;  // the set-up asks for no unit limit, so one kept from before is dropped
   // the host's mode, which the guest's set-up shows and does not change; read here rather than
@@ -3685,15 +3983,25 @@ void SkirmishGuestSetUp(const SkirmishRoomSetUp &r)
   SkirmishRoomSeats(r.seats);
 }
 
+namespace {
+void FullScreen(void);
+}
+
 void SkirmishScreen(void)
 {
   MapPreviewFrame();
+  if (FullMenus() && g_pHost == NULL) {
+    FullScreen();
+    return;
+  }
   Decl panel = Box("skpanel");
   panel.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
   // the design's frame (lobby.css .lb-frame): 58 units in, 132 down, ending 78 above the
   // foot so the taskbar stays clear
-  panel.d.layout.sizing.width = Fixed(UiWidth() - 2 * Sc(58));
-  panel.d.layout.sizing.height = Fixed(UiHeight() - Sc(132) - Sc(78));
+  g_fPanelW = UiWidth() - 2 * Sc(58);
+  g_fPanelH = UiHeight() - Sc(132) - Sc(78);
+  panel.d.layout.sizing.width = Fixed(g_fPanelW);
+  panel.d.layout.sizing.height = Fixed(g_fPanelH);
   if (g_nStep == STEP_MAPS) {
     panel.d.layout.padding = Pad(Fs(40), Fs(34), Fs(26), Fs(33));
     panel.d.layout.childGap = Gap(Fs(12));
@@ -3705,10 +4013,14 @@ void SkirmishScreen(void)
   static UiCustom frame = {0.0f, DrawScFrame, NULL};
   panel.d.custom.customData = &frame;
   Open(panel);
-  if (g_nStep == STEP_MAPS)
+  const float fZoom = UiZoomNow();
+  if (g_nStep == STEP_MAPS) {
     MapStep();
-  else
+  } else {
+    UiZoom(SetUpZoom());
     SetupStep();
+    UiZoom(fZoom);
+  }
   Close();
   if (g_nStep == STEP_SETUP && g_bBrowse)
     ChangeMapDialog();
@@ -3716,6 +4028,681 @@ void SkirmishScreen(void)
     EnlargeDialog();
   DrawTip();
   PulldownCloseOutside();
+}
+
+// ---------------------------------------------------------------------------
+// The set-up on a device (port_frontdevice.h), in its units: the players and the options side by side
+// with doors to the mode and the mutators, the list of maps, and what goes on a second screen.
+
+namespace {
+
+bool FullSetUp(void) { return FullMenus() && g_pHost == NULL; }
+
+// The mutators' and the mode's windows' choices as they were opened, for Cancel.
+MutatorSet g_mutWas;
+PortModeChoice g_modeWas;
+
+void ViewOpen(int nView)
+{
+  g_nView = nView;
+  g_mutWas = g_mut;
+  g_modeWas = g_mode;
+  g_lbOpen.clear();
+}
+
+void ViewCancel(void)
+{
+  if (g_nView == 1)
+    g_mut = g_mutWas;
+  else
+    g_mode = g_modeWas;
+  g_nView = 0;
+  g_lbOpen.clear();
+}
+
+// A row's colour, a square 72 units a side.
+template <class DRAW> void FullSwatch(DRAW draw, float x, float y)
+{
+  Decl d = Floating(NULL, 0, Sc(x), Sc(y), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  Open(d);
+  {
+    const FullUnits units(2.0f);
+    draw();
+  }
+  Close();
+}
+
+void FullSlot(int i, float y, float w, float h)
+{
+  Slot &s = g_slots[i];
+  const bool bTeams = HasTeams(), bSeated = Seated(s);
+  Decl ground = Floating("skslot", i, Sc(14), Sc(y), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  ground.d.layout.sizing.width = Fixed(Sc(w));
+  ground.d.layout.sizing.height = Fixed(Sc(h));
+  ground.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  ground.d.custom.customData = Custom(DrawFullRow, kScTab);
+  Open(ground);
+  Close();
+  Decl num = Floating(NULL, 0, Sc(14), Sc(y), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  num.d.layout.sizing.width = Fixed(Sc(54));
+  num.d.layout.sizing.height = Fixed(Sc(h));
+  num.d.layout.childAlignment.x = CLAY_ALIGN_X_CENTER;
+  num.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  Open(num);
+  Text(Keep(std::to_string(i + 1)), UI_FACE_BOLD, Fs(26), 0.0f, bSeated ? kScInkLabel : kScInkOff);
+  Close();
+  // the columns, narrower where each row has its team too
+  const float fGap = 10, fIn = (h - 72) / 2;
+  const float fKind = bTeams ? 204 : 234, fRace = bTeams ? 182 : 208, fLife = bTeams ? 150 : 178, fTeam = bTeams ? 196 : 0;
+  float x = 72;
+  if (bSeated) {
+    if (g_nColourBy == 1 && bTeams)
+      FullSwatch([&](void) { SlotShade("skshade", i, RowRgb(s), "", 36); }, x, y + fIn);
+    else if (s.nColour >= 0 && ColoursChosen())
+      FullSwatch([&](void) { Swatch(i, 36); }, x, y + fIn);
+  }
+  x += 72 + fGap;
+  // the player's own seat says who sits in it: Watch gives it to a computer
+  if (i == 0 && WatchOffered())
+    FullName(s.nKind == KIND_YOU ? Keep(gLocalPlayerName) : PortText("Computer"), x + 12, y, fKind - 16, h, 30, kScInkHi);
+  else
+    FullPick([&](float f) { KindPick(i, f); }, x, y + fIn, fKind, 72);
+  x += fKind + fGap;
+  if (!bSeated)
+    return;
+  if (i == 0)
+    PadStart(Id("skrace", 0));  // where the controller begins, rather than at Start Game
+  FullPick([&](float f) { RacePick(i, f); }, x, y + fIn, fRace, 72);
+  x += fRace + fGap;
+  const float fRight = 14 + w - 12, fLevel = fRight - (bTeams ? fTeam + fGap : 0) - fLife - fGap - x;
+  if (s.nKind == KIND_COMPUTER)
+    FullPick([&](float f) { LevelPick(i, f); }, x, y + fIn, fLevel, 72);
+  x += fLevel + fGap;
+  FullPick([&](float f) { HandicapPick(i, f); }, x, y + fIn, fLife, 72);
+  x += fLife + fGap;
+  if (bTeams)
+    FullPick([&](float f) { TeamPick(i, f); }, x, y + fIn, fTeam, 72);
+}
+
+// The map, and the way to another.
+void FullMapCard(float x, float y, float w, float h)
+{
+  Decl b = PadOn(Floating("skchange", 0, Sc(x), Sc(y), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP), PAD_NORTH);
+  const bool bHot = Over(b.d.id);
+  bool bGo = Clicked(b.d.id);
+  bool bPressed = false;
+  const int nWears = PadWears(b, false, true, &bPressed);
+  b.d.layout.sizing.width = Fixed(Sc(w));
+  b.d.layout.sizing.height = Fixed(Sc(h));
+  b.d.layout.padding = Pad(Fs(12), Fs(16), 0, 0);
+  b.d.layout.childGap = Gap(Fs(22));
+  b.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  b.d.custom.customData = Custom(DrawScRaised, bHot ? kScButtonHi : kScButton);
+  Open(b);
+  // without the starts' marks, which would hide a picture this small
+  static MapPicture s_bare;
+  const bool bRead = g_pic.of == g_map.name;
+  if (bRead && (s_bare.of != g_pic.of || s_bare.bMinimap != g_pic.bMinimap)) {
+    s_bare = MapPicture();
+    s_bare.of = g_pic.of;
+    s_bare.nSlot = g_pic.nSlot;
+    s_bare.bMinimap = g_pic.bMinimap;
+    s_bare.w = g_pic.w;
+    s_bare.h = g_pic.h;
+    s_bare.tileset = g_pic.tileset;
+  }
+  MapPreview("skcardpic", bRead ? &s_bare : NULL, g_map.tileset, g_map.title.c_str(), g_map.w, g_map.h, h - 24, h - 24, 22,
+             false, false, NULL);
+  Decl t;
+  t.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+  t.d.layout.childGap = Gap(Fs(3));
+  Open(t);
+  const float fRoom = w - h - 40;
+  FullText(g_map.title, UI_FACE_BOLD, 32, fRoom, kScInkHi);
+  // {3} the map's tileset
+  FullText(PortTextF("{0} starts \xc2\xb7 {1} \xc3\x97 {2} tiles \xc2\xb7 {3}",
+                     {std::to_string(g_map.players), std::to_string(g_map.w), std::to_string(g_map.h),
+                      PortText(kTilesets[g_map.tileset & 7])}),
+           UI_FACE_TEXT, 24, fRoom, kLbInkInfo);
+  Decl say;
+  say.d.layout.childGap = Gap(Fs(14));
+  say.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  Open(say);
+  if (nWears >= 0)
+    PadIcon(nWears, 32);
+  FullText(PortText("Change Map"), UI_FACE_BOLD, 26, fRoom - 60, bHot ? kScInkHi : kScInkNav);
+  Close();
+  Close();
+  Close();
+  bGo |= bPressed;
+  if (bGo) {
+    g_bBrowse = true;
+    g_lbOpen.clear();
+    g_note.clear();
+    ShowSetUpMap();
+  }
+}
+
+void FullSetup(void)
+{
+  if (g_map.name.empty()) {
+    g_nStep = STEP_MAPS;
+    return;
+  }
+  ReadStarts(g_map.name.c_str());
+  if (TeamsOffered() && g_teamNames.size() <= 1) {
+    FirstTeams();
+    NoteSlots("Team Match");
+  }
+  const float W = FullWidth(), H = FullPanelHeight();
+  const float fRight = 683, fX = W - 14 - fRight, fLeft = fX - 28;
+  int nComputers = 0;
+  for (const Slot &s : g_slots)
+    nComputers += s.nKind == KIND_COMPUTER;
+
+  // the players
+  Decl t = Floating(NULL, 0, Sc(26), Sc(20), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  t.d.layout.sizing.height = Fixed(Sc(74));
+  t.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  Open(t);
+  FullText(PortText("PLAYERS"), UI_FACE_WIDE, 27, 196, kScInkHead, 0.03f);
+  Close();
+  FullName(PortText("All computers"), 238, 20, 168, 74, 25, kLbInkDesc);
+  FullPick([&](float f) { AllRacePick(nComputers, f); }, 416, 20, 208, 74);
+  FullPick([&](float f) { AllLevelPick(nComputers, f); }, 636, 20, 350, 74);
+
+  const float fRow = 82, fRowsY = 102, fTools = H - 139;
+  const int nSlots = static_cast<int>(g_slots.size()), nFit = static_cast<int>((fTools - 8 - fRowsY) / fRow);
+  g_nSlotShown = nFit;
+  // the rows in the teams' order
+  std::vector<int> order;
+  for (size_t q = 0; q < (HasTeams() ? g_teamNames.size() : 1); ++q)
+    for (int i = 0; i < nSlots; ++i)
+      if (!HasTeams() || g_slots[i].nTeam == static_cast<int>(q))
+        order.push_back(i);
+  const int nMost = nSlots > nFit ? nSlots - nFit : 0;
+  {
+    Decl list = At("skscroll", 14, fRowsY, fLeft - 14, nFit * fRow);
+    Open(list);
+    if (nMost > 0)
+      g_nSlotFirst += WheelRows(Id("skscroll"), 1);
+    Close();
+  }
+  g_nSlotFirst = SDL_clamp(g_nSlotFirst, 0, nMost);
+  for (int k = 0; k < nFit && g_nSlotFirst + k < static_cast<int>(order.size()); ++k)
+    FullSlot(order[g_nSlotFirst + k], fRowsY + k * fRow, fLeft - 14, fRow - 5);
+  if (nMost > 0) {
+    // how far the list has gone
+    const float fHigh = nFit * fRow - 5, fThumb = fHigh * nFit / nSlots;
+    Decl bar = At(NULL, fLeft + 5, fRowsY + (fHigh - fThumb) * g_nSlotFirst / nMost, 6, fThumb);
+    bar.d.backgroundColor = Col(kScKnobRim);
+    Radius(bar, 3);
+    Open(bar);
+    Close();
+  }
+
+  // what is done to them all
+  const bool bTeams = TeamsOffered(), bWatch = Watching();
+  const int nTools = bTeams ? 5 : 3;
+  const float fTool = (fLeft - 14 - (nTools - 1) * 10) / nTools;
+  float x = 14;
+  if (FullMini("skfill", x, fTools, fTool, 72, PortText("Fill Empty"), 'F', CanFillEmpty()))
+    FillEmpty();
+  x += fTool + 10;
+  if (FullMini("skdistinct", x, fTools, fTool, 72, PortText("Distinct Colours"), 'T', CanDistinctColours()))
+    DistinctColours();
+  x += fTool + 10;
+  if (bTeams) {
+    if (FullMini("sknewteam", x, fTools, fTool, 72, PortText("New Team"), 'N', g_teamNames.size() < g_slots.size())) {
+      TeamsAdd(&g_teamNames);
+      g_nLayout = -1;
+      TeamsChanged();
+      NoteSlots("New Team");
+    }
+    x += fTool + 10;
+    FullPick([&](float f) { QuickPick(f); }, x, fTools, fTool, 72);
+    x += fTool + 10;
+  }
+  if (FullMini("skwatch", x, fTools, fTool, 72, bWatch ? PortText("Play") : PortText("Watch"), 0,
+               WatchOffered() && !UseMapSettings(), bWatch)) {
+    Slot &s = g_slots[0];
+    s.nKind = bWatch ? KIND_YOU : KIND_COMPUTER;
+    s.name.clear();
+    s.chip.clear();
+    s.bReady = false;
+    NoteSlots("the observer slot");
+  }
+
+  // the rules it plays by and why, or what went wrong
+  Decl line = Floating(NULL, 0, Sc(20), Sc(H - 58), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  line.d.layout.sizing.height = Fixed(Sc(46));
+  line.d.layout.childGap = Gap(Fs(12));
+  line.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  Open(line);
+  const std::string forced = ForcedWhy();
+  if (!g_note.empty()) {
+    FullText(g_note, UI_FACE_BOLD, 25, fLeft - 20, kScInkAccept);
+  } else {
+    const bool bOwn = HyperionRules();
+    FullText(bOwn ? PortText("Hyperion rules") : PortText("Classic rules"), UI_FACE_BOLD, 25, 340,
+             bOwn ? kScInkAccept : kScInkHi);
+    // {0} why the game must play by Hyperion's rules
+    FullText(bWatch              ? std::string(PortText("You watch: every seat is a computer\xe2\x80\x99s."))
+             : !forced.empty()   ? PortTextF("Required by {0}.", {forced})
+             : UseMapSettings()  ? std::string(PortText("The map seats the players and runs the game."))
+             : bOwn              ? std::string(PortText("The replay keeps the choice."))
+                                 : std::string(PortText("The game plays as the original does.")),
+             UI_FACE_TEXT, 24, fLeft - 340, kLbInkDesc);
+  }
+  Close();
+
+  // the map and the game
+  FullMapCard(fX, 20, fRight, 146);
+  struct Line {
+    const char *pszName;
+    void (*pfnPick)(float);
+  };
+  const bool bMod = ModDataId()[0] != '\0', bMode = ModesChosen(g_mode);
+  std::vector<Line> lines;
+  if (GameChoosable())
+    lines.push_back({PortText("Game"), [](float f) {
+                       const int n = Pulldown("skgame", 0, f, {"StarCraft", "Brood War"}, gbIsExpansion ? 1 : 0, PD_ON);
+                       if (n >= 0)
+                         ChooseGame(n == 1);
+                     }});
+  else if (bMod)
+    lines.push_back({PortText("Mod"), [](float f) {
+                       Pulldown("skgame", 0, f, {std::string(ModDataName())}, 0, PD_LOCKED);
+                     }});
+  lines.push_back({PortText("Game type"), TypePick});
+  if (!g_subs.empty())
+    lines.push_back({SubName(), SubPick});
+  lines.push_back({PortText("Game speed"), SpeedPick});
+  lines.push_back({PortText("Rules"), RulesPick});
+  lines.push_back({PortText("Movement"), MovePick});
+  lines.push_back({PortText("Start positions"), StartsPick});
+  if (TeamsOffered())
+    lines.push_back({PortText("Colours"), ColoursPick});
+  const float fDoor = H - 132, fOptsY = 178;
+  const float fStep = fminf(83.0f, (fDoor - 4 - fOptsY) / lines.size()), fHigh = fminf(74.0f, fStep - 7);
+  for (size_t k = 0; k < lines.size(); ++k) {
+    const float y = fOptsY + k * fStep;
+    FullName(lines[k].pszName, fX + 14, y, fRight - 374 - 34, fHigh);
+    FullPick(lines[k].pfnPick, fX + fRight - 374, y, 374, fHigh);
+    if (g_map.name.empty() || g_nStep != STEP_SETUP)
+      return;  // the other game has no such map
+  }
+
+  // the doors to the mode's settings and the mutators
+  const float fMode = bMode ? (fRight - 12) / 2 : 0;
+  if (bMode) {
+    const int nOff = ModesChanged(ModeOfSetUp());
+    // {0} how many settings are off the mode's own
+    if (FullDoor("skmodedoor", fX, fDoor, fMode, 104, PAD_LT, ModesTypeName(g_mode),
+                 nOff ? PortTextF("{0} changed", {std::to_string(nOff)}) : std::string(PortText("As the mode sets it")), nOff != 0))
+      ViewOpen(2);
+  }
+  if (FullDoor("skmutdoor", fX + (bMode ? fMode + 12 : 0), fDoor, bMode ? fMode : fRight, 104, PAD_RT, PortText("Mutators"),
+               MutatorsWord(g_mut), !MutatorsStandard(g_mut))) {
+    if (LowShown())
+      LowFocus(true);
+    else
+      ViewOpen(1);
+  }
+
+  float fFoot = 14;
+  const bool bStart = FullFootButton("skstart", &fFoot, 388, PortText("Start Game"), 'G', PAD_WEST, true);
+  const bool bBack = FullFootButton("skback2", &fFoot, 292, PortText("Back"), 'B', PAD_EAST);
+  if (bStart) {
+    Start();
+  } else if (bBack) {
+    g_nStep = STEP_MAPS;
+    g_lbOpen.clear();
+    g_note.clear();
+    ShowSetUpMap();
+  }
+}
+
+// The mutators' window where there is no second screen, or the mode's: Accept, Cancel and the way back
+// to what Classic or the mode has.
+void FullView(void)
+{
+  const bool bMut = g_nView == 1;
+  bool bAny = false;
+  if (bMut && FullSquare()) {
+    if (MutatorsSquare(FullWidth(), FullPanelHeight(), MutatorsOfSetUp()))
+      NoteMutators();
+    bAny = !MutatorsStandard(g_mut);
+  } else if (bMut) {
+    const float fTimes = 1.42f;
+    const FullUnits units(fTimes);
+    if (MutatorsTab(14 / fTimes, 14 / fTimes, FullWidth() - 28 / fTimes, (UiHeight() / Sc(1) - (FULL_BAR + FULL_FOOT + 26) / fTimes),
+                    MutatorsOfSetUp()))
+      NoteMutators();
+    bAny = !MutatorsStandard(g_mut);
+  } else {
+    if (ModesFull(ModeOfSetUp()))
+      NoteMode();
+    bAny = ModesDefaults(&g_mode, true);
+  }
+  float fFoot = 14;
+  const bool bAccept = FullFootButton("skviewok", &fFoot, 340, PortText("Accept"), 'A', PAD_WEST, true);
+  const bool bCancel = FullFootButton("skviewno", &fFoot, 300, PortText("Cancel"), 'C', PAD_EAST);
+  const bool bPlain = FullFootButton("skviewplain", &fFoot, 440, bMut ? PortText("As Classic") : PortText("Mode Defaults"), 'R',
+                                     PAD_NORTH, false, bAny);
+  if (bAccept) {
+    g_nView = 0;
+    g_lbOpen.clear();
+  } else if (bCancel) {
+    ViewCancel();
+  } else if (bPlain) {
+    if (bMut) {
+      const int nUnits = g_mut.nUnits;
+      g_mut = MutatorSet();
+      g_mut.nUnits = nUnits;
+      NoteMutators();
+    } else {
+      ModesDefaults(&g_mode);
+      NoteMode();
+    }
+  }
+}
+
+// The list of maps; bChange over a set-up, which another choice changes.
+void FullMaps(bool bChange)
+{
+  const float W = FullWidth(), H = FullPanelHeight();
+  const bool bBeside = !LowShown();  // the chosen map's picture, where there is no second screen for it
+  const float fList = bBeside ? W - 28 - 640 : W - 28;
+  {
+    Decl f = Floating(NULL, 0, Sc(18), Sc(18), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+    f.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+    f.d.layout.childGap = Gap(Fs(16));
+    Open(f);
+    const float fTimes = 1.6f, fHigh = 44;
+    const char *apFilters[6], *apSizes[4];
+    for (int i = 0; i < 6; ++i)
+      apFilters[i] = PortText(kFilters[i]);
+    for (int i = 0; i < 4; ++i)
+      apSizes[i] = PortText(kSizes[i]);
+    const auto Row = [&](const char *pszName, const char *pszId, const char *const *pp, int n, int nCur) {
+      FullText(pszName, UI_FACE_BOLD, 26, 120, kScInkLabel);
+      const FullUnits units(fTimes);
+      return Segments(pszId, pp, n, nCur, 0, NULL, fHigh);
+    };
+    int n = Row(PortText("Players"), "skfilter", apFilters, 6, g_nFilter);
+    if (n >= 0) {
+      g_nFilter = n;
+      g_nFirst = 0;
+    }
+    n = Row(PortText("Size"), "sksize", apSizes, 4, g_nSize);
+    if (n >= 0) {
+      g_nSize = n;
+      g_nFirst = 0;
+    }
+    if (!bChange && GameChoosable()) {
+      const char *const apGames[] = {"StarCraft", "Brood War"};
+      n = Row(PortText("Game"), "skmapgame", apGames, 2, gbIsExpansion ? 1 : 0);
+      if (n >= 0)
+        ChooseGame(n == 1);
+    }
+    Close();
+  }
+
+  // the columns' names over the list
+  const float fCols[3] = {fList - (bBeside ? 330 : 604), fList - (bBeside ? 190 : 440), fList - 250};
+  const char *const apCols[3] = {PortText("Players"), PortText("Size"), PortText("Tileset")};
+  const float fHeadY = 108, fTop = 152, fPitch = 90;
+  Decl where = Floating(NULL, 0, Sc(34), Sc(fHeadY), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  where.d.layout.sizing.height = Fixed(Sc(40));
+  where.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  Open(where);
+  FullText(PathLabel(g_szDir), UI_FACE_BOLD, 25, fCols[0] - 40, kLbInkInfo);
+  Close();
+  for (int c = 0; c < (bBeside ? 2 : 3); ++c)
+    FullName(apCols[c], 14 + fCols[c], fHeadY, 170, 40, 25, kScInkHead);
+
+  const std::vector<int> shown = ShownRows();
+  g_nShown = SDL_max(1, static_cast<int>((H - fTop) / fPitch));
+  Decl well = At("sklist", 14, fTop, fList, H - fTop);
+  well.d.clip.vertical = true;
+  Open(well);
+  const int nMaxFirst = SDL_max(0, static_cast<int>(shown.size()) - g_nShown);
+  g_nFirst += WheelRows(Id("sklist"));
+  // a folder just opened shows the map chosen in it, where the controller begins
+  static std::string s_dir;
+  g_bReveal |= s_dir != g_szDir;
+  s_dir = g_szDir;
+  if (g_bReveal) {
+    g_bReveal = false;
+    for (size_t k = 0; k < shown.size(); ++k)
+      if (shown[k] == g_nPick && (static_cast<int>(k) < g_nFirst || static_cast<int>(k) >= g_nFirst + g_nShown))
+        g_nFirst = static_cast<int>(k) - g_nShown / 2;
+  }
+  g_nFirst = SDL_clamp(g_nFirst, 0, nMaxFirst);
+  int nRead = 0;
+  bool bChoose = false;
+  for (int k = g_nFirst; k < static_cast<int>(shown.size()) && k < g_nFirst + g_nShown; ++k) {
+    const int i = shown[k];
+    Row &r = g_rows[i];
+    if (IsMap(r) && !r.p->dwLoaded && nRead < 3) {  // a few a frame
+      ReadRow(r);
+      ++nRead;
+    }
+    Decl row = Floating("skrow", i, 0.0f, Sc((k - g_nFirst) * fPitch), 22, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+    row.d.floating.clipTo = CLAY_CLIP_TO_ATTACHED_PARENT;
+    const bool bHot = Over(row.d.id);
+    if (RowPicked(row.d.id)) {
+      g_nPick = i;
+      g_note.clear();
+      // a finger's second tap on the row chosen is its double click too
+      bChoose = DoubleClicked(row.d.id) || bChoose;
+    }
+    const bool bPick = i == g_nPick;
+    if (bPick || (g_nPick < 0 && k == g_nFirst))
+      PadStart(row.d.id);
+    PadSee(row.d.id, IsFolder(r) ? PortText("Open") : PortText("Choose"));
+    row.d.layout.sizing.width = Fixed(Sc(fList));
+    row.d.layout.sizing.height = Fixed(Sc(fPitch - 5));
+    row.d.layout.padding = Pad(Fs(22), 0, 0, 0);
+    row.d.layout.childGap = Gap(Fs(16));
+    row.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+    row.d.custom.customData = Custom(DrawFullRow, kScTab, 0.0f, (bPick ? 1 : 0) | (bHot ? 2 : 0));
+    Open(row);
+    if (IsFolder(r)) {
+      Decl mark;
+      mark.d.layout.sizing.width = Fixed(Sc(40));
+      mark.d.layout.sizing.height = Fixed(Sc(28));
+      mark.d.custom.customData = Custom(DrawFolderMark, kScButton, 0.0f, IsUp(r) ? 1 : 0);
+      Open(mark);
+      Close();
+    }
+    FullText(IsUp(r) ? std::string(PortText("Up One Level")) : Title(r), UI_FACE_BOLD, 31, fCols[0] - (IsFolder(r) ? 90 : 34),
+             bPick || bHot ? kScInkHi : kLbInkInfo);
+    std::string cells[3];
+    if (IsFolder(r)) {
+      const int n = i < static_cast<int>(g_folderMaps.size()) ? g_folderMaps[i].n : 0;
+      if (!IsUp(r))
+        cells[0] = n ? PortTextNF("{0} map", "{0} maps", n, {std::to_string(n)}) : std::string(PortText("No maps"));
+    } else if (IsMap(r) && r.p->dwLoaded && r.p->dwLoading == 0) {
+      cells[0] = std::to_string(Players(r));
+      cells[1] = std::to_string(r.p->wWidth) + " \xc3\x97 " + std::to_string(r.p->wHeight);
+      cells[2] = TilesetName(r);
+    } else if (IsMap(r) && r.p->dwLoaded) {
+      cells[0] = r.p->dwLoading == 2 ? PortText("Too many") : PortText("Unreadable");
+    }
+    for (int c = 0; c < (bBeside ? 2 : 3); ++c) {
+      Decl cell = Floating(NULL, 0, Sc(fCols[c]), 0.0f, 23, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+      cell.d.floating.clipTo = CLAY_CLIP_TO_ATTACHED_PARENT;
+      cell.d.floating.pointerCaptureMode = CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH;
+      cell.d.layout.sizing.height = Fixed(Sc(fPitch - 5));
+      cell.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+      Open(cell);
+      FullText(cells[c], UI_FACE_BOLD, 26, c == 2 ? 240 : IsFolder(r) ? 300 : 180, bPick ? kScInkHi : kScInkLabel);
+      Close();
+    }
+    Close();
+  }
+  if (shown.empty() || (shown.size() == 1 && IsUp(g_rows[shown[0]]))) {
+    Decl none;
+    none.d.layout.padding = Pad(Fs(30), Fs(30), Fs(shown.empty() ? 40 : 130), 0);
+    Open(none);
+    Text(g_hereMaps.n == 0 ? PortText("No maps in this folder.")
+                           : PortText("No map in this folder has that many players at that size."),
+         UI_FACE_TEXT, Fs(28), 0.0f, kScInkOff);
+    Close();
+  }
+  Close();
+  if (bBeside) {
+    Decl side = At(NULL, fList + 40, 116, 600, H - 130);
+    Open(side);
+    const float fWas = UiZoomNow();
+    UiZoom(fWas * 1.2f);
+    BrowserSide();
+    UiZoom(fWas);
+    Close();
+  }
+
+  const Row *pPick = g_nPick >= 0 && g_nPick < static_cast<int>(g_rows.size()) ? &g_rows[g_nPick] : NULL;
+  const bool bFolder = pPick != NULL && IsFolder(*pPick);
+  float fFoot = 14;
+  bChoose |= FullFootButton("skchoose", &fFoot, 388, bFolder ? PortText("Open Folder") : PortText("Choose Map"), 'O', PAD_WEST,
+                            true, pPick != NULL && (IsMap(*pPick) || bFolder));
+  const bool bBack = FullFootButton("skback", &fFoot, 292, bChange ? PortText("Cancel") : PortText("Back"), 'B', PAD_EAST);
+  if (!g_note.empty()) {
+    Decl note = Floating(NULL, 0, Sc(fFoot + 12), Sc(H + 8), 22, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+    note.d.layout.sizing.height = Fixed(Sc(72));
+    note.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+    Open(note);
+    FullText(g_note, UI_FACE_BOLD, 24, W - fFoot - 560, kScInkAccept);
+    Close();
+  }
+  if (bChoose) {
+    ChooseRow();
+  } else if (bBack && (!PadBit(PAD_EAST) || !UpFolder())) {  // a controller's B leaves a folder first
+    if (bChange) {
+      g_bBrowse = false;
+      g_note.clear();
+    } else {
+      BackOut();
+    }
+  }
+}
+
+void FullScreen(void)
+{
+  const FullUnits units;
+  FullPanelOpen("skpanel");
+  if (g_nView == 1 && LowShown())
+    g_nView = 0;  // the second screen has them
+  if (g_nStep == STEP_MAPS || g_bBrowse)
+    FullMaps(g_nStep != STEP_MAPS);
+  else if (g_nView == 1 || (g_nView == 2 && ModesChosen(g_mode)))
+    FullView();
+  else
+    FullSetup();
+  Close();
+  DrawTip();
+  PulldownCloseOutside();
+}
+
+// The chosen map on the second screen, or the folder.
+void LowMap(void)
+{
+  const LowPane pane(PortText("Map"));
+  Row *pPick = g_nPick >= 0 && g_nPick < static_cast<int>(g_rows.size()) ? &g_rows[g_nPick] : NULL;
+  if (pPick != NULL && IsMap(*pPick) && !pPick->p->dwLoaded)
+    ReadRow(*pPick);
+  const float W = LowWidth(), H = LowHeight(), fPic = 610;
+  std::string name, facts, more;
+  const bool bMap = pPick != NULL && IsMap(*pPick);
+  MapInfo m;
+  if (bMap && pPick->p->dwLoaded && pPick->p->dwLoading == 0) {
+    ReadStarts(pPick->p->szName);
+    m = InfoOf(*pPick);
+    name = m.title;
+    // {3} the map's tileset
+    facts = PortTextF("{0} starts \xc2\xb7 {1} \xc3\x97 {2} tiles \xc2\xb7 {3}",
+                      {std::to_string(m.players), std::to_string(m.w), std::to_string(m.h), PortText(kTilesets[m.tileset])});
+    more = !m.desc.empty() ? m.desc : BigMap(m.players, m.w, m.h) ? std::string(PortText("Plays under Hyperion rules.")) : std::string();
+  } else if (!bMap) {
+    // a folder: the one picked, else the one open
+    const bool bFolder = pPick != NULL && IsFolder(*pPick) && !IsUp(*pPick);
+    const FolderMaps &fm = bFolder ? g_folderMaps[g_nPick] : g_hereMaps;
+    const std::string dir = bFolder ? std::string(pPick->p->szName) : std::string(g_szDir);
+    const size_t nSlash = dir.rfind('\\');
+    name = dir.size() <= 4 ? std::string("Maps") : dir.substr(nSlash == std::string::npos ? 0 : nSlash + 1);
+    facts = PortTextNF("{0} map, counting its folders", "{0} maps, counting its folders", fm.n, {std::to_string(fm.n)});
+    for (size_t k = 0; k < fm.names.size() && k < 12; ++k)
+      more += (k ? ", " : "") + fm.names[k];
+  }
+  const bool bPic = !m.name.empty();
+  if (bPic) {
+    Decl pic = Floating(NULL, 0, Sc((W - fPic) / 2), Sc(82), 11, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+    Open(pic);
+    {
+      const float fWas = UiZoom(UiZoomNow() * 1.5f);
+      Preview("sklowmap", &m, fPic / 1.5f, fPic / 1.5f, 12);
+      UiZoom(fWas);
+    }
+    Close();
+  }
+  Decl t = Floating(NULL, 0, Sc(22), Sc(bPic ? 82 + fPic + 18 : 90), 11, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  t.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+  t.d.layout.childGap = Gap(Fs(8));
+  t.d.layout.sizing.width = Fixed(Sc(W - 44));
+  t.d.layout.sizing.height = Fixed(Sc(H - (bPic ? 82 + fPic + 30 : 100)));
+  t.d.clip.vertical = true;
+  Open(t);
+  if (!name.empty())
+    FullText(name, UI_FACE_BOLD, 34, W - 44, kLbInkInfo);
+  if (!facts.empty())
+    FullText(facts, UI_FACE_TEXT, 26, W - 44, kScInkLabel);
+  if (!more.empty())
+    Text(Keep(more), UI_FACE_TEXT, Fs(24), 0.0f, kLbInkDesc, -1, 1.25f);
+  Close();
+}
+
+}  // namespace
+
+void SkirmishLow(void)
+{
+  if (g_nStep == STEP_MAPS || g_bBrowse || g_map.name.empty()) {
+    LowFocus(false);
+    LowMap();
+    return;
+  }
+  if (g_nView == 2 && ModesChosen(g_mode)) {
+    LowFocus(false);
+    const LowPane pane(ModesTypeName(g_mode));
+    const float fTimes = 1.7f, fWas = UiZoom(UiZoomNow() * fTimes);
+    ModesTabBox(14 / fTimes, 82 / fTimes, (LowWidth() - 28) / fTimes, (LowHeight() - 96) / fTimes, ModeOfSetUp());
+    UiZoom(fWas);
+    return;
+  }
+  const LowPane pane(PortText("Mutators"));
+  if (MutatorsLow(MutatorsOfSetUp()))
+    NoteMutators();
+}
+
+bool SkirmishHasTabs(void) { return g_nStep == STEP_SETUP && !FullSetUp(); }
+
+bool SkirmishTabStep(void)
+{
+  if (FullSetUp())
+    return false;
+  if (g_nStep != STEP_SETUP)
+    return false;
+  // the options, the chosen mode's own, the mutators
+  const int anView[] = {0, 2, 1};
+  const int n = ModesChosen(g_mode) ? 3 : 2;
+  int nAt = 0;
+  for (int i = 0; i < 3; ++i)
+    if (anView[i] == g_nView)
+      nAt = n == 3 || i == 0 ? i : 1;
+  nAt = TabStepped(nAt, n);
+  g_nView = n == 3 ? anView[nAt] : nAt;
+  return true;
 }
 
 bool SkirmishKeys(void)
@@ -3747,6 +4734,10 @@ bool SkirmishKeys(void)
   // the mode's own tab, while a mod's mode is the game type
   if (Key('M') && ModesChosen(g_mode)) {
     g_nView = g_nView == 2 ? 0 : 2;
+    return true;
+  }
+  if (FullSetUp() && g_nView != 0 && Key(VK_ESCAPE)) {
+    ViewCancel();
     return true;
   }
   if (g_nView == 2 && ModesChosen(g_mode)) {
@@ -3787,6 +4778,8 @@ bool SkirmishKeys(void)
     FillEmpty();
   else if (Key('T') && CanDistinctColours())
     DistinctColours();
+  else if (Key('E') && GameChoosable())
+    ChooseGame(!gbIsExpansion);
   else if (Key('A')) {
     g_bBrowse = true;
     g_note.clear();

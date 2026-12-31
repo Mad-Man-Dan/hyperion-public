@@ -21,6 +21,12 @@
 #include "../h/maplimits.h"  // Hyperion: maps past 256 tiles
 #include "../h/playervision.h"  // Hyperion: the slots past 7
 #include <vector>
+#include <stdio.h>   // Hyperion: HYPERION_STAMP_CHECK
+#include <stdlib.h>  // getenv
+#if defined(_MSC_VER)
+#include <intrin.h>  // _InterlockedAnd64
+#endif
+#include "../port/loop/port_workers.h"  // Hyperion: PortWorkersFor, the stamps made together
 
 // The globals this TU reaches, dual-spelled, one #ifdef per name.
 // gbMultiPlayerMode, glCheatBits, gwMapWidth, gwMapHeight, gpSquareMap,
@@ -219,7 +225,96 @@ void Fog()
 // copied from nY0, as in 1.17.
 // Hyperion: the grid is the view's (MaskGridWidth, MaskGridHeight), 0x18
 // by 0x11 in 1.17, and the smoothing covers all of it but its border.
+// Hyperion: GenerateFogArr's two walks for a grid of 65,536 squares or more, its rows on the
+// worker threads: a row of the first reads the map's row its place gives (the view's row less
+// one, kept inside the map, as the walk below steps to it) and writes its own squares, and a
+// row of the second reads three rows of the first's and writes its own. A whole 1,024-tile
+// map's grid is a million squares, made again every game frame. False for a smaller grid.
+static bool FogArrParts()
+{
+  const int nGrid = MaskGridWidth();
+  const int nRows = MaskGridHeight();
+  if (nGrid * nRows < 0x10000 || nRows < 3 || PortWorkersCount() < 2)
+    return false;
+  MaskStampHxBeforeRead();  // the stamps put off are made here, before the threads read
+  const int nW = gwMapWidth, nH = gwMapHeight;
+  const int nSx = static_cast<int>(gwScreenTileX) - 1, nSy = static_cast<int>(gwScreenTileY) - 1;
+  const BYTE bFull = sgbBitMask;
+  const BYTE nHalf = static_cast<BYTE>(bFull >> 1);
+  const int nPart = 32;
+  PortWorkersFor((nRows + nPart - 1) / nPart, [=](int k) {
+    for (int r = k * nPart; r < nRows && r < (k + 1) * nPart; ++r) {
+      const int nTileY = nSy + r < 0 ? 0 : nSy + r > nH - 1 ? nH - 1 : nSy + r;
+      const DWORD *pTiles = &gpSquareMap[nW * nTileY];
+      BYTE *pOut = dword_670A78 + static_cast<size_t>(r) * nGrid;
+      for (int c = 0; c < nGrid; ++c) {
+        const int nTileX = nSx + c < 0 ? 0 : nSx + c > nW - 1 ? nW - 1 : nSx + c;
+        const DWORD *pTile = pTiles + nTileX;
+        if (gPlayback != 0) {
+          if (sgbShowAll_g != 0) {
+            pOut[c] = bFull;
+          } else {
+            const DWORD dwMask = gdwReplayVisionMask;
+            const DWORD dwTile = ~*pTile;
+            const int nTile = static_cast<int>(pTile - gpSquareMap);
+            if ((dwTile & ((dwMask & 0xFF) << 8)) == 0 && !ViewHxTileExplored(nTile))
+              pOut[c] = 0;
+            else
+              pOut[c] = ((dwMask & dwTile & 0xFF) == 0 && !ViewHxTileSeen(nTile)) ? nHalf : bFull;
+          }
+        } else {
+          const DWORD dwSeen = *pTile;
+          if ((gdwLocalBlackMask & dwSeen) != 0)
+            pOut[c] = 0;
+          else
+            pOut[c] = ((gdwLocalMask & dwSeen) != 0) ? nHalf : bFull;
+        }
+      }
+    }
+  });
+  PortWorkersFor((nRows - 2 + nPart - 1) / nPart, [=](int k) {
+    for (int r = 1 + k * nPart; r < nRows - 1 && r < 1 + (k + 1) * nPart; ++r) {
+      const BYTE *pSrc = dword_670A78 + static_cast<size_t>(r) * nGrid + 1;
+      BYTE *pDst = sgpCurrMaskMap + static_cast<size_t>(r) * nGrid + 1;
+      for (int c = 0; c < nGrid - 2; ++c, ++pSrc, ++pDst) {
+        unsigned n = pSrc[-nGrid] + pSrc[0] * 2u;
+        n += pSrc[nGrid];
+        n += pSrc[-1];
+        n += pSrc[1];
+        n = pSrc[-(nGrid + 1)] + n * 2u;
+        n += pSrc[nGrid + 1];
+        n += pSrc[-(nGrid - 1)];
+        n += pSrc[nGrid - 1];
+        *pDst = static_cast<BYTE>(n >> 4);
+      }
+    }
+  });
+  return true;
+}
+
+static void GenerateFogArrWalk();
+
 void GenerateFogArr()
+{
+  if (!FogArrParts()) {
+    GenerateFogArrWalk();
+    return;
+  }
+  // HYPERION_PASS_KEEP_CHECK=1: the walk made as well, and the two compared
+  if (PortScenePassKeepCheck()) {
+    static std::vector<BYTE> s_first, s_grid;
+    const size_t nBytes = static_cast<size_t>(MaskGridWidth()) * MaskGridHeight();
+    s_first.assign(dword_670A78, dword_670A78 + nBytes);
+    s_grid.assign(sgpCurrMaskMap, sgpCurrMaskMap + nBytes);
+    GenerateFogArrWalk();
+    unsigned int nDiffer = 0;
+    for (size_t i = 0; i < nBytes; ++i)
+      nDiffer += s_first[i] != dword_670A78[i] || s_grid[i] != sgpCurrMaskMap[i];
+    PortScenePassKeepDiffer("the fog's grid made on the threads", nDiffer);
+  }
+}
+
+static void GenerateFogArrWalk()
 {
   const int nGrid = MaskGridWidth();
   int nX0 = static_cast<int>(gwScreenTileX) - 1;
@@ -351,15 +446,216 @@ void sub_46BBB0(int nPixelX, int nPixelY, int bAir, int nPlayer, int nRange,
 // when a cell nearer the centre was, and that cell's height bits (24 to 26) do not block
 // the viewer's height. The lit flags are kept here, so the patterns' own dwSeen stay as
 // 1.17's workers left them.
+namespace {
+
+struct stamp_t {
+  int nPixelX, nPixelY, bAir, nRange;
+  PlayerSet q;
+  bool bLow;  // the slots below 8 too (MaskStampHxBoth)
+};
+std::vector<stamp_t> g_stamps;
+bool g_bStampsDefer;
+bool g_bStampsLow;  // between MaskStampHxLowBegin and LowEnd
+unsigned long g_nStampReads;  // reads that made the stamps kept first
+
+// The masks' words a stamp keeps only qKeep of, at once on the worker threads.
+inline void StampAnd(PlayerSet *p, const PlayerSet &qKeep, bool bAtomic)
+{
+  for (int w = 0; w < PLAYER_SET_WORDS; w++) {
+    if (qKeep.w[w] == ~0ull)
+      continue;
+    // nothing of it left to take: in an army most of a stamp's tiles are a neighbour's already,
+    // and a write would pass the line from thread to thread for nothing. No bit is put back
+    // while stamps are made, so a word read without them stays without them.
+    if ((p->w[w] & ~qKeep.w[w]) == 0)
+      continue;
+    if (!bAtomic)
+      p->w[w] &= qKeep.w[w];
+#if defined(_MSC_VER)
+    else
+      _InterlockedAnd64(reinterpret_cast<volatile long long *>(&p->w[w]), static_cast<long long>(qKeep.w[w]));
+#else
+    else
+      __atomic_fetch_and(&p->w[w], qKeep.w[w], __ATOMIC_RELAXED);
+#endif
+  }
+}
+
+// The fog map's own word, the slots below 8: sub_46BBB0's and.
+inline void StampAndLow(DWORD *p, DWORD dwAnd, bool bAtomic)
+{
+  if ((*p & ~dwAnd) == 0)
+    return;
+  if (!bAtomic)
+    *p &= dwAnd;
+#if defined(_MSC_VER)
+  else
+    _InterlockedAnd(reinterpret_cast<volatile long *>(p), static_cast<long>(dwAnd));
+#else
+  else
+    __atomic_fetch_and(p, dwAnd, __ATOMIC_RELAXED);
+#endif
+}
+
+void StampOne(int nPixelX, int nPixelY, int bAir, const PlayerSet &q, int nRange, bool bAtomic,
+              PlayerSet *pHidden, PlayerSet *pUnexplored, DWORD *pLowMap = NULL);
+bool StampFits(int bAir, int nRange);
+
+}  // namespace
+
 void MaskStampHx(int nPixelX, int nPixelY, int bAir, const PlayerSet &q, int nRange)
 {
-  PlayerSet *pHidden = VisionHxHidden();
-  PlayerSet *pUnexplored = VisionHxUnexplored();
-  const PlayerSet qSlots = q & PlayerSetHigh();
-  if (pHidden == NULL || !qSlots.Any())
+  PlayerSet *pHidden = VisionHxHiddenRaw();
+  if (pHidden == NULL || !(q & PlayerSetHigh()).Any())
     return;
+  if (g_bStampsDefer) {
+    g_stamps.push_back({nPixelX, nPixelY, bAir, nRange, q});
+    return;
+  }
+  StampOne(nPixelX, nPixelY, bAir, q, nRange, false, pHidden, VisionHxUnexploredRaw());
+}
+
+bool MaskStampHxBoth(int nPixelX, int nPixelY, int bAir, const PlayerSet &q, int nRange)
+{
+  if (!g_bStampsDefer || !g_bStampsLow || VisionHxHiddenRaw() == NULL || !StampFits(bAir, nRange))
+    return false;
+  g_stamps.push_back({nPixelX, nPixelY, bAir, nRange, q, true});
+  return true;
+}
+
+void MaskStampHxLowBegin()
+{
+  g_bStampsLow = true;
+}
+
+void MaskStampHxDeferBegin()
+{
+  g_stamps.clear();
+  g_bStampsDefer = true;
+}
+
+static void StampsMake();
+
+void MaskStampHxBeforeRead()
+{
+  if (!g_bStampsDefer || g_stamps.empty())
+    return;
+  ++g_nStampReads;
+  g_bStampsDefer = false;
+  StampsMake();
+  g_stamps.clear();
+  g_bStampsDefer = true;
+}
+
+void MaskStampHxDeferEnd()
+{
+  g_bStampsDefer = false;
+  StampsMake();
+  g_stamps.clear();
+}
+
+void MaskStampHxLowBeforeRead()
+{
+  if (g_bStampsLow)
+    MaskStampHxBeforeRead();
+}
+
+void MaskStampHxLowEnd()
+{
+  g_bStampsLow = false;
+  if (!g_bStampsDefer || g_stamps.empty())
+    return;
+  g_bStampsDefer = false;
+  StampsMake();
+  g_stamps.clear();
+  g_bStampsDefer = true;
+}
+
+static void StampsMake()
+{
+  const int n = static_cast<int>(g_stamps.size());
+  PlayerSet *pHidden = VisionHxHiddenRaw();
+  PlayerSet *pUnexplored = VisionHxUnexploredRaw();
+  if (n == 0 || pHidden == NULL)
+    return;
+  static const bool s_bCheck = getenv("HYPERION_STAMP_CHECK") != NULL;
+  static std::vector<PlayerSet> s_hidden, s_unexplored;
+  static std::vector<DWORD> s_low, s_lowWas;
+  const size_t nTiles = static_cast<size_t>(gwMapWidth) * gwMapHeight;
+  DWORD *const pLowMap = gpSquareMap;
+  int nLow = 0;
+  if (s_bCheck) {
+    s_hidden.assign(pHidden, pHidden + nTiles);
+    s_unexplored.assign(pUnexplored, pUnexplored + nTiles);
+    for (const stamp_t &s : g_stamps)
+      StampOne(s.nPixelX, s.nPixelY, s.bAir, s.q, s.nRange, false, s_hidden.data(), s_unexplored.data());
+    // the slots below 8 as sub_46BBB0 leaves them, kept, and the map put back as it was
+    s_lowWas.assign(pLowMap, pLowMap + nTiles);
+    for (const stamp_t &s : g_stamps)
+      if (s.bLow && s.q.Low8() != 0) {
+        sub_46BBB0(s.nPixelX, s.nPixelY, s.bAir, static_cast<int>(s.q.Low8()), s.nRange, 0);
+        ++nLow;
+      }
+    s_low.assign(pLowMap, pLowMap + nTiles);
+    memcpy(pLowMap, s_lowWas.data(), nTiles * sizeof(DWORD));
+  }
+  const int nPart = 32;
+  if (n < 2 * nPart) {
+    for (const stamp_t &s : g_stamps)
+      StampOne(s.nPixelX, s.nPixelY, s.bAir, s.q, s.nRange, false, pHidden, pUnexplored, s.bLow ? pLowMap : NULL);
+  } else {
+    PortWorkersFor((n + nPart - 1) / nPart, [n, nPart, pHidden, pUnexplored, pLowMap](int k) {
+      for (int i = k * nPart; i < n && i < (k + 1) * nPart; ++i) {
+        const stamp_t &s = g_stamps[i];
+        StampOne(s.nPixelX, s.nPixelY, s.bAir, s.q, s.nRange, true, pHidden, pUnexplored, s.bLow ? pLowMap : NULL);
+      }
+    });
+  }
+  if (s_bCheck) {
+    static unsigned long s_nChecked, s_nDiffer, s_nLowDiffer, s_nLowStamps;
+    ++s_nChecked;
+    s_nLowStamps += nLow;
+    const bool bSame = memcmp(s_hidden.data(), pHidden, nTiles * sizeof(PlayerSet)) == 0 &&
+                       memcmp(s_unexplored.data(), pUnexplored, nTiles * sizeof(PlayerSet)) == 0;
+    const bool bLowSame = memcmp(s_low.data(), pLowMap, nTiles * sizeof(DWORD)) == 0;
+    if (!bSame)
+      ++s_nDiffer;
+    if (!bLowSame)
+      ++s_nLowDiffer;
+    if (!bSame || !bLowSame || (s_nChecked & 0x3F) == 0)
+      if (FILE *f = fopen("hyperion_stamp_check.log", "a")) {
+        fprintf(f, "%lu sets of stamps checked (the last %d), %lu differ; %lu reads made them first; "
+                   "%lu stamps of the slots below 8 against sub_46BBB0's, %lu sets differ\n",
+                s_nChecked, n, s_nDiffer, g_nStampReads, s_nLowStamps, s_nLowDiffer);
+        fclose(f);
+      }
+  }
+}
+
+namespace {
+
+const int kStampEntsMost = 0x4000;
+
+// Whether StampOne makes this stamp: its pattern within the scratch a thread keeps.
+bool StampFits(int bAir, int nRange)
+{
+  const mask_tbl_t *pTbl = &sgMaskTbls[nRange];
+  return (bAir != 0 ? pTbl->nShaded : pTbl->nDirect + pTbl->nShaded) <= kStampEntsMost;
+}
+
+// pLowMap: the fog map, where the stamp is the slots' below 8 too, and NULL where sub_46BBB0
+// has stamped those.
+void StampOne(int nPixelX, int nPixelY, int bAir, const PlayerSet &q, int nRange, bool bAtomic,
+              PlayerSet *pHidden, PlayerSet *pUnexplored, DWORD *pLowMap)
+{
+  const PlayerSet qSlots = q & PlayerSetHigh();
   const PlayerSet qKeep = ~qSlots;
-  static BYTE s_abLit[0x4000];
+  const bool bHigh = qSlots.Any();
+  const DWORD dwLow = pLowMap != NULL ? q.Low8() : 0;
+  if (!bHigh && dwLow == 0)
+    return;
+  const DWORD dwLowAnd = ~(dwLow << 8) & ~dwLow;  // sub_46BBB0's: seen and explored
+  static thread_local BYTE s_abLit[kStampEntsMost];
   const mask_tbl_t *pTbl = &sgMaskTbls[nRange];
   const int nTileX = nPixelX / 32, nTileY = nPixelY / 32;
   const int nCentre = gwMapWidth * nTileY + nTileX;
@@ -385,11 +681,17 @@ void MaskStampHx(int nPixelX, int nPixelY, int bAir, const PlayerSet &q, int nRa
     }
     s_abLit[i] = bLit;
     if (bLit) {
-      pHidden[nCentre + pEnt->dwTile] &= qKeep;
-      pUnexplored[nCentre + pEnt->dwTile] &= qKeep;
+      if (bHigh) {
+        StampAnd(&pHidden[nCentre + pEnt->dwTile], qKeep, bAtomic);
+        StampAnd(&pUnexplored[nCentre + pEnt->dwTile], qKeep, bAtomic);
+      }
+      if (dwLow != 0)
+        StampAndLow(&pLowMap[nCentre + pEnt->dwTile], dwLowAnd, bAtomic);
     }
   }
 }
+
+}  // namespace
 
 // Paints the light map into the mask overlay, one 8 by 8 block per light cell.
 // A block whose four corners agree is either cleared or shaded flat; otherwise

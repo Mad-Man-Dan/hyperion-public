@@ -13,6 +13,8 @@
 #include "../h/minimap.h"
 #include "../h/snd.h"
 #include "../h/TrigAct.h"
+#include "../port/gameplay/port_controls.h"  // Hyperion: PortControlsScroll, PortControlsFast
+#include "../port/gameplay/port_pad.h"  // Hyperion: PortPadPan
 #include "../port/render/port_camera.h"  // Hyperion: PortCameraScrollPixels
 #include "../port/data/port_formats.h"  // Hyperion: PortStarsNative
 #include "../port/render/port_present.h"  // Hyperion: PortDragScroll
@@ -326,6 +328,13 @@ void scroll_get_shift(int *pnShiftX, int *pnShiftY) {
     else if (gKeyTbl[0x25] != 0 || gKeyTbl[0x64] != 0)
       *pnShiftX = -1;
   }
+  // Hyperion: the player's own keys for it, W A S D (port_controls.cpp)
+  int nOwnX, nOwnY;
+  PortControlsScroll(&nOwnX, &nOwnY);
+  if (*pnShiftX == 0)
+    *pnShiftX = nOwnX;
+  if (*pnShiftY == 0)
+    *pnShiftY = nOwnY;
 }
 
 // Begin an auto-scroll to a tile-aligned position, retiring whatever callback
@@ -401,6 +410,62 @@ bool ScrollWindowActive(void) {
   return sgbWindowActive_g != 0;
 }
 
+// Hyperion: the scroll while the game's frame runs on the tick thread (scroll.h).
+bool ScrollTickBegin(PortTickScrollIn *pIn) {
+  if (sgbWindowActive_g == 0 || IsPausedSingleplayer() != 0 || sgbAutoScroll_g != 0 || gbSelectDragging != 0 ||
+      cursor_is_locked() != 0 || PortDragScrollHeld())
+    return false;
+  scroll_get_shift(&pIn->nShiftX, &pIn->nShiftY);
+  mou_get_pos(&pIn->nCursorX, &pIn->nCursorY);
+  if (pIn->nShiftX != 0 || pIn->nShiftY != 0)
+    PortViewScrollShown(pIn->nShiftX, pIn->nShiftY);
+  else
+    PortViewScrollShown(pIn->nCursorX <= 1 ? -1 : pIn->nCursorX >= g_portView.nWidth - 2 ? 1 : 0,
+                        pIn->nCursorY <= 1 ? -1 : pIn->nCursorY >= g_portView.nHeight - 2 ? 1 : 0);
+  const DWORD dwKey = gbMultiPlayerMode != 0 ? dword_6D3150 : dword_6D3138;
+  const DWORD dwEdge = gbMultiPlayerMode != 0 ? dword_6D314C : dword_6D3134;
+  const bool bFast = PortControlsFast();
+  for (int i = 0; i < 7; ++i) {
+    pIn->anKey[i] = PortCameraScrollPixels(sgScrollSpeeds_g[dwKey < 7 ? dwKey : 6][i]) * (bFast ? 2 : 1);
+    pIn->anEdge[i] = PortCameraScrollPixels(sgScrollSpeeds_g[dwEdge < 7 ? dwEdge : 6][i]);
+  }
+  pIn->fPixels = PortCameraScrollPixels(1000) / 1000.0;
+  pIn->nRamp = dword_6A5EEC < 6 ? static_cast<int>(dword_6A5EEC) : 6;
+  pIn->nLastX = dword_6A5EE4;
+  pIn->nLastY = dword_6A5EE8;
+  pIn->bKeyMoved = dword_6A5ECC != 0;
+  pIn->nScrollX = glScrollPixelX;
+  pIn->nScrollY = glScrollPixelY;
+  pIn->nMaxX = static_cast<int>(glMapPixelRgt);
+  pIn->nMaxY = static_cast<int>(glMapPixelBtm);
+  pIn->nWidth = g_portView.nWidth;
+  pIn->nHeight = g_portView.nHeight;
+  return true;
+}
+
+bool ScrollTickEnd(const PortTickScrollIn *pIn, const PortTickScrollOut *pOut) {
+  if (sgbAutoScroll_g != 0 || glScrollPixelX != pIn->nScrollX || glScrollPixelY != pIn->nScrollY)
+    return false;
+  const int nDX = pOut->nScrollX - pIn->nScrollX;
+  const int nDY = pOut->nScrollY - pIn->nScrollY;
+  if (nDY < 0)
+    cell_scroll_up(-nDY);
+  else if (nDY > 0)
+    cell_scroll_dn(nDY);
+  if (nDX < 0)
+    cell_scroll_lft(-nDX);
+  else if (nDX > 0)
+    cell_scroll_rgt(nDX);
+  dword_6A5EEC = static_cast<DWORD>(pOut->nRamp);
+  dword_6A5EE4 = pOut->nLastX;
+  dword_6A5EE8 = pOut->nLastY;
+  if (pOut->bKeyMoved != pIn->bKeyMoved)
+    dword_6A5ECC = pOut->bKeyMoved != 0;
+  if (nDX != 0 || nDY != 0)
+    gamemap_force_redraw();
+  return true;
+}
+
 // One frame of map scrolling: pick a direction from the keys or the screen
 // edge, ramp the step up, move the view and retire the auto-scroll callback.
 // 1.17 passes cursor_get_scroll_cursor only the X pointer, in ECX; EDX still
@@ -468,6 +533,7 @@ void scroll_update() {
       // Hyperion: the map under the cursor follows it at any zoom
       nDragX = PortCameraScrollPixels(nDragX);
       nDragY = PortCameraScrollPixels(nDragY);
+      PortViewScrollShown(nDragX, nDragY);
       if (nDragY < 0)
         cell_scroll_up(-nDragY);
       else if (nDragY > 0)
@@ -483,7 +549,32 @@ void scroll_update() {
     }
   }
 
+  // Hyperion: a controller's stick moves the map as far as it is pushed
+  int nPadX;
+  int nPadY;
+  if (sgbAutoScroll_g == 0 && PortPadPan(PortCameraScrollPixels(1000) / 1000.0, &nPadX, &nPadY)) {
+    PortViewScrollShown(nPadX, nPadY);
+    const LONG nPadFromX = glScrollPixelX;
+    const LONG nPadFromY = glScrollPixelY;
+    if (nPadY < 0)
+      cell_scroll_up(-nPadY);
+    else if (nPadY > 0)
+      cell_scroll_dn(nPadY);
+    if (nPadX < 0)
+      cell_scroll_lft(-nPadX);
+    else if (nPadX > 0)
+      cell_scroll_rgt(nPadX);
+    dword_6A5EEC = 0;
+    dword_6A5ECC = 1;
+    if (glScrollPixelX != nPadFromX || glScrollPixelY != nPadFromY) {
+      gamemap_force_redraw();
+      PortViewScrollStep(nPadFromX, nPadFromY);
+    }
+    return;
+  }
+
   scroll_get_shift(&s.x, &s.y);
+  const bool bKeys = s.x != 0 || s.y != 0;  // Hyperion: Shift may double their speed
   if (s.x != 0 || s.y != 0) {
     dwRow = gbMultiPlayerMode != 0 ? dword_6D3150 : dword_6D3138;
     dword_6A5ECC = 1;
@@ -514,6 +605,8 @@ void scroll_update() {
     dword_6A5EE4 = s.x;
     dword_6A5EE8 = s.y;
   }
+  if (sgbAutoScroll_g == 0)
+    PortViewScrollShown(s.x, s.y);  // Hyperion: zoomed out, from the map's edge as it shows
   const LONG nFromX = glScrollPixelX;  // Hyperion: for the camera's glide, below
   const LONG nFromY = glScrollPixelY;
   if (dword_6A5EEC != 0) {
@@ -521,7 +614,7 @@ void scroll_update() {
     // zoom; an auto-scroll's own speed as 1.17's
     int nSpeed = sgScrollSpeeds_g[dwRow][dword_6A5EEC];
     if (sgbAutoScroll_g == 0)
-      nSpeed = PortCameraScrollPixels(nSpeed);
+      nSpeed = PortCameraScrollPixels(nSpeed) * (bKeys && PortControlsFast() ? 2 : 1);
     if (dword_6A5EE8 < 0)
       s.y = cell_scroll_up(nSpeed);
     else if (dword_6A5EE8 > 0)

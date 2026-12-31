@@ -54,8 +54,11 @@ void accel_set_multi();              // 0x43F120
 void accel_set_single();             // 0x43F140
 void accel_close();                  // 0x43F1A0
 void accel_init();                   // 0x43F210
-// Hyperion: the tables again with the profile's keys (the hotkeys milestone K2)
+// Hyperion: the tables again without the keys the player changed
 void accel_apply_profile();
+void EventGameChar(WORD wChar);
+// Whether the keys are the game's: no message is being typed and no dialog is open.
+bool EventKeysFree(void);
 
 // The event layer proper.
 void init_events();                  // 0x43F330

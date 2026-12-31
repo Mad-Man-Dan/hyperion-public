@@ -112,6 +112,17 @@ void set_placebox(intptr_t a1, BYTE *pbOut, BYTE a3);
 // mode.
 void placebox_on(BYTE bCursor, WORD wUnitType);
 
+// Hyperion: the building being placed, for a finger (port_touch.cpp): its box in the map's pixels
+// while it stands on the map, whether it can be built there, and whether it is one for a geyser.
+// PlaceboxTake builds it with its first tile at a point of the view, as a click there does, under
+// the HUD's panels too.
+struct PlaceboxAt {
+  int nLeft, nTop, nWidth, nHeight;
+  bool bShown, bFits, bGas;
+};
+bool PlaceboxNow(PlaceboxAt *p);
+void PlaceboxTake(int nX, int nY);
+
 // 0x47E100 (399 B) and 0x47EB00 (280 B), from maphdr.cpp, both reached only
 // from PlaceGameStart.
 void PlaceStartingUnits(void);

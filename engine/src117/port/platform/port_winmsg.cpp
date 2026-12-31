@@ -6,8 +6,12 @@
 #include <windows.h>  // MSG, for SDL's message hook
 #endif
 #include "port_winmsg.h"
+#include "../tools/port_startup.h"  // PortStartupStep
 #include "../render/port_present.h"  // PORT_TEST_MOUSE
 #include "../data/port_sound.h"  // PortSoundForeground
+#include "../gameplay/port_pad.h"  // PortPadStep, a controller
+#include "../gameplay/port_touch.h"  // PortTouchEvent, a finger
+#include "../hud/port_low.h"  // PortLowStep, a second screen
 #include "port_standalone.h"  // PortModuleResource
 #ifdef HX_DESIGN
 #include "../../design/design_hooks.h"  // the design engine's hooks
@@ -15,10 +19,18 @@
 #include <SDL3/SDL.h>
 #include <string.h>
 #include <deque>
+#include <mutex>
 #include <vector>
 #if defined(_WIN32)
 #define SDL_MAIN_HANDLED  // Hyperion has its own entry (hyperion/hyperion.cpp)
 #include <SDL3/SDL_main.h>  // SDL_RegisterApp
+#endif
+#if defined(__ANDROID__)
+#include <jni.h>
+#include <atomic>
+#include "../../h/gds_inifile.h"  // ini_file_close
+extern WORD gwGameMode;
+extern BYTE gbInMsgMode;  // 0x6BE658 (textbox.cpp): a message is being typed
 #endif
 #if defined(__EMSCRIPTEN__)
 #include <emscripten/html5.h>  // emscripten_get_pointerlock_status
@@ -49,6 +61,24 @@ static SDL_Window *g_window;
 static void *g_hWnd;          // the HWND on Windows, the SDL window elsewhere
 static WinMsgProc g_pfnProc;
 static std::deque<WinMsg> g_queue;  // made from SDL's events and posted, in order
+// The queue's lock: the window's thread fills it while the game's frame runs on the tick thread
+// (WinMsgPumpOnly), and that frame may post a message.
+static std::mutex g_queueLock;
+// The last mouse message put in the queue (not the wheel's, whose place is the screen's), and
+// how many there have been: where the cursor will be once it is dispatched (WinMsgMouseLast).
+static LONG_PTR g_lMouseLast;
+static UINT_PTR g_wMouseLast;
+static unsigned int g_nMouseSerial;
+
+// The lock held: a mouse message noted as the last.
+static void MouseNote(unsigned int uMsg, UINT_PTR wParam, LONG_PTR lParam)
+{
+  if (uMsg < 0x0200 || uMsg > 0x0209)  // WM_MOUSEMOVE to WM_MBUTTONDBLCLK
+    return;
+  g_lMouseLast = lParam;
+  g_wMouseLast = wParam;
+  ++g_nMouseSerial;
+}
 
 // A key's state, as GetKeyState gives it: bit 7 down, bit 0 toggled.
 static BYTE g_keys[256];
@@ -111,6 +141,7 @@ static KeyInfo KeyOf(SDL_Scancode sc, SDL_Keycode key, SDL_Keymod mod)
   struct Row { SDL_Scancode sc; BYTE vk; BYTE scan; bool bExt; BYTE vkNoNum; };
   static const Row kRows[] = {
     {SDL_SCANCODE_0, '0', 0x0B, false, 0}, {SDL_SCANCODE_RETURN, VK_RETURN_, 0x1C, false, 0},
+    {SDL_SCANCODE_AC_BACK, VK_ESCAPE_, 0x01, false, 0},  // Android's Back
     {SDL_SCANCODE_ESCAPE, VK_ESCAPE_, 0x01, false, 0}, {SDL_SCANCODE_BACKSPACE, VK_BACK_, 0x0E, false, 0},
     {SDL_SCANCODE_TAB, VK_TAB_, 0x0F, false, 0}, {SDL_SCANCODE_SPACE, VK_SPACE_, 0x39, false, 0},
     {SDL_SCANCODE_MINUS, 0xBD, 0x0C, false, 0}, {SDL_SCANCODE_EQUALS, 0xBB, 0x0D, false, 0},
@@ -182,6 +213,8 @@ static void Push(unsigned int uMsg, UINT_PTR wParam, LONG_PTR lParam)
   m.wParam = wParam;
   m.lParam = lParam;
   m.dwTime = WinMsgTicks();
+  std::lock_guard<std::mutex> lock(g_queueLock);
+  MouseNote(uMsg, wParam, lParam);
   g_queue.push_back(m);
 }
 
@@ -380,10 +413,16 @@ void WinMsgWebHeld(float *pX, float *pY)
 
 static void Translate(const SDL_Event &e)
 {
+  if (PortTouchEvent(e))
+    return;
   switch (e.type) {
   case SDL_EVENT_KEY_DOWN:
   case SDL_EVENT_KEY_UP:
     KeyEvent(e.key);
+    break;
+  case SDL_EVENT_GAMEPAD_ADDED:
+  case SDL_EVENT_GAMEPAD_REMOVED:
+    PortPadEvent(e);
     break;
   case SDL_EVENT_TEXT_INPUT:
     TextEvent(e.text.text);
@@ -518,8 +557,85 @@ static bool SDLCALL WindowsHook(void *, MSG *pMsg)
 }
 #endif
 
-static void Pump(void)
+#if defined(__ANDROID__)
+static Uint64 g_nTextAt;  // when text was last wanted, 0 not since the keyboard was put away
+static bool g_bTextAgain;  // the keyboard is asked for
+
+void WinMsgTextWanted(bool bPressed, bool bAtOnce)
 {
+  g_bTextAgain = g_bTextAgain || bPressed || (bAtOnce && g_nTextAt == 0);
+  g_nTextAt = SDL_GetTicks() + 1;
+}
+
+static std::atomic<int> g_nKeyboard;
+
+int WinMsgKeyboardCovers(void)
+{
+  return g_nKeyboard;
+}
+
+// HyperionActivity.java's, on Android's own thread, as the keyboard moves.
+extern "C" JNIEXPORT void JNICALL Java_dev_hyperionhq_hyperion_HyperionActivity_nativeKeyboard(JNIEnv *, jclass, jint n)
+{
+  g_nKeyboard = n;
+}
+
+// The app put behind another: Android may end it from there with no word, so the preferences
+// classic keeps as it exits are kept now.
+static bool SDLCALL Leaving(void *, SDL_Event *e)
+{
+  if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND)
+    ini_file_close(0);
+  return true;
+}
+
+static void TextStep(void)
+{
+  // the window with the player again, as after a touch on a second screen: asked for once more,
+  // since Android shows no keyboard for a window without it
+  static bool s_bFocus;
+  const bool bFocus = (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+  g_bTextAgain = g_bTextAgain || (bFocus && !s_bFocus && g_nTextAt != 0);
+  s_bFocus = bFocus;
+  if (g_nTextAt == 0)
+    return;
+  if (SDL_GetTicks() > g_nTextAt + 300) {
+    g_nTextAt = 0;
+    SDL_StopTextInput(g_window);
+  } else if (g_bTextAgain && SDL_ScreenKeyboardShown(g_window)) {
+    // one put away by its own button is still up to SDL, which would not show it: put away there
+    // too, and shown once SDL has heard of it, some steps later
+    SDL_StopTextInput(g_window);
+    return;
+  } else if (g_bTextAgain) {
+    // a name, not a sentence: no guesses at words in place of what was typed
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTINPUT_TYPE_NUMBER, SDL_TEXTINPUT_TYPE_TEXT_USERNAME);
+    SDL_SetBooleanProperty(props, SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, false);
+    SDL_SetBooleanProperty(props, SDL_PROP_TEXTINPUT_MULTILINE_BOOLEAN, false);
+    SDL_StartTextInputWithProperties(g_window, props);
+    SDL_DestroyProperties(props);
+  }
+  g_bTextAgain = false;
+}
+#else
+void WinMsgTextWanted(bool, bool)
+{
+}
+
+int WinMsgKeyboardCovers(void)
+{
+  return 0;
+}
+#endif
+
+static void Pump(bool bRest = true)
+{
+#if defined(__ANDROID__)
+  if (gwGameMode == 3 && gbInMsgMode)
+    WinMsgTextWanted(false, true);  // a message is typed on the screen's keyboard
+  TextStep();
+#endif
   SDL_PumpEvents();
   SDL_Event e;
   while (SDL_PeepEvents(&e, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) == 1)
@@ -527,6 +643,9 @@ static void Pump(void)
     if (!DesignEvent(&e))  // the design engine's panels see it first
 #endif
     Translate(e);
+  PortTouchStep(bRest);
+  PortPadStep(bRest);
+  PortLowStep();
 }
 
 // The first timer that is due becomes WM_TIMER, and comes due again a period later.
@@ -557,16 +676,46 @@ static void Fill(WinMsg *pMsg, const WinMsg &m)
   pMsg->nPtY = static_cast<short>((l >> 16) & 0xFFFF);
 }
 
+// The queue's first message taken; false when it is empty.
+static bool Take(WinMsg *pMsg)
+{
+  std::lock_guard<std::mutex> lock(g_queueLock);
+  if (g_queue.empty())
+    return false;
+  *pMsg = g_queue.front();
+  g_queue.pop_front();
+  return true;
+}
+
 BOOL WinMsgPeek(WinMsg *pMsg)
 {
-  if (g_queue.empty())
+  WinMsg m;
+  bool bGot = Take(&m);
+  if (!bGot) {
     Pump();
-  if (!g_queue.empty()) {
-    Fill(pMsg, g_queue.front());
-    g_queue.pop_front();
+    bGot = Take(&m);
+  }
+  if (bGot) {
+    Fill(pMsg, m);
     return TRUE;
   }
   return TimerDue(pMsg) ? TRUE : FALSE;
+}
+
+void WinMsgPumpOnly(void)
+{
+#ifndef HX_DESIGN
+  Pump(false);
+#endif
+}
+
+unsigned int WinMsgMouseLast(int *pnX, int *pnY, UINT_PTR *pwParam)
+{
+  std::lock_guard<std::mutex> lock(g_queueLock);
+  *pnX = static_cast<short>(g_lMouseLast & 0xFFFF);
+  *pnY = static_cast<short>((g_lMouseLast >> 16) & 0xFFFF);
+  *pwParam = g_wMouseLast;
+  return g_nMouseSerial;
 }
 
 BOOL WinMsgGet(WinMsg *pMsg)
@@ -575,7 +724,7 @@ BOOL WinMsgGet(WinMsg *pMsg)
     if (WinMsgPeek(pMsg))
       return pMsg->uMsg != WM_QUIT_;
     // until an event, or the next timer
-    Sint32 nWait = 100;
+    Sint32 nWait = PortPadBusy() ? 5 : 100;
     const Uint64 nNow = SDL_GetTicks();
     for (const Timer &t : g_timers) {
       const Sint64 nLeft = static_cast<Sint64>(t.nDue) - static_cast<Sint64>(nNow);
@@ -590,6 +739,18 @@ LONG_PTR WinMsgDispatch(const WinMsg *pMsg)
 {
   if (pMsg->uMsg == WM_TIMER_ && pMsg->lParam != 0) {
     reinterpret_cast<WinMsgTimerProc>(pMsg->lParam)(pMsg->hWnd, WM_TIMER_, pMsg->wParam, pMsg->dwTime);
+    return 0;
+  }
+  if (pMsg->uMsg == PORT_PAD_MSG) {
+    PortPadMsg(pMsg->hWnd, pMsg->wParam, pMsg->lParam);
+    return 0;
+  }
+  if (pMsg->uMsg == PORT_TOUCH_MSG) {
+    PortTouchMsg(pMsg->wParam, pMsg->lParam);
+    return 0;
+  }
+  if (pMsg->uMsg == PORT_LOW_MSG) {
+    PortLowMsg(pMsg->hWnd, pMsg->wParam, pMsg->lParam);
     return 0;
   }
   if (g_pfnProc == NULL || pMsg->hWnd == NULL)
@@ -622,6 +783,7 @@ BOOL WinMsgTranslate(const WinMsg *pMsg)
   m.wParam = static_cast<UINT_PTR>(c);
   m.lParam = (pMsg->lParam & ~0xFFFF) | lRepeat;
   // ahead of what is queued, as Windows posts it to the front of the input
+  std::lock_guard<std::mutex> lock(g_queueLock);
   g_queue.push_front(m);
   return TRUE;
 }
@@ -635,6 +797,9 @@ BOOL WinMsgPost(void *hWnd, unsigned int uMsg, UINT_PTR wParam, LONG_PTR lParam)
   m.wParam = wParam;
   m.lParam = lParam;
   m.dwTime = WinMsgTicks();
+  std::lock_guard<std::mutex> lock(g_queueLock);
+  if (m.hWnd == g_hWnd)
+    MouseNote(uMsg, wParam, lParam);
   g_queue.push_back(m);
   return TRUE;
 }
@@ -833,8 +998,13 @@ int WinMsgTranslateAccelerator(void *hWnd, void *hAccel, const WinMsg *pMsg)
 void *WinMsgCreateWindow(WinMsgProc pfnProc, const char *pszTitle)
 {
   g_pfnProc = pfnProc;
-  if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
+#if defined(__ANDROID__)
+  SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");  // a key as the others, not the way out
+#endif
+  if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+    PortStartupStep("window", "SDL's video did not start: %s", SDL_GetError());
     return NULL;
+  }
 #if defined(_WIN32)
   // 1.17's window class name, which an instance check and the test tools look for, and
   // its double clicks
@@ -851,16 +1021,23 @@ void *WinMsgCreateWindow(WinMsgProc pfnProc, const char *pszTitle)
     flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
 #endif
   g_window = SDL_CreateWindow(pszTitle, 640, 480, flags);
-  if (g_window == NULL)
+  if (g_window == NULL) {
+    PortStartupStep("window", "SDL made none: %s", SDL_GetError());
     return NULL;
+  }
 #if defined(_WIN32)
   g_hWnd = SDL_GetPointerProperty(SDL_GetWindowProperties(g_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
   SDL_SetWindowsMessageHook(WindowsHook, NULL);
 #else
   g_hWnd = g_window;
 #endif
-  // keys' text comes as SDL's text events, for the whole of the game
+#if defined(__ANDROID__)
+  SDL_AddEventWatch(Leaving, NULL);
+#else
+  // keys' text comes as SDL's text events, for the whole of the game; on Android it would keep the
+  // screen's keyboard open
   SDL_StartTextInput(g_window);
+#endif
   const SDL_Keymod mod = SDL_GetModState();
   g_keys[VK_CAPITAL_] = (mod & SDL_KMOD_CAPS) ? 1 : 0;
   g_keys[VK_NUMLOCK_] = (mod & SDL_KMOD_NUM) ? 1 : 0;

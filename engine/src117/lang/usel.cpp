@@ -37,6 +37,13 @@
 #include "gamesnd.h"       // gamesnd_ack
 #include "CUnitCombat.h"   // IsVulnerableType
 #include "net_cmds.h"      // send_net_cmd_Action
+#include <algorithm>       // Hyperion: std::sort
+#include <stdlib.h>        // Hyperion: abs
+#include <vector>
+#include "rclick.h"        // Hyperion: gamemap_rclick_default, unit_has_rclick_action, show_target_x
+#include "cursor.h"        // Hyperion: is_enemy_unit
+#include "../port/gameplay/port_groupattack.h"  // Hyperion: the group attack
+#include "playerlimits.h"  // Hyperion: PLAYER_NEUTRAL
 #include "../port/render/port_view.h"  // Hyperion: PortViewScreenToMap, g_portView
 #include "../h/playervision.h"  // Hyperion: the replay viewer past slot 7 (stage D)
 #include "../h/selectlimits.h"  // Hyperion: SELECTION_MAX
@@ -516,12 +523,87 @@ void __fastcall sub_4BBDD0(CUnit **ppSlot, int nCount,
 // usel_drag_end, where the oracle emits a real call; at 166 bytes with two calls
 // of its own it is far past the inline budget, so nothing here asks for that.
 
+// Hyperion: the group attack's box (port_groupattack.h). A right button press on the map is held
+// until the release: a drag is a red box and its enemies the targets, anything less the right
+// click the press would have been. It shares the band box's rect, anchor and flag.
+#ifndef gwMapPixWidth
+#ifdef OC_DLL_MODE
+#define gwMapPixWidth (*reinterpret_cast<WORD *>(OC_VA(0x543230u)))
+#else
+extern upos_t gwMapPixWidth;
+#endif
+#endif
+static bool s_bAttackBox;
+static bool s_bAttackClick;     // the click is being given: the press is not held again
+static dlgevt_t s_attackPress;
+static BYTE s_bAttackShift;     // shift as the button went down
+
+// The box on the map.
+static void AttackBoxRect(mrect_t *pRect)
+{
+  int nLeft, nTop, nRight, nBottom;
+  PortViewScreenToMap(sgSelectRect.left, sgSelectRect.top, &nLeft, &nTop);
+  PortViewScreenToMap(sgSelectRect.right, sgSelectRect.bottom, &nRight, &nBottom);
+  pRect->left = (std::max)(0, (std::min)(nLeft, gwMapPixWidth - 1));
+  pRect->top = (std::max)(0, (std::min)(nTop, gwMapPixHeight - 1));
+  pRect->right = (std::max)(0, (std::min)(nRight, gwMapPixWidth - 1));
+  pRect->bottom = (std::max)(0, (std::min)(nBottom, gwMapPixHeight - 1));
+}
+
+// The enemies in the box the player can see and select, units before buildings and the nearest
+// its middle first.
+static std::vector<CUnit *> AttackBoxTargets()
+{
+  std::vector<CUnit *> found;
+  mrect_t rc;
+  AttackBoxRect(&rc);
+  CUnit **ppList = find_units_in_rect(&rc);
+  for (CUnit **pp = ppList; *pp != NULL; ++pp) {
+    CUnit *pUnit = *pp;
+    if (gulUnitTypeFlags[pUnit->wType] & 0x10)
+      pUnit = pUnit->subunit;
+    if (pUnit == NULL || pUnit->pSprite == NULL || pUnit->bPlayer == g_LocalNationID ||
+        pUnit->bPlayer == PLAYER_NEUTRAL || !is_enemy_unit(pUnit) || (pUnit->dwFlags & 0x4000000))
+      continue;
+    if (!(pUnit->pSprite->bVisibilityFlags & gdwLocalMask) && !ViewHxSpriteSeen(pUnit->pSprite))
+      continue;
+    if ((pUnit->dwFlags & 0x300) && !(pUnit->dwUnionE4 & gdwLocalMask) && !ViewHxDetected(pUnit))
+      continue;
+    if (usel_type_unselectable(pUnit->wType))
+      continue;
+    found.push_back(pUnit);
+  }
+  finish_unit_iteration(ppList);
+  const int nX = (rc.left + rc.right) / 2, nY = (rc.top + rc.bottom) / 2;
+  auto Key = [nX, nY](CUnit *p) {
+    const long long dx = PosU(p->pSprite->wPosX) - nX, dy = PosU(p->pSprite->wPosY) - nY;
+    return dx * dx + dy * dy + ((gulUnitTypeFlags[p->wType] & 1) ? 1LL << 40 : 0);
+  };
+  std::sort(found.begin(), found.end(), [&Key](CUnit *a, CUnit *b) {
+    const long long qa = Key(a), qb = Key(b);
+    return qa != qb ? qa < qb : a < b;
+  });
+  if (found.size() > SELECTION_WIDE)
+    found.resize(SELECTION_WIDE);
+  return found;
+}
+
+// Lights the targets' circles: CSprite::UpdateFlash shows one while the count's bit 3 is set, so
+// 15 again each frame keeps it lit.
+static void AttackBoxMark(BYTE bFlash)
+{
+  for (CUnit *pUnit : AttackBoxTargets())
+    pUnit->pSprite->bFlashCounter = bFlash;
+}
+
 // Two arms, draw and teardown, over the same rect.
 void __fastcall usel_draw_rect(void)
 {
   if (gbSelectDragging) {
     if (gwMouseFlags) {
-      _bmp_pen = sgbPens_g[18];
+      _bmp_pen = sgbPens_g[s_bAttackBox ? 20 : 18];  // Hyperion: red for the group attack's
+      if (s_bAttackBox)
+        AttackBoxMark(0x0F);
       bmp_rect(sgSelectRect.left, sgSelectRect.top,
                sgSelectRect.right - sgSelectRect.left + 1,
                sgSelectRect.bottom - sgSelectRect.top + 1);
@@ -643,6 +725,7 @@ void __fastcall usel_drag_start(dlgevt_t *pEvent)
   if (placebox_is_on())
     set_placebox(0, NULL, 1);
 
+  s_bAttackBox = false;
   mou_cager(reinterpret_cast<intptr_t>(&gGameMapRect));
 
   gpfCancelDrag  = usel_cancel_drag;
@@ -1252,6 +1335,29 @@ rally:
     pTarget->DisplayRallyTarget();
 }
 
+// Hyperion: a unit found already (a finger's, port_touch.cpp) selected as a click does, alone or with
+// every unit of its type on the screen.
+void UselSelectUnit(CUnit *pTarget, bool bAllOfType)
+{
+  CUnit *ppSel[USEL_SELECT_CAPACITY];
+  memset(ppSel, 0, sizeof(ppSel));
+  int nFound = 1;
+  if (bAllOfType) {
+    rect16_t rcView;
+    UselScreenRect(&rcView);
+    CUnit **ppIter = get_units_in_rect(&rcView);
+    nFound = sub_4BC5B0(ppIter, ppSel, pTarget);
+    finish_unit_iteration(ppIter);
+  } else {
+    ppSel[0] = pTarget;
+  }
+  if (nFound == 0)
+    return;
+  sub_4BCE70(nFound, ppSel, 1, 1);
+  if (nFound == 1 && pTarget->bPlayer == g_ActiveNationID && pTarget->IsRallyer())
+    pTarget->DisplayRallyTarget();
+}
+
 // Registered globals only usel_click_target reads.
 #ifdef OC_DLL_MODE
   #ifndef gpStatUnit
@@ -1371,4 +1477,86 @@ void __fastcall usel_click_target(int nX, int nY, intptr_t nTarget, int nCard)
   gamesnd_ack(gpStatUnit);
 send:
   send_net_cmd_Action(nX, nY, pTarget, nCard, bOrder, byte_665E68);
+}
+
+// ---------------------------------------------------------------------------
+// Hyperion: the group attack's box, its mouse
+// ---------------------------------------------------------------------------
+
+// Whether the selection is the player's and has a unit that can be sent to attack.
+static bool AttackBoxArmed()
+{
+  if (gPlayback || gpStatUnit == NULL || gpStatUnit->bPlayer != g_LocalNationID || GetSelectedOwner() != g_LocalNationID)
+    return false;
+  for (int i = 0; i < SelectionMax(); i++) {
+    CUnit *pUnit = StatUnits()[i];
+    if (pUnit != NULL && unit_has_rclick_action(pUnit) &&
+        (pUnit->CanAttack() || pUnit->wType == 0x48 || pUnit->wType == 0x52 || pUnit->wType == 0x53 || pUnit->wType == 0x51))
+      return true;
+  }
+  return false;
+}
+
+static void usel_attack_moved(dlgevt_t *pEvent)
+{
+  if (!gbSelectDragging && abs(pEvent->nX - sgSelectStart.x) <= 4 && abs(pEvent->nY - sgSelectStart.y) <= 4)
+    return;
+  usel_drag_moved(pEvent);
+}
+
+static void usel_attack_end(dlgevt_t *pEvent)
+{
+  usel_attack_moved(pEvent);
+  const bool bBox = gbSelectDragging != 0;
+  game_reset_handlers();
+  cursor_set(DetermineCursor());
+  gbSelectDragging = 0;
+  s_bAttackBox = false;
+  if (!bBox) {
+    const BYTE bShift = byte_665E68;
+    byte_665E68 = s_bAttackShift;
+    s_bAttackClick = true;
+    gamemap_rclick_default(&s_attackPress);
+    s_bAttackClick = false;
+    byte_665E68 = bShift;
+    return;
+  }
+  if (!AttackBoxArmed())
+    return;
+  mrect_t rc;
+  AttackBoxRect(&rc);
+  const int nX = (rc.left + rc.right) / 2, nY = (rc.top + rc.bottom) / 2;
+  std::vector<CUnit *> targets = AttackBoxTargets();
+  if (targets.empty()) {
+    // an attack-move to the middle, for a selection that can walk there
+    bool bMoves = false;
+    for (int i = 0; i < SelectionMax() && !bMoves; i++)
+      bMoves = StatUnits()[i] != NULL && StatUnits()[i]->CanMove();
+    if (!bMoves)
+      return;
+    send_net_cmd_Action(static_cast<WORD>(nX), static_cast<WORD>(nY), NULL, 0xE4, 0x0E, s_bAttackShift);
+    show_target_x(nX, nY, NULL);
+  } else {
+    send_net_cmd_GroupAttack(static_cast<int>(targets.size()), targets.data(), nX, nY, s_bAttackShift);
+    for (CUnit *pUnit : targets)
+      pUnit->pSprite->bFlashCounter = 0x1F;
+  }
+  gamesnd_ack(gpStatUnit);
+}
+
+bool usel_attack_start(dlgevt_t *pEvent)
+{
+  if (s_bAttackClick || !GroupAttackDraws() || !GroupAttackOn() || !AttackBoxArmed() ||
+      console_collision(pEvent->nX, pEvent->nY))
+    return false;
+  s_attackPress = *pEvent;
+  s_bAttackShift = byte_665E68;
+  s_bAttackBox = true;
+  mou_cager(reinterpret_cast<intptr_t>(&gGameMapRect));
+  gpfCancelDrag = usel_cancel_drag;
+  gEventHooks[8] = usel_attack_end;
+  gEventHooks[3] = usel_attack_moved;
+  sgSelectStart.x = pEvent->nX;
+  sgSelectStart.y = pEvent->nY;
+  return true;
 }

@@ -80,7 +80,7 @@ extern point16_t gUnitAddOnOffset[96] OC_UNALIGNED;
 // as the oracle has them, and without it DispatchBuildAddon is 15 B short.
 OC_EMIT __forceinline void CUnit::CancelAddon()
 {
-  CUnit *pAddon = (CUnit *)dwUnionEC;
+  CUnit *pAddon = (CUnit *)dwUnionEC.v;
 
   if (pAddon != NULL && (pAddon->dwFlags & 1) == 0)
     pAddon->CancelBuild();
@@ -91,7 +91,7 @@ OC_EMIT __forceinline void CUnit::CancelAddon()
 void CUnit::DispatchBuildAddon()
 {
   DWORD dwUnitFlags = dwFlags;
-  CUnit *pAddon = (CUnit *)dwUnionEC;
+  CUnit *pAddon = (CUnit *)dwUnionEC.v;
 
   if (dwUnitFlags & 0x400)
     return;
@@ -132,7 +132,7 @@ void CUnit::DispatchNukeTrain()
   switch (bOrderState) {
   case 0:
     {
-      CUnit *pNuke = (CUnit *)dwUnionEC;
+      CUnit *pNuke = (CUnit *)dwUnionEC.v;
       if (pNuke != NULL) {
         pUnionD0 = pNuke;
         pNuke->pUnion80 = this;
@@ -239,7 +239,7 @@ void CUnit::DispatchPlaceAddon()
 BOOL CUnit::IsConstructingAddon()
 {
   if (bBackgroundOrderId == 0x25 && (dwFlags & 2)) {
-    CUnit *pAddon = (CUnit *)dwUnionEC;
+    CUnit *pAddon = (CUnit *)dwUnionEC.v;
     if (pAddon && !(pAddon->dwFlags & 1))
       return TRUE;
   }

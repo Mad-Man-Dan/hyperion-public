@@ -9,6 +9,10 @@
 
 // 0x4B3230.
 void sub_4B3230();
+// Hyperion: a unit type's requirements as TTAllowed walks them, the run's first opcode,
+// closed by 0xFFFF; NULL for a type with none. Read at a game's start by Hyperion AI's tree
+// (port/ai/port_hxai_tree.cpp).
+const WORD *TTRequirements(WORD wUnitId);
 
 // The TU's other functions are declared elsewhere: TTBaseUnitType in
 // CUnitSearches.h and get_allowed_err and set_allowed_err in net_cmds.h, which

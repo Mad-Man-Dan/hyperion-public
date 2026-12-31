@@ -60,6 +60,20 @@ void PortPresentPalette(const void *pEntries, int nFirst, int nCount);
 // The screen's palette as it stands, 256 entries of red, green and blue.
 void PortPresentPaletteRGB(unsigned char *pRGB);
 void PortPresentFrame(void);
+// While the game's frame runs on the tick thread (port_tick.cpp), the window's thread calls
+// this between its waits: the system's input goes into the message queue, and when a frame is
+// due the last picture is shown again from what the GPU presenter kept of it
+// (PortGpuFrameAgain). Nothing of the game is read or run. PortPresentAgainCan says whether a
+// picture can be shown so: the GPU presenter, in a window that is shown. PortPresentAgainDueIn
+// is the seconds to the next one due, 0 for now, and a pump's period where none will be shown.
+void PortPresentAgain(void);
+// Where the last mouse message put in the queue will have the game's cursor once it is
+// dispatched, in game pixels, and that message's count (WinMsgMouseLast); 0 when it will not
+// move it (none yet, a window that ignores the mouse, a place off the game's picture). Reads
+// the window and nothing of the game: for the cursor of a frame shown again.
+unsigned int PortCursorLive(int *pnX, int *pnY);
+bool PortPresentAgainCan(void);
+double PortPresentAgainDueIn(void);
 // Settings, "Frame rate" (port_present.cpp): PortFrameRate is the choice, 0 as 1.17 (frames
 // only on the game loop's steps) to 5 no limit; PortFrameDue is true once a frame period,
 // for the game loop to draw one.
@@ -74,9 +88,18 @@ void PortFrameRateSet(int nRate);
 // renderer has the first and the last; Soft and Softer are filtered there.
 void PortArtFilterSet(int nStep);
 bool PortFrameDue(void);
+// On a device on a battery, with Settings' Save power: whether a frame due would show what the last
+// one did, as between two of the game's steps with the view and the pointer still. bStep: the game
+// has stepped since the last pass; bPointer: the pointer has moved. Asked once a pass, told of a
+// frame drawn by PortFrameDrawn. HYPERION_STILL=0 or 1 has it never or anywhere.
+bool PortFrameStill(bool bStep, bool bPointer);
+void PortFrameDrawn(void);
 // The seconds until PortFrameDue next gives a frame: 0 when one is due or the rate has no
 // limit, below 0 at 1.17's way, which draws whenever anything is new.
 double PortFrameDueIn(void);
+// A frame was shown off the beat (the game's new frame, after frames shown again while it ran):
+// the next is due a period from now.
+void PortFrameDueRestart(void);
 // A benchmark run's seconds (port_bench.cpp): true hands on the part of a second since the last;
 // false drops it, as a run starts.
 void PortPresentPerfFlush(bool bKeep);
@@ -101,9 +124,9 @@ int PortVidWindowRows(void);
 void PortVidPicture(const PortVideoPlanes *pPlanes, int nShowW, int nShowH);
 void PortToggleFullscreen(void);
 int PortScreenshot(const char *pszFile);
-// The width in game pixels, at 480 rows, of the display the window is on, or 0
-// before the window is up.
-int PortDisplayViewWidth(void);
+// The size of the display the window is on, whose shape a view fits; on Android the part of the
+// screen the app has. 0 by 0 before the window is up.
+void PortDisplayShape(int *pnWidth, int *pnHeight);
 
 // How the window is shown (port_present.cpp; Settings' "Display" and "Monitor and
 // resolution"): in a window, in full screen at a display mode of its own, or borderless over
@@ -145,7 +168,8 @@ void PortPresentFrontBegin(int *pnWidth, int *pnHeight, float *pfRefresh);
 void PortPresentFrontEnd(void);
 // The front end's last frame stays up while 1.17's screens pass between two of its own (a section
 // chosen from another, through 1.17's main menu): the game's frames, which would show those
-// screens black, are not presented until the next PortPresentFrontBegin, or 1.5 s at most.
+// screens black, are not presented until the next PortPresentFrontBegin, or 1.5 s at most, and
+// the pointer is not held to the game's picture meanwhile. Called before PortPresentFrontEnd.
 void PortPresentFrontKeep(void);
 void PortPresentClientSize(int *pnWidth, int *pnHeight);
 LONG PortMouseToGame(LONG lParam);
@@ -153,6 +177,19 @@ void PortCursorGet(int *pnX, int *pnY);
 void PortCursorSet(int nX, int nY);
 struct tagRECT;
 void PortClipCursor(const struct tagRECT *prcGame);
+// The pointer for a controller (port_pad.cpp), in the window's client pixels: where it is and the
+// window's size, false while another window has the player; put somewhere; the game's pixels to one
+// of them; and a place in the game's pixels, and back. In a test's window it is the test's mouse.
+bool PortPointerPlayers(void);  // a window a player sees, not a hidden or background run
+bool PortPointerGet(float *pfX, float *pfY, float *pfW, float *pfH);
+void PortPointerPut(float fX, float fY);
+void PortPointerScale(float *pfX, float *pfY);
+void PortPointerToGame(float fX, float fY, int *pnX, int *pnY);
+void PortPointerFromGame(float fX, float fY, float *pfX, float *pfY);
+// While a layer over the game draws (port_overlay.h): the part of the game's picture w x h whose corner
+// is at fFromX, fFromY shown again at x, y, under the layers and over the HUD, in the target's pixels.
+// One a frame.
+void PortPresentLens(float fFromX, float fFromY, float x, float y, float w, float h);
 // Settings: whether a game's whole-view cage holds the cursor ("confineMouse"), and the
 // middle button's drag ("dragScroll"; scroll_update asks PortDragScroll each step, which
 // says whether the button is held and how far to move the view).
@@ -170,6 +207,8 @@ void PortCursorOffGame(LONG lParam);
 // The same where the pointer is now, with no move: a layer over the whole window came or went (the
 // game menu, port_front_gamemenu.cpp).
 void PortCursorRecheck(void);
+// The system's cursor out of sight in the menus while a controller has something selected there.
+void PortPointerHide(bool bHide);
 // Whether game pixel nX, nY is under the panels of a layer that are the console's to the game
 // (PORT_OVERLAY_CONSOLE, the music player's windows): console_collision answers yes there.
 bool PortCursorOverLayer(int nX, int nY);
@@ -179,6 +218,8 @@ void PortCursorHoldScroll(bool bHold);
 #define PORT_DRAG_SPEED_DEFAULT 0.3f  // the drag at about half the cursor's movement
 void PortDragScrollSet(bool bOn, float fSpeed);
 bool PortDragScroll(int *pnX, int *pnY);
+// Whether the middle button's drag has the scroll now, with nothing taken of its movement.
+bool PortDragScrollHeld(void);
 // Settings' "Mouse sensitivity": while a cage holds the cursor in a game, each mouse move puts the
 // pointer where the mouse's movement times the scale takes it. PortMouseScale, for each move:
 // true with that place in client pixels; false leaves the move as Windows made it.

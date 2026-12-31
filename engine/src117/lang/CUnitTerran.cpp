@@ -524,7 +524,7 @@ void CUnit::DispatchNukeTrack() {
         0xE7, pUnion80->wOrderTargetX, pUnion80->wOrderTargetY, owner.n));
     if (pUnionD0 != NULL) {
       pUnionD0->pSprite->bElevationLevel = pSprite->bElevationLevel + 1;
-      reinterpret_cast<CThingy *>(pUnionD0)->UpdateVisibility();
+      reinterpret_cast<CThingy *>(pUnionD0.v)->UpdateVisibility();
     }
     bOrderState = 6;
     break;

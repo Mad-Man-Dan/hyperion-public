@@ -37,6 +37,9 @@ only, so a replay still plays the same game under them.
 | `src117/port/tools/port_framelog.cpp`, `.h` | the frame log: a row for every game frame and every frame shown, `HYPERION_FRAME_LOG` or the channel's `framelog` |
 | `tools/hxbench.py` | before-and-after measurement: builds, configurations and settings over replays, as JSON lines |
 | `tools/hxrender.py` | large games measured frame by frame: a bench of computer players, its replay watched at zoom 1 to 16 with the frame log on, and the report; snapshots of one frame two ways and their comparison; the game alone sampled over a stretch of a replay |
+| `tools/stressmap.py` | the stress maps, `Stress 512.hxm`, `Stress 1024.hxm`, `Stress 1024 Teams.hxm` (`--corners`, four teams' corners), `Stress 1024 Teams Armies.hxm` (`--placed`, the armies in the map) and `Stress 1024 Teams All Units.hxm` (`--others`, every unit of the three races in them): 512 or 1,024 tiles of open jungle and 64 starts placed so every stress army is made whole, and a check of an army's room on it |
+| `tools/hxpace.py` | a game on screen at its own speed, from the frame log: the frames shown a second and the gaps between them, the game's frames a second against its speed's; a replay (`--faster 2` presses it up to Fastest) or a benchmark's game as it is made, with a test's mouse or keys; `--profile` samples the measured window alone into the run's `profile.log`; `--play` is the same game full screen with the focus until it is closed, its numbers after. Its game folder is `testrun/hx64_pace`, its runs `testrun/pace_runs/`, its port 27321 or `HXPACE_PORT`'s |
+| `tools/android_power.py` | what Hyperion costs an Android device as it is now, over some seconds: the whole device's power from its charger and battery, the GPU's load times its clock, and Hyperion's share of a core |
 | `tools/hxlive.py` | the channel from the command line, standard library only; `ws_call` is the client `hxbench.py` reuses |
 | `tools/hxlive_cpp/` | the same client for C++ in one header over WinHTTP (`hxlive.h`), with `example.cpp` and `build.bat`, for a map editor's author |
 | `tools/control/hyperion_ctl.py` | a friendlier command line over the channel (units by name), and the `Client` class |
@@ -90,15 +93,24 @@ The commands, by what they do:
 - measuring: `framelog {on?, folder?, mark?}` starts or stops the frame log and marks
   a moment in it; `profile {reset?, write?}`, with `HYPERION_PROFILE=1`, starts the sampler's
   counts again and writes them to a path.
-- the sandbox, which changes the game: `spawn`, `clear`, `reveal` and `select` (single player;
+- the sandbox, which changes the game: `spawn`, `clear`, `reveal`, `select` and `command` (single player;
   `select`'s `sound` plays the selection's voice, as a click does, which a test of a unit's
   voices needs), `allies` (the local player's alliance row, as 1.17's diplomacy dialog sends it), `canvas`,
   `map_push`, `map_load`, `mod_push`.
 - cutscenes: `cutscene_play`, `cutscene_stop`, `cutscene_status`.
-- input posted to the window as Windows posts it: `press`, `click` (`double` for a double
+- input posted to the window as Windows posts it: `press` (`phase` `down` or `up` for half of it, which
+  also sets the key's state, for a key held), `click` (`double` for a double
   click, its second press as a window with CS_DBLCLKS gets it; `phase` `down` or `up` for half a
   press, so a drag is a down, moves with `move`, then an up), and `trainer` for a key with
   modifiers a posted key cannot carry.
+- a controller: `pad` (`down` a list of buttons, `ls` and `rs` the sticks as `[x, y]`) sets its state in place of a
+  real one's until the next; `off` ends it. It answers the pointer, the wheel and the light (`port_pad.cpp`).
+- **`touch {fingers: [[x, y], ...], mm?}`** puts fingers on the window, in its pixels, as they are until the next; `mm`
+  is its pixels a millimetre. It answers what they are doing, the zoom, whether the touch HUD is worn (`hud`) and its tiles, each
+  `[kind, number, action, x, y, w, h]` (`TOUCH_TILE_*`); with `code` it reads a saved setup's code (`port_touch.cpp`).
+- a second screen: `low` sets its options (`on`, `view`, `orders`, `follow`) and keeps them, turns its page
+  (`turn`), touches it (`down`, `move`, `up`, each `[x, y]`) and writes its picture (`snap`); it answers what is
+  up (`port_low.cpp`).
 - added by another part with `PortControlCommand`, which answers them: the mods' scripts'
   `scripts`, `script_call` and `script_trace` (`data.md`, "The trace of what the scripts do"),
   and the AI lab's `lab_status`, `lab_start`, `lab_pace`, `lab_stop`, `lab_games` and
@@ -129,7 +141,7 @@ a button at the top of the game opens it in the canvas, or in a run with `--cont
 and F6 opens the overlay there. `HYPERION_CAPTURE` leaves
 the button out, for the website's captures (`tools/capture/capture.py`).
 The overlay has four modes, `off`, `window`, `full` and `counter`; F6 goes from one to the
-next and back (Settings' Hotkeys tab changes the key), the channel's `overlay` sets it by
+next and back (Settings' Controls tab changes the key), the channel's `overlay` sets it by
 name, and the panel's buttons do the same. In `window` the game is letterboxed into the
 area its layer gives (`render.md`, the layers over the game) and nothing is drawn over it; in `full` the same panels are see-through
 over the game. Round the game: the top strip (frame, speed, time, and buttons that change
@@ -147,8 +159,8 @@ Brood War Use Map Settings scenario into `mods\debug-tools\canvas.scx` with the 
 exe's VCOD. It starts from `--canvas[=<tileset>]`, from the front end's home screen while
 Debug Tools is active, or from the channel's `canvas`; with `battle` true (or
 `HYPERION_CANVAS_BATTLE=1`) each side gets an army and one trigger keeps sending waves, so
-the middle of the map always has a fight in it. `map_push` is the same map at the size and
-with the tiles the push gives (`PortCanvasPushNext`, checked by `PortCanvasCheck`).
+the middle of the map always has a fight in it. `map_push` is the same map at the size, with the tiles and the player's start the push gives
+(`PortCanvasPushNext`, checked by `PortCanvasCheck`).
 
 The panel's Demo reel (its Demo tab) shows what the engine can do on the game itself, in seven
 chapters of about three minutes in all, from the menus or a game: Volcanis coming in under
@@ -171,7 +183,14 @@ Volcanis making its outpost first.
 
 A benchmark game is every slot a computer with the local player an observer who sees the whole
 map and cannot lose, Free For All by default, at a fixed seed so two builds play the same
-game. It starts from the `benchmark` mod's set-up screen, or from the command line:
+game. Its viewer has the replay panel's Show All, which shows the neutral slot's sprites
+wherever they are; a defeated player's units are given to that slot and keep their creator for
+their colour, so the draw list finds their sprites through the units (`ViewGivenMark`,
+`CSprite::PriorityAddRange`). Before that the armies of the players gone, most of the units of
+a 64-player stress game a few minutes in, were on the minimap and not on the map, shown only
+where a player left passed by. The list's rows are the view's own (`gamemap_priority_update`):
+classic lists 404 rows of tiles from the view's top, which a view past zoom 15 is taller than,
+and the sprites below them were missing from the lower part of the picture. It starts from the `benchmark` mod's set-up screen, or from the command line:
 `--bench` with `--map`, plus `--bench-frames`, `--bench-speed`, `--bench-races`,
 `--bench-type ffa|melee`, `--bench-shown window|full|none`,
 `--bench-frames-shown free|display`, `--bench-picture gpu|256`, `--bench-against <folder>`,
@@ -230,6 +249,47 @@ paths (`sai_PathPoolBuf`) were taken by the first units to move, and a unit that
 gave its order up; a game past 1.17's limits has 25,600 now. The finder holds more than
 32,767 entries then, which `sai_Contours.cpp` once read as a 16-bit count.
 
+`--bench-armies centre` is a stress run whose armies meet at the map's middle (`STRS` holds
+it, `settings.json`'s `armies`). Each army is made beside its own base, 1,296 pixels toward
+the middle across (`StressCentreAt`), its units fastest first from the front to the back, so
+that no slow unit holds a block of 1,250 behind it. The armies of each quarter of the map
+then attack side by side as far as takes their middle to the middle of the quarter opposite
+(`StressArmies`), each unit as far as its army, so an army keeps its width; an army meets
+the one that comes the other way along its line halfway, and the meetings lie round the
+map's middle as the armies lay in their corner. A unit left idle goes on to the base of a
+player not of its team, the next at each wave. In such a run a player is beaten when its
+last unit is gone, where melee counts buildings (`gametype_load_trigger_file` reads the
+melee triggers' Command condition of Buildings as of any unit), so a match of teams ends
+when one team's units are left. Sent to a small place at the middle instead, each team's
+units filled their own side of it out of the others' reach.
+
+`--bench-armies map` is such a run with the map's own armies (`STRS`, `settings.json`'s
+`armies`, `--bench-army` not needed). A melee game leaves out the units a map places for its
+players (`is_invalid_preplaced_unit`); the map's load hands each to `PortBenchMapUnit`, and
+at the first frame `StressMapArmies` makes those of the computers where the map has them, in
+the map's order and with the properties the map gives them, as a game by the map's own
+settings would (`MapUnitFromRecord`: hit points, energy, a hangar's count), and names in
+`hyperion_bench.log` the first it could not make. An army's place is the middle of its units;
+the armies of each quarter go as `centre`'s do, each unit as far as its army, a building
+stays its computer's AI's and a unit in a hangar goes with the unit that holds it. So
+a map made by `tools/stressmap.py --placed` and changed in an editor (more units, other
+types, other ground) is the run: `python tools/hxpace.py look --goal teams --map <the map>`,
+which names a unit table of the map's units and 20,000 more.
+
+The armies are out of their computers' AI, so that it does not call them home, and the AI is
+what queues a carrier's fighters (`CUnit::DispatchComputerAI`). So such a run does two things
+for them. Each computer with an army starts with every tech researched, every upgrade at its
+highest level and 100,000 of each resource (`StressEquip`), before its units are made, which
+take their hangar's size from it; a melee game reads none of a map's research settings,
+though `stressmap.py` writes the same into the All Units map for a game by the map's
+settings. And each carrier and reaver has its turn once in 15 frames (`StressActs`), queueing
+a fighter as `ai_update_unit_idle` does. Spells need no turn: with the techs researched, the
+computers' answer to a hit tries the spells of the hit unit and of the allies it calls
+(`tai_unit_was_attacked`), in the AI or out of it. A turn for every unit with energy, as the
+AI gives its own, was 0.8 to 2.4 seconds a frame of classic's target searches at 108,000
+units. `--bench-armies map-plain` is the run without the two (`STRS` 2, where `map` is 3),
+which is what a replay recorded before them plays.
+
 `PortBenchStart` makes a folder under `benchmarks\` in the data folder, named for the time,
 the map and the players, and writes `settings.json` (what was asked for, the time, the
 version, commit and branch from `build_id.h`, and the renderer) and `seconds.csv`'s header.
@@ -238,6 +298,10 @@ version, commit and branch from `build_id.h`, and the renderer) and `seconds.csv
 ended, each player as it ended, the overlay's changes, and `end_state`, the replay check's
 domains folded into one hash, which says whether two runs played the same game. `frames.csv`
 holds every shown frame's time with `--bench-frames-csv`, and `run.rep` plays the run again.
+`--bench-replay <folder> --replay <run.rep>` plays it as a run of its own; with no
+`--bench-frames` the run ends where the first did, its length read from the replay's header (the
+run's length and 48 frames more), not at the default 14,400, which waited at classic's end of
+the replay for ever. A run stopped once its game has gone writes `end_state` empty.
 
 The overlay (`port_benchview.cpp`) is the run's own screen: the top strip with Start or Stop
 (S), Pause (P), Slower (D), Faster (U), Restart (R), Hide Overlay (H) and Set-up (Escape); the
@@ -246,7 +310,16 @@ log folder and the last lines of `seconds.csv` on the left with the minimap; the
 second and a game frame by part on the right, each against the earlier run it is held against;
 and the frame-time graph at the foot: the last minute of shown frames a quarter second at a
 time (the worst as a band, the mean as a line, the earlier run dashed), a game frame's parts
-stacked, or the units over the whole run; H leaves a small counter only.
+stacked, or the units over the whole run; H leaves a small counter only. In a game of 8,192
+units and more its walks of every unit (the minimap's dots, the players' rows) are made ten
+times a second, not for every frame drawn, the minimap has a dot for each cell of a 128 by
+128 grid with a unit in it in place of one for each unit, and the selection is read only
+when there is one: at 80,000 units they were 4 ms of every frame, between two game frames.
+A dot, a selected unit's chip and a player's row are in the slot's colour as the game draws
+it (`SlotColour`): its full RGB where it has one (a team's shade, a chosen colour), else its
+minimap dot's entry of the game's palette, as Settings show it, read at each walk of the units
+and kept for a player who is out. A table of 32 colours by slot stood there before, and a
+slot past 31 was grey, half the units of a 64-player match.
 `port_benchoverlay.cpp` decides what shows and where, names the seven Screen styles, reads the
 flags and `settings.json`, and keeps the key a run compares by, so a run is only held against
 runs under the same overlay. `port_benchinfo.cpp` is what the overlay reads: the selected units
@@ -295,6 +368,14 @@ python tools/hxbench.py pace --replays m1_IronManLadder_1v1_LostTemple_2003 --co
   `tools/local/presentmon/`, and reports what reached the display: how far apart frames were
   shown, how long after the game handed them over, and the present mode. Each capture's CSV
   lands in `testrun/bench/presentmon/`.
+- `--ticks` (fast) turns the frame log on for the run, in
+  `testrun/bench/ticks/<tag>_<build>_<config>_<replay>_<repeat>_<time>/`, and adds what the
+  second's means hide: the game frames' ms at the median, p90, p99, p99.9 and worst, how many
+  went past 16 and 42 ms, which part led the frames at or past p99, and the five worst with
+  the part that led each. A game frame here is the sum of the perf parts the log keeps, not
+  the time between frames.
+- `--max-frames N` (fast) stops the replay after N game frames, for a stress game too slow to
+  play through.
 - `--renderer` (default `vulkan`, Hyperion's own), `--repeat`, `--tag`.
 
 Every run appends one JSON object to `--out`, `testrun/bench/results.jsonl` by default, with
@@ -312,7 +393,8 @@ on by itself, and the channel's `perf` serves them live.
 
 `HYPERION_PROFILE=1` samples the game's thread from a thread of its own about once a
 millisecond, walks its stack by the x64 unwind tables, and writes `hyperion_profile.log` every
-10 seconds: each function alone and with what it calls, named from the PDB beside the exe
+10 seconds: each function alone and with what it calls, then the callers of the 120 heaviest
+below the loop with the share through each, named from the PDB beside the exe
 through dbghelp. The build writes `Hyperion.pdb`; copy it beside the exe that runs. Windows
 only: off Windows `HYPERION_PROFILE` does nothing. The channel's `profile` starts the counts
 again (`reset`) and writes them where it is told (`write`), so one moment is sampled by
@@ -327,21 +409,77 @@ channel's `framelog`, writes a row for each game frame and each frame shown, whe
 number, units and each part in ms), `drawn.csv` (each frame shown: the time since the last,
 the events', UI's and draw's ms, the pass's description, the scene's upload, the present and
 the card's wait in it, the distortions, the map layer's pixels, the camera and zoom, the
-primitives and the images among them, the HD draws, and the units in the camera's sight) and
-`marks.csv`. While it is on, the perf parts are timed.
+primitives and the images among them, the HD draws, the units in the camera's sight, and
+`in_tick`, 1 for a frame shown again while the game's frame ran on the tick thread, whose row
+has the present's ms, the camera where the scroll's steps since have it, and the last row's
+scene) and
+`marks.csv`. While it is on, the perf parts are timed. The rows are written out every 64, since
+the harness ends the program outright at a replay's end.
 
 `tools/hxrender.py` drives it. Its game folder is `testrun/scale/`, made as `play.py` makes its
 own, with the maps of `testrun/play/maps/Hyperion`; a run's outputs go under
-`testrun/scale/runs/<stamp> <name>/`.
+`testrun/scale/runs/<stamp> <name>/`. Its game listens on port 27317, or `HXRENDER_PORT`'s, so
+that a second checkout can run its own at the same time.
 
 ```
 python tools/hxrender.py bench --players 32 --map "Big Game Hunters 4x4" --frames 60000
 python tools/hxrender.py bench --players 64 --map "Big Game Hunters 8x8" --army 150 --pools 13 --name stress
+python tools/hxrender.py bench --players 64 --map "Big Game Hunters 8x8" --army 640 --mutators units=65536 --name stress50k
 python tools/hxrender.py sweep <run>/bench --art sd|hd [--quick] [--zooms 2,4,8,16] [--label x] [--env V=1] [--profile] [--display]
 python tools/hxrender.py report <sweep folder> [--against <sweep folder>]
-python tools/hxrender.py shots <run>/bench --art hd --zooms 1,4,16 --label a [--env V=1]
+python tools/hxrender.py shots <run>/bench --art hd --zooms 1,4,16 --label a [--env V=1] [--window]
 python tools/hxrender.py compare <shots folder> <shots folder>
 python tools/hxrender.py profile <run>/bench [--start F] [--end F]
+```
+
+`bench`'s `--mutators` sets the game's mutators as the command line takes them; a stress
+army past the classic limit needs the unit limit raised (`units=65536`, up to 262,144). An army
+is placed around each start, and units with no room left there are not made, each with a
+placement error on the screen and its sound, each time the replay plays: of the 40,960 the
+50,000-unit game asks, 39,246 are made.
+
+`tools/stressmap.py` makes a map where every army is made whole, `Stress 512.hxm` in
+`testrun/play/maps/Hyperion/` (local, from the player's tileset), which `setup` copies again
+whenever it is made again: 512 tiles a side of plain jungle, one area walkable and buildable
+everywhere, and 64 starts on an 8 by 8 grid 64 tiles apart, each with eight mineral fields
+to its west and a geyser to its east. The slots go round the starts in steps never even in
+both directions, so the point halfway to the next start, where an army is made, falls between
+starts and on no other army's: each army has 1,024 pixels to the next army's middle and to
+every base, room for 441 units a computer. `--check --army N` plays the placement through and
+says what is left between them. The armies start close enough to fight within seconds. With
+`--army 250` all 16,000 are made, 16,959 units in all, and a minute in 10,478 of the armies'
+units are alive (`testrun/rt_replays/overhaul/ov_h64_stress16k_512.rep`, local).
+
+`--side 1024` makes `Stress 1024.hxm`, the same grid at twice the spacing: with `--army 1172`
+every army fits, 75,008 units, 368 pixels between the nearest two armies and 888 to the nearest
+base.
+
+`--side 1024 --corners` makes `Stress 1024 Teams.hxm`, the map of a run whose armies meet at
+the middle: the 64 starts in four blocks of 16, a corner each, four across and four down,
+2,560 pixels apart across and 2,048 down, the slots in order so that the first 16 are the
+north-west's, then the north-east's, the south-west's and the south-east's. With
+`--army 1250` every army is whole, 80,000 units, 320 pixels between the nearest two and 56 to
+the nearest base. `tools/hxpace.py --goal teams` seats four teams on it (`--teams`, and
+`--starts` so that a team has a corner).
+
+`--side 1024 --corners --army 1250 --placed` makes `Stress 1024 Teams Armies.hxm`: that map
+with the armies in it as its own units, 80,000, each at the place and of the type
+`--bench-armies centre` makes there (`placed`, the engine's mix and its order from the
+army's front to its back), for `--bench-armies map`.
+
+`--army 1407 --placed --others 313` makes `Stress 1024 Teams All Units.hxm`: 313 of each
+army's units are the 29 types the eight lack, every unit a race makes but its worker
+(`OTHERS`; a fighter has two shares, a caster, a transport and a detector one), 90,048 units
+of 37 types. The ground units stand a grid point each from the army's front to its back by
+their speed (`SPEED`), the flyers on every second point across and down: the game finds a
+flyer a place clear of other flyers as it makes it, and of flyers 48 pixels apart one
+battlecruiser of an army, 75 pixels wide, found none. A carrier and a reaver have a full
+hangar (`hangar` in the map, which the game cuts to what each holds), 8,064 interceptors and
+scarabs more.
+
+```
+python tools/stressmap.py --army 250
+python tools/hxrender.py bench --players 64 --map "Stress 512" --army 250 --mutators units=65536 --frames 12000 --name stress16k_512
 ```
 
 `sweep` plays the bench's replay from before its most units, every setting that paces frames
@@ -353,7 +491,9 @@ gives the game frames' spikes and what led each, the worst frames, how cost grow
 is drawn, and a comparison. `shots` holds the replay at one frame and snapshots each zoom, the
 HD water's ripple held still; two `shots` folders `compare` pixel by pixel (1.17's colour cycling
 and the cursor still move, so two runs of one build are the measure of what differs by
-chance). `profile` steps the replay as fast as it goes and samples the game alone.
+chance); with `--window` each is the window as it shows the frame, at the window's size
+(`HYPERION_GAME_SIZE=3840x2160` for a 4K one). `profile` steps the replay as fast as it goes
+and samples the game alone.
 
 ## Crashes and traces
 
@@ -380,7 +520,11 @@ call, and 1.17's own fatal errors once the start is done. `report.txt` holds, in
 Each part is on disk once it is made, so a fault inside the reporter keeps the parts before
 it. `report.json` has the same, for an online report later. Beside them are `minidump.dmp`
 and copies of the start-up log and the logs this run wrote (`hyperion_*.log`, the last 256 KB
-of one past 1 MB). `hyperion_crash.log` in the data folder is a copy of the last `report.txt`,
+of one past 1 MB). A fault on the main thread in a game being recorded also writes the game's
+replay so far (`PortRecordCrashReplay`, its length the frame it stopped at), as
+`maps\replays\CrashReplay.rep` and `replay.rep` in the folder, and `report.txt` says so: a
+game played by hand plays again to the frame it stopped at. `HYPERION_TEST_CRASH=<kind>:frame`
+makes a crash at a game's frame 240, for a test of it. `hyperion_crash.log` in the data folder is a copy of the last `report.txt`,
 and the last 10 folders are kept. Then the process starts a copy of the program,
 `Hyperion --crash-report <folder>`, and ends; the copy shows the error window and nothing
 else. A crash in the C library's checks (an invalid parameter) waits for the window, since
@@ -511,7 +655,10 @@ Use `testrun/hx64` (the harness's and `hxbench`'s folder) or `--data=<folder>` i
 - Every command runs on the game's thread in `PortControlPoll`, which only runs while frames
   are being shown. A game that is not presenting answers nothing.
 - `snapshot` takes one frame at a time and the answer comes after that frame; a second
-  `snapshot` while one is in flight is refused.
+  `snapshot` while one is in flight is refused. With `"window": true` (the GPU presenter) it
+  is the window as the player's screenshot takes it (`PortGpuShotAsk`), drawn again at the
+  window's size with the HUD and overlay, not the frame at the game's size; a frame the card
+  could not draw for it fails it.
 - `pause`, `step`, `spawn`, `select`, `reveal`, `scroll` and `minimap` need a single-player
   game; `players`, `units`, `hash`, `camera`, `colour`, `bench_info`, `region` and `pathstats`
   need any game. The error says which.

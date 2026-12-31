@@ -44,8 +44,10 @@
 #include "../../../hyperion/version.h"
 #include "../platform/port_globals117.h"
 #include "../gameplay/port_trigrun.h"  // PortTrigCreate, a stress run's armies
+#include "../../h/maphdr.h"            // MapUnitFromRecord, a map's own armies
 #include "SAI_Banker.h"                  // GetRegion_xy
-#include "SAI_Main.h"                    // SAI_RemoveUnit
+#include "SAI_Main.h"                    // SAI_RemoveUnit, ai_update_unit_idle
+#include "../../h/saveload.h"          // set_tech_researched, set_upgrade_level
 #include "sai_TownBuilder.h"             // GetAreaIndex
 #include "CSprite.h"
 #include "pos.h"                         // PosS
@@ -58,6 +60,9 @@
 #define HYPERION_COMMIT ""
 #define HYPERION_BRANCH ""
 #endif
+
+// the length a played replay's header gives, as replay.cpp reads it
+#define oc_dwReplayTotalFrames (*reinterpret_cast<unsigned int *>(OC_VA(0x67CCA1u)))
 
 namespace {
 
@@ -377,8 +382,11 @@ void PortBenchEnd(const char *pszReason)
     const size_t nAt = sorted.size() * 99 / 100;
     dWorstMs = sorted[nAt < sorted.size() ? nAt : sorted.size() - 1];
   }
-  // the state the game ended in, as the replay check hashes it: its domains folded into one
-  const unsigned long long qEnd = SyncHashFold();
+  // the state the game ended in, as the replay check hashes it: its domains folded into one, while
+  // the game is still there (a run stopped once its game has ended has none, its ground freed)
+  char szEnd[24] = "";
+  if (epGlob != NULL)
+    snprintf(szEnd, sizeof szEnd, "%016llX", static_cast<unsigned long long>(SyncHashFold()));
   char sz[256];
   std::string t = "{\r\n";
   snprintf(sz, sizeof sz, "  \"ended\": \"%s\",\r\n  \"seconds\": %.1f,\r\n", pszReason, dSeconds);
@@ -394,8 +402,8 @@ void PortBenchEnd(const char *pszReason)
   snprintf(sz, sizeof sz, "  \"game_frames\": %u,\r\n  \"game_frames_per_s\": %.1f,\r\n  \"units_most\": %u,\r\n",
            nGameFrames, dSeconds > 0.0 ? nGameFrames / dSeconds : 0.0, g_nUnitsMost);
   t += sz;
-  snprintf(sz, sizeof sz, "  \"units_most_at\": %u,\r\n  \"end_frame\": %u,\r\n  \"end_state\": \"%016llX\",\r\n",
-           g_dwUnitsMostAt, oc_dwReplayFrame, qEnd);
+  snprintf(sz, sizeof sz, "  \"units_most_at\": %u,\r\n  \"end_frame\": %u,\r\n  \"end_state\": \"%s\",\r\n",
+           g_dwUnitsMostAt, oc_dwReplayFrame, szEnd);
   t += sz;
   t += "  \"ms_per_game_frame\": {";
   for (int i = 0; i < PERF_PARTS; ++i) {
@@ -549,6 +557,8 @@ void Begin(void)
   lstrcpynA(g_set.szAiLevels, o->szAiLevels, sizeof g_set.szAiLevels);
   g_set.nArmy = o->szBenchArmy[0] ? atoi(o->szBenchArmy) : 0;
   g_set.nPools = o->szBenchPools[0] ? atoi(o->szBenchPools) : 0;
+  g_set.nCentre = _stricmp(o->szBenchArmies, "centre") == 0 || _stricmp(o->szBenchArmies, "center") == 0 ? 1
+                  : _stricmp(o->szBenchArmies, "map") == 0 ? 3 : _stricmp(o->szBenchArmies, "map-plain") == 0 ? 2 : 0;
   lstrcpynA(g_set.szMutators, o->szMutators, sizeof g_set.szMutators);
   g_bFramesCsv = g_set.bFramesCsv;
   g_nPhase = o->bBench ? PHASE_MAKING : PHASE_PLAYING;
@@ -736,8 +746,9 @@ PortBenchStress PortBenchStressGame(void)
     return (g_hxRuleOptions & HX_OPT_STRESS) != 0 ? g_stressRecorded : PortBenchStress();
   PortBenchStress s;
   if (PortBenchMaking()) {
-    s.nArmy = g_set.nArmy > 0 ? g_set.nArmy : 0;
+    s.nArmy = g_set.nCentre >= 2 ? 1 : g_set.nArmy > 0 ? g_set.nArmy : 0;
     s.nPools = g_set.nPools > 0 ? (g_set.nPools < POOL_SCALE_MAX ? g_set.nPools : POOL_SCALE_MAX) : 0;
+    s.nCentre = s.nArmy > 0 ? g_set.nCentre : 0;
   }
   return s;
 }
@@ -776,6 +787,28 @@ static void StressArmyAt(int x, int y, int tx, int ty, int *pnX, int *pnY)
   }
 }
 
+// A run whose armies meet at the middle: an army is made beside its own base, its middle a
+// base's width and half its own toward the map's middle across, where tools/stressmap.py's
+// corners leave it room; on another map the nearest ground of the start's area toward the
+// middle, as StressArmyAt finds it.
+static void StressCentreAt(int x, int y, int *pnX, int *pnY)
+{
+  const int nMidX = gwMapWidth * 16, nMidY = gwMapHeight * 16;
+  const int px = x + (x < nMidX ? 1296 : -1296);
+  if (px >= 16 && px < gwMapWidth * 32 - 16 && GetAreaIndex(GetRegion_xy(px, y)) == GetAreaIndex(GetRegion_xy(x, y))) {
+    *pnX = px;
+    *pnY = y;
+    return;
+  }
+  StressArmyAt(x, y, nMidX, nMidY, pnX, pnY);
+}
+
+// The quarter of the map a point is in, of four.
+static int StressQuarter(int x, int y)
+{
+  return (x >= gwMapWidth * 16 ? 1 : 0) + (y >= gwMapHeight * 16 ? 2 : 0);
+}
+
 // The armies, at the first frame of a stress run's replay, when the frame's triggers have made
 // the start units: each computer's round a point between its base and its target
 // (StressArmyAt), a unit to a point of a grid a tile and a half apart, going round the point
@@ -804,11 +837,23 @@ static void StressArmies(void)
       {8, 1},   // wraiths
   };
   const int nArmy = PortBenchStressGame().nArmy;
+  const bool bCentre = PortBenchStressGame().nCentre != 0;
   std::vector<WORD> types;  // the army's units in the order they are made
   while (static_cast<int>(types.size()) < nArmy)
     for (const Part &part : kMix)
       for (int k = 0; k < part.nShare && static_cast<int>(types.size()) < nArmy; ++k)
         types.push_back(part.wType);
+  // a run whose armies meet at the middle: the same units, the fastest first, for the points
+  // from the army's front to its back; a slow unit ahead of a fast one in a block of 1,250
+  // holds every unit behind it
+  std::vector<WORD> typesFast;
+  if (bCentre) {
+    static const WORD kFast[] = {43, 8, 37, 66, 3, 0, 65, 38};  // mutalisk, wraith, zergling, dragoon, goliath, marine, zealot, hydralisk
+    for (WORD wType : kFast)
+      for (WORD w : types)
+        if (w == wType)
+          typesFast.push_back(w);
+  }
   // the grid's points, ring by ring from the middle
   enum { STEP = 48, RINGS = 20 };
   std::vector<std::pair<int, int>> points;
@@ -822,6 +867,30 @@ static void StressArmies(void)
       points.push_back({k, r});
     for (int k = r; k > -r; --k)
       points.push_back({-r, k});
+  }
+  // a run whose armies meet at the middle: each army's place, and how far the armies of each
+  // quarter of the map go, across and down: as far as takes the middle of them to the middle
+  // of the quarter opposite, through the map's own. They march side by side, none across
+  // another, and each meets the army that comes the other way along its line halfway
+  std::vector<std::pair<int, int>> at(PlayerLobbySlots());
+  int anShiftX[4] = {}, anShiftY[4] = {};
+  if (bCentre) {
+    long long anSumX[4] = {}, anSumY[4] = {};
+    int anArmies[4] = {};
+    for (int i = 0; i < PlayerLobbySlots(); ++i) {
+      if (gPlayerData[i].nType != 1)
+        continue;
+      StressCentreAt(gStartLocations[i].x, gStartLocations[i].y, &at[i].first, &at[i].second);
+      const int q = StressQuarter(at[i].first, at[i].second);
+      anSumX[q] += at[i].first;
+      anSumY[q] += at[i].second;
+      ++anArmies[q];
+    }
+    for (int q = 0; q < 4; ++q)
+      if (anArmies[q] != 0) {
+        anShiftX[q] = gwMapWidth * 32 - 2 * static_cast<int>(anSumX[q] / anArmies[q]);
+        anShiftY[q] = gwMapHeight * 32 - 2 * static_cast<int>(anSumY[q] / anArmies[q]);
+      }
   }
   g_stressMade.clear();
   g_stressSlots.clear();
@@ -840,23 +909,58 @@ static void StressArmies(void)
     for (CUnit *pUnit = CUnit::GetUsedList(); pUnit != NULL; pUnit = pUnit->pNext)
       abOld[pUnit - CUnit::Head()] = 1;
     int x, y;
-    StressArmyAt(gStartLocations[i].x, gStartLocations[i].y, gStartLocations[nNext].x, gStartLocations[nNext].y, &x,
-                 &y);
+    int nToX = gStartLocations[nNext].x, nToY = gStartLocations[nNext].y;
+    int nShiftX = 0, nShiftY = 0;
+    if (bCentre) {
+      x = at[i].first;
+      y = at[i].second;
+      nShiftX = anShiftX[StressQuarter(x, y)];
+      nShiftY = anShiftY[StressQuarter(x, y)];
+      nToX = x + nShiftX;
+      nToY = y + nShiftY;
+    } else {
+      StressArmyAt(gStartLocations[i].x, gStartLocations[i].y, nToX, nToY, &x, &y);
+    }
     g_stressSlots.push_back(i);
     const WORD wArea = GetAreaIndex(GetRegion_xy(gStartLocations[i].x, gStartLocations[i].y));
     size_t nMade = 0;
+    std::vector<std::pair<int, int>> places;  // the army's points, for the fastest in front
     for (size_t k = 0; k < points.size() && nMade < types.size(); ++k) {
       const int px = x + points[k].first * STEP, py = y + points[k].second * STEP;
       if (px < 16 || py < 16 || px >= gwMapWidth * 32 - 16 || py >= gwMapHeight * 32 - 16)
         continue;
       if (GetAreaIndex(GetRegion_xy(px, py)) != wArea)
         continue;
+      if (bCentre) {
+        places.push_back({px, py});
+        ++nMade;
+        continue;
+      }
       PortTrigCreate(types[nMade++], px, py, i, 1, NULL, false);
+    }
+    if (bCentre) {
+      // from the front, the points furthest along the way to the target, to the back
+      const long long dx = nToX - x, dy = nToY - y;
+      std::stable_sort(places.begin(), places.end(), [=](const std::pair<int, int> &a, const std::pair<int, int> &b) {
+        return a.first * dx + a.second * dy > b.first * dx + b.second * dy;
+      });
+      for (size_t k = 0; k < places.size() && k < typesFast.size(); ++k)
+        PortTrigCreate(typesFast[k], places[k].first, places[k].second, i, 1, NULL, false);
     }
     for (CUnit *pUnit = CUnit::GetUsedList(); pUnit != NULL; pUnit = pUnit->pNext)
       if (!abOld[pUnit - CUnit::Head()]) {
         SAI_RemoveUnit(pUnit, 0);  // the computer's still, but not its AI's
-        PortTrigOrderOne(pUnit, gStartLocations[nNext].x, gStartLocations[nNext].y, PORT_TRIG_ATTACK);
+        int tx = nToX, ty = nToY;
+        if (bCentre) {
+          // each unit as far as its army, so the army keeps its width on the way; sent to one
+          // point, 1,250 units close in on each other as they near it
+          const int nRight = gwMapWidth * 32 - 32, nBottom = gwMapHeight * 32 - 32;
+          tx = PosS(pUnit->pSprite->wPosX) + nShiftX;
+          ty = static_cast<int>(pUnit->pSprite->wPosY) + nShiftY;
+          tx = tx < 32 ? 32 : tx > nRight ? nRight : tx;
+          ty = ty < 32 ? 32 : ty > nBottom ? nBottom : ty;
+        }
+        PortTrigOrderOne(pUnit, tx, ty, PORT_TRIG_ATTACK);
         g_stressMade.push_back({pUnit, pUnit->GetUnitID(), x, y, PosS(pUnit->pSprite->wPosX),
                                 static_cast<int>(pUnit->pSprite->wPosY),
                                 static_cast<int>(g_stressSlots.size()) - 1});
@@ -869,6 +973,153 @@ static void StressArmies(void)
            nAfter - nBefore, nAfter, g_pools.units);
 }
 
+// The map's units of the players, which a melee game's load leaves out: the UNIT record, and
+// its place and owner read from it.
+struct StressMapUnit {
+  BYTE abRecord[36];
+  int x, y, nOwner;
+};
+static std::vector<StressMapUnit> g_stressMapUnits;
+
+void PortBenchMapUnitsBegin(void)
+{
+  g_stressMapUnits.clear();
+}
+
+void PortBenchMapUnit(const void *pRecord)
+{
+  StressMapUnit u;
+  memcpy(u.abRecord, pRecord, sizeof u.abRecord);
+  WORD wX, wY;
+  memcpy(&wX, u.abRecord + 4, 2);
+  memcpy(&wY, u.abRecord + 6, 2);
+  u.x = wX;
+  u.y = wY;
+  u.nOwner = u.abRecord[16];
+  g_stressMapUnits.push_back(u);
+}
+
+// What a computer with an army of the map's own starts with: every tech researched, every
+// upgrade at its highest level, and funds for the fighters its hangars build. A melee game
+// reads none of a map's research settings, so the run gives them.
+static const int STRESS_FUNDS = 100000;
+static void StressEquip(int nSlot)
+{
+  for (int t = 0; t < PLAYER_TECHS; ++t) {
+    set_tech_available(nSlot, static_cast<WORD>(t), 1);
+    set_tech_researched(nSlot, static_cast<WORD>(t), 1);
+  }
+  for (int u = 0; u < PLAYER_UPGRADES; ++u)
+    set_upgrade_level(nSlot, static_cast<WORD>(u), get_max_upgrade_level(nSlot, static_cast<WORD>(u)));
+  gPlayerMinerals[nSlot] = STRESS_FUNDS;
+  gPlayerGas[nSlot] = STRESS_FUNDS;
+}
+
+// The armies' carriers and reavers, by their place in g_stressMade. A unit out of its
+// computer's AI gets no fighter queued by it (CUnit::DispatchComputerAI), so the run queues
+// them, each unit's turn once in 15 frames as the AI's own comes. Spells need no such turn:
+// the computers' answer to a hit tries the spells of the hit unit and of the allies it calls,
+// in the AI or out of it (tai_unit_was_attacked). A turn for every unit with energy, as the
+// AI gives its own, was 0.8 to 2.4 seconds a frame of classic's target searches at 108,000
+// units.
+static std::vector<int> g_stressActing;
+enum { STRESS_ACT_FRAMES = 15 };
+
+static void StressActs(void)
+{
+  for (size_t k = oc_dwReplayFrame % STRESS_ACT_FRAMES; k < g_stressActing.size(); k += STRESS_ACT_FRAMES) {
+    const StressMade &m = g_stressMade[g_stressActing[k]];
+    CUnit *pUnit = m.pUnit;
+    if (pUnit->IsDeadOrDying() || pUnit->GetUnitID() != m.nId || pUnit->dwUnion134 != 0 ||
+        (pUnit->dwFlags & 1) == 0)
+      continue;
+    ai_update_unit_idle(pUnit);  // a carrier's and a reaver's case queues a fighter, and no more
+  }
+}
+
+// The armies of a run of the map's own: each computer's units made where the map places
+// them and with the properties it gives them (MapUnitFromRecord), in the map's order. An
+// army's place is the middle of its units, and the armies of each quarter of the map go as
+// StressArmies' do when they meet at the middle, each unit as far as its army. A building
+// stays its computer's AI's, and a unit in a hangar goes with the unit that holds it.
+static void StressMapArmies(void)
+{
+  const bool bEquipped = PortBenchStressGame().nCentre == 3;
+  const int nSlots = PlayerLobbySlots();
+  std::vector<long long> sumX(nSlots), sumY(nSlots);
+  std::vector<int> count(nSlots);
+  for (const StressMapUnit &u : g_stressMapUnits)
+    if (u.nOwner >= 0 && u.nOwner < nSlots && gPlayerData[u.nOwner].nType == 1) {
+      sumX[u.nOwner] += u.x;
+      sumY[u.nOwner] += u.y;
+      ++count[u.nOwner];
+    }
+  long long anSumX[4] = {}, anSumY[4] = {};
+  int anArmies[4] = {}, anShiftX[4] = {}, anShiftY[4] = {};
+  for (int i = 0; i < nSlots; ++i)
+    if (count[i] != 0) {
+      const int q = StressQuarter(static_cast<int>(sumX[i] / count[i]), static_cast<int>(sumY[i] / count[i]));
+      anSumX[q] += sumX[i] / count[i];
+      anSumY[q] += sumY[i] / count[i];
+      ++anArmies[q];
+    }
+  for (int q = 0; q < 4; ++q)
+    if (anArmies[q] != 0) {
+      anShiftX[q] = gwMapWidth * 32 - 2 * static_cast<int>(anSumX[q] / anArmies[q]);
+      anShiftY[q] = gwMapHeight * 32 - 2 * static_cast<int>(anSumY[q] / anArmies[q]);
+    }
+  g_stressMade.clear();
+  g_stressSlots.clear();
+  g_stressActing.clear();
+  int nBefore = 0;
+  for (CUnit *pUnit = CUnit::GetUsedList(); pUnit != NULL; pUnit = pUnit->pNext)
+    ++nBefore;
+  const int nRight = gwMapWidth * 32 - 32, nBottom = gwMapHeight * 32 - 32;
+  int nRefused = 0;  // the first of them are named in the log
+  for (int i = 0; i < nSlots; ++i) {
+    if (count[i] == 0)
+      continue;
+    const int x = static_cast<int>(sumX[i] / count[i]), y = static_cast<int>(sumY[i] / count[i]);
+    const int nShiftX = anShiftX[StressQuarter(x, y)], nShiftY = anShiftY[StressQuarter(x, y)];
+    g_stressSlots.push_back(i);
+    if (bEquipped)
+      StressEquip(i);  // before its units, which take their hangars' size and their energy from it
+    std::vector<CUnit *> made;
+    for (const StressMapUnit &u : g_stressMapUnits) {
+      if (u.nOwner != i)
+        continue;
+      if (CUnit *pUnit = MapUnitFromRecord(u.abRecord)) {
+        made.push_back(pUnit);
+      } else if (++nRefused <= 16) {
+        WORD wType;
+        memcpy(&wType, u.abRecord + 8, 2);
+        BenchLog("stress: no unit of type %d made at %d, %d for slot %d", wType, u.x, u.y, i);
+      }
+    }
+    for (CUnit *pUnit : made) {
+      if ((gulUnitTypeFlags[pUnit->wType] & 0x1) != 0)
+        continue;
+      SAI_RemoveUnit(pUnit, 0);  // the computer's still, but not its AI's
+      int tx = PosS(pUnit->pSprite->wPosX) + nShiftX, ty = static_cast<int>(pUnit->pSprite->wPosY) + nShiftY;
+      tx = tx < 32 ? 32 : tx > nRight ? nRight : tx;
+      ty = ty < 32 ? 32 : ty > nBottom ? nBottom : ty;
+      PortTrigOrderOne(pUnit, tx, ty, PORT_TRIG_ATTACK);
+      g_stressMade.push_back({pUnit, pUnit->GetUnitID(), x, y, PosS(pUnit->pSprite->wPosX),
+                              static_cast<int>(pUnit->pSprite->wPosY), static_cast<int>(g_stressSlots.size()) - 1});
+      if (bEquipped && (pUnit->wType == 0x48 || pUnit->wType == 0x53))
+        g_stressActing.push_back(static_cast<int>(g_stressMade.size()) - 1);
+    }
+  }
+  int nAfter = 0, nHeld = 0;
+  for (CUnit *pUnit = CUnit::GetUsedList(); pUnit != NULL; pUnit = pUnit->pNext)
+    ++nAfter;
+  for (CUnit *pUnit = CUnit::GetTransList(); pUnit != NULL; pUnit = pUnit->pNext)
+    ++nHeld;
+  BenchLog("stress: %d units the map places for %d computers, %d made, %d units in all and %d in hangars (pools %d)",
+           static_cast<int>(g_stressMapUnits.size()), static_cast<int>(g_stressSlots.size()), nAfter - nBefore,
+           nAfter, nHeld, g_pools.units);
+}
+
 // A second into the run and every ten seconds after: each army's units taken from the AI again,
 // and those that stand idle sent to attack toward another computer's start, the next one on
 // at each wave, so the armies keep moving and meeting. A unit already fighting or on its way
@@ -878,6 +1129,18 @@ static void StressWave(int nWave)
   const int nArmies = static_cast<int>(g_stressSlots.size());
   if (nArmies < 2)
     return;
+  // a run whose armies meet at the middle: the players each player may go on to, those with a
+  // unit left that are not of its team
+  const bool bCentre = PortBenchStressGame().nCentre != 0;
+  std::vector<std::vector<int>> others(bCentre ? nArmies : 0);
+  for (int a = 0; a < static_cast<int>(others.size()); ++a) {
+    const int nTeam = gPlayerData[g_stressSlots[a]].nTeam;
+    for (int b = 0; b < nArmies; ++b) {
+      const int nSlot = g_stressSlots[b];
+      if (b != a && (nTeam == 0 || gPlayerData[nSlot].nTeam != nTeam) && CUnit::GetPlayerUnitList(nSlot) != NULL)
+        others[a].push_back(nSlot);
+    }
+  }
   for (const StressMade &m : g_stressMade) {
     if (m.pUnit->IsDeadOrDying() || m.pUnit->GetUnitID() != m.nId)
       continue;
@@ -888,6 +1151,14 @@ static void StressWave(int nWave)
     const order_id_t bOrder = m.pUnit->bOrderId;
     if (bOrder != 0x01 && bOrder != 0x02 && bOrder != 0x03 && bOrder != 0x9C && bOrder != 0xA0)
       continue;  // Stop, Guard, PlayerGuard, ComputerAI, GuardPost: idle
+    if (bCentre) {
+      // on to a base of the others', the next at each wave
+      if (others[m.nArmy].empty())
+        continue;
+      const int nSlot = others[m.nArmy][(m.nArmy + nWave) % others[m.nArmy].size()];
+      PortTrigOrderOne(m.pUnit, gStartLocations[nSlot].x, gStartLocations[nSlot].y, PORT_TRIG_ATTACK);
+      continue;
+    }
     int nTarget = (m.nArmy + 1 + nWave % (nArmies - 1)) % nArmies;
     const int nSlot = g_stressSlots[nTarget];
     PortTrigOrderOne(m.pUnit, gStartLocations[nSlot].x, gStartLocations[nSlot].y, PORT_TRIG_ATTACK);
@@ -954,10 +1225,16 @@ void PortBenchFrame(void)
 {
   // a stress run's armies, in the replay that is the run: the game made first stops here, and
   // its local slot is still a person's
-  if (gPlayback && oc_dwReplayFrame == 1 && PortBenchStressGame().nArmy > 0)
-    StressArmies();
+  if (gPlayback && oc_dwReplayFrame == 1 && PortBenchStressGame().nArmy > 0) {
+    if (PortBenchStressGame().nCentre >= 2)
+      StressMapArmies();
+    else
+      StressArmies();
+  }
   if (gPlayback && PortBenchStressGame().nArmy > 0 && (oc_dwReplayFrame == 24 || oc_dwReplayFrame % 240 == 0))
     StressWave(static_cast<int>(oc_dwReplayFrame / 240));
+  if (gPlayback && oc_dwReplayFrame > 1 && PortBenchStressGame().nCentre == 3)
+    StressActs();
   if (gPlayback && (oc_dwReplayFrame == 1440 || oc_dwReplayFrame == 7200) && PortBenchStressGame().nArmy > 0)
     StressReport();
   if (PortBenchMaking() && !gPlayback && oc_dwReplayFrame >= 1) {
@@ -975,6 +1252,11 @@ void PortBenchFrame(void)
     g_dwStartFrame = oc_dwReplayFrame;
     g_bRunning = true;
     g_nPlayersAtStart = PlayersLeft();
+    // a run's replay played again with no length asked ends where its run did: its header has
+    // the run's length and 48 frames more, and classic's end of the replay would hold it there
+    if (!g_bFromMenus && PortCommandOptions()->szBenchReplay[0] != '\0' && PortCommandOptions()->szBenchFrames[0] == '\0' &&
+        oc_dwReplayTotalFrames > 48)
+      g_set.dwFrames = oc_dwReplayTotalFrames - 48;
     PortBenchOverlayBegin(g_set.overlay);  // the overlay the run begins with, which O changes
     // the run's speed again: the game's start set 1.17's Fast after PortBenchReplayStarts; a
     // restart's is the set-up's, whatever the last run was stepped to
@@ -1073,6 +1355,10 @@ void PortBenchAfterGame(void)
       snprintf(sz, sizeof sz, "  \"army\": %d,\r\n  \"pools\": %d,\r\n", PortBenchStressGame().nArmy,
                PortBenchStressGame().nPools);
       settings += sz;
+      if (PortBenchStressGame().nCentre != 0)
+        settings += PortBenchStressGame().nCentre == 3   ? "  \"armies\": \"map\",\r\n"
+                    : PortBenchStressGame().nCentre == 2 ? "  \"armies\": \"map-plain\",\r\n"
+                                                         : "  \"armies\": \"centre\",\r\n";
     }
     // the game's mutators, as a room says them (port_mutators.h), and the unit table it had
     if (!MutatorsStandard(MutatorsOfGame()))

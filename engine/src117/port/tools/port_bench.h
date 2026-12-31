@@ -111,6 +111,7 @@ struct PortBenchSettings {
   // scaled by nPools when that is more than the players take; 0 for neither
   int nArmy = 0;
   int nPools = 0;
+  int nCentre = 0;  // --bench-armies centre, 1, map-plain, 2, or map, 3 (PortBenchStress)
   // the game's mutators as --mutators lists them (port_mutators.h), "" for none: the set-up's
   // supply cap and unit limit, or the command line's
   char szMutators[260] = "";
@@ -121,10 +122,34 @@ struct PortBenchSettings {
 // starts (port_pools.cpp), and PortBenchFrame gives the armies at the first frame: nArmy units
 // a computer by its start location, as Create Unit makes them, a mix of the three races'
 // fighters so a computer's own supply is not used up by them.
+// With nCentre each army is made beside its own base, on the side of the map's middle, its
+// fastest units in front, and the armies of each quarter of the map attack side by side onto
+// the places of the quarter opposite, whose armies come the other way along the same lines: an
+// army meets its opposite halfway, and the meetings lie round the map's middle as the armies
+// lay in their corner. A unit left idle goes on to a base of a player it is not allied with.
+// Sent to a small place at the middle, each team's units filled their own side of it out of
+// the others' reach, and of 67,000 units 150 fought. A player of such a run is out when it has no
+// unit left, where classic's melee puts it out with its last building and gives its army to
+// the neutral slot (gametype_load_trigger_file).
+// With nCentre 2 the armies are the map's own: every unit the map places for a computer, which
+// a melee game leaves out, is made where the map has it and with the properties the map gives
+// it, a carrier's interceptors among them (PortBenchMapUnit), and the armies meet as nCentre
+// 1's do, an army's place the middle of its units. nArmy is then 1 and counts nothing. So a
+// map's armies are an editor's to change.
+// With nCentre 3, which --bench-armies map asks for, each of those computers also starts with
+// every tech researched, every upgrade at its highest level and funds, and the run queues the
+// fighters of the armies' carriers and reavers as a computer's AI does for its own
+// (StressEquip, StressActs): the armies are out of the AI. 2 is the run without them
+// (--bench-armies map-plain), as replays recorded before it are.
 struct PortBenchStress {
   int nArmy = 0;
   int nPools = 0;
+  int nCentre = 0;
 };
+// A unit the map places for a player and a melee game leaves out, its 36-byte UNIT record as
+// the map's load reads it (maphdr_UNIT); PortBenchMapUnitsBegin before a load's first.
+void PortBenchMapUnitsBegin(void);
+void PortBenchMapUnit(const void *pRecord);
 PortBenchStress PortBenchStressGame(void);
 // Whether a new game is a stress run, which makes it a game by Hyperion's rules (port_rules.cpp).
 bool PortBenchStressChosen(void);

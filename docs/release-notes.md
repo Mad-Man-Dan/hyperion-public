@@ -4,6 +4,51 @@ What changed in each version of Hyperion, newest first. The game shows the same 
 Patch Notes. Versions are numbered as `docs/versioning.md` says; this page is written from
 `engine/notes/release-notes.json` by `engine/tools/release_notes.py md`.
 
+## v0.8.0-beta, 2026-12-30
+
+**New Settings, controllers and support for Android devices.** Hyperion now runs on Android devices. Settings laid out again, controller support, new ways to command your army, and much faster large battles.
+
+Hey all, Happy Holidays. I had some time to do some more updates to this recently and implement some latest engine updates done for future expandability, some updates for security measures, and also begin branching onto devices like Android phones and gamepad devices like numerous snapdragon or similar consoles lately. Also added in support for secondary screen devices as well to utilize that extra window. Also took some time to really think on how to make it work for mobile device. Foldable devices work well with this like the Galaxy Fold. If enough interest I can look into ios for iphones and the Duo.
+
+Also took some inspiration from the latest DoW4 game to consider other control schemes possible and use of an attack box selection for right click. Purely optional but it's in Settings, under Gameplay features. Also as mentioned revamped customization of controller input support for gamedevices. Controller support is not perfect but I did the best with how I think it can work, while letting you have more flexibility on what buttons and actions do. Any feedback always helps.
+
+Lastly, as mentioned in old discord which is now closed, my time is very limited now due to changes. However, every now and then as I have time I'll do some more updates on game modes to add to the game as a whole, while making it purely optional or as separate mod or game mode. The project remains open so should anyone wish to do their own custom thing you're more than welcome to as long as it stays open as well. Hope to have another update sometime end of next month. By then I'll integrate proper update notification support as well as currently you would have to be aware of github page or follow to stay updated. Something for next time!
+
+### New
+
+- **Android devices.** Play on Android phones, foldables and handheld game devices, by touch or with a controller. The menus are laid out for small screens, and on a device with two screens the lower one shows the map, your orders and your army. The README has the steps to install it and add your StarCraft files.
+- **Your controls.** Settings has a new Controls page. Start from a ready-made keyboard layout (Classic, Grid, or W A S D to move the map), then change any key. Each action can have two keys, and you can set the keys for a unit’s command buttons. Classic’s keys stay the default.
+- **Controllers.** Plug in a gamepad and play, in the menus and in a game. Pick one of three layouts: one job for each button, an order panel on the d-pad, or like a mouse. Then change what each stick and button does, including when you hold it, press it twice or combine it with another. Set the pointer and map speed, stick dead zone and more. Orders can open as a wheel around the pointer, and button pictures match Xbox, PlayStation or Nintendo controllers.
+- **Touch controls.** Tap to select and send units, and pinch to zoom. Choose from four ways to play: drag to move the map, drag to draw a box, hold for orders, or tool buttons. Then change what each touch does, and how long a hold is or how close a tap must be.
+- **Your own touch layout.** Move, resize, reshape or remove any part of the touch screen’s HUD, and add buttons for the actions you use most. Folding devices keep a layout for each screen. Save your setups by name and share them as a code.
+- **Group attack.** Drag a box with the right mouse button and your units attack every enemy in it. Off until you turn it on in Settings.
+- **Rally and patrol lines.** See where a building’s units will gather and where a patrol walks, on the map and minimap.
+- **Control groups show their units.** Each group shows pictures of its units and how many there are.
+- **StarCraft or Brood War.** Choose which one each skirmish or room plays.
+- **Rich starting bases.** A new choice for the Rich resources mutator.
+- **Hyperion’s pathing and formations.** Optional ways for units to move: pathing keeps crowds moving, and formations march a group together. Normal games use classic pathing unless you choose Hyperion’s in Settings or a game’s setup. Games with more than 8 players, or on maps past 256 × 256, start with Hyperion’s.
+
+### Improved
+
+- Settings is grouped by purpose, with clearer wording.
+- Large battles run much faster and use more of your processor.
+- Realistic planets behind the menus, and a new match countdown.
+- Scrolling responds at once at any zoom.
+
+### Changed
+
+- New installs start at Fastest game speed.
+- Release notes on the home screen close by themselves.
+- The Frames ahead and Game timing settings are gone. Hyperion now handles both by itself, with no visible difference.
+
+### Fixed
+
+- Menu music starts again after you leave a game.
+- The mouse no longer jumps to Multiplayer when you open Campaign or Skirmish.
+- Units no longer blink out for a moment in games with more than 8 players.
+- Fixed a crash in very large games.
+- Other bug fixes and improvements.
+
 ## v0.7.4-beta, 2026-11-10
 
 **Saved games fix.** Fixes saved games that would not load after restarting Hyperion.

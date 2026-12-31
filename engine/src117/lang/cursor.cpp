@@ -16,6 +16,7 @@
 #include "../h/bmp.h"
 
 #include "../gen/globals117.h"
+#include "../port/gameplay/port_touch.h"  // Hyperion: PortTouchOn
 #include "../port/render/port_console.h"  // Hyperion: PortConsoleHidden, PortConsoleSplit
 #include "../port/hud/port_hudinput.h"  // Hyperion: PortHudOver, PortHudConsoleCursor
 #include "../port/render/port_mask.h"  // Hyperion: PortMaskHasPixel
@@ -417,6 +418,12 @@ int cursor_get_scroll_cursor(int *pnScrollX, int *pnScrollY)
       return 0;
 
     dword_6A5ECC = 0;
+  }
+
+  // Hyperion: a finger that was at the edge is no pointer left there
+  if (PortTouchOn()) {
+    *pnScrollX = *pnScrollY = 0;
+    return 0;
   }
 
   LONG lScrollX = glScrollPixelX;

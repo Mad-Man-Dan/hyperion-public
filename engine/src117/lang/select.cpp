@@ -26,6 +26,7 @@
 #include "statselect.h"      // status_change_selection
 #include "../gen/globals117.h"
 #include "../h/selectlimits.h"  // Hyperion: SELECTION_MAX, SELECTION_HUMANS
+#include "../port/gameplay/port_formations.h"  // Hyperion: FormationsPlan, FormationsSlot
 
 // The globals this TU reaches, each spelled once for the standalone build and
 // once for the payload.
@@ -296,7 +297,12 @@ void CUnit::sub_49C5A0(select_form_t *pForm) {
   mpoint_t  ptRef = (bPathingFlags & 1) ? pForm->ptClamped : pForm->ptCentre;
   BYTE bFlags = pForm->bFlags;
 
-  if ((bFlags & 4) != 0) {
+  int nSlotX, nSlotY;
+  bool bSlotFinal = false;
+  if (FormationsSlot(this, &nSlotX, &nSlotY, &bSlotFinal)) {  // Hyperion: this unit's slot of a formation
+    pForm->ptUnit.x = PosS(nSlotX);
+    pForm->ptUnit.y = PosS(nSlotY);
+  } else if ((bFlags & 4) != 0) {
     int nAt = PosS(pSprite->wPosX);
     int n = ptRef.x;
     OC_STEP_TOWARD(n, nAt);
@@ -314,7 +320,7 @@ void CUnit::sub_49C5A0(select_form_t *pForm) {
   }
 
   ClipToMap(&pForm->ptUnit, wType);
-  if ((bPathingFlags & 1) == 0)
+  if ((bPathingFlags & 1) == 0 || bSlotFinal)
     return;
 
   WORD wRegion = GetRegion_xy(ptRef.x, ptRef.y);
@@ -357,7 +363,7 @@ void CUnit::sub_49C5A0(select_form_t *pForm) {
 int __fastcall sub_49C870(CUnit *pUnit, int nPlayer) {
   if (pUnit == NULL)
     return 0;
-  if (nPlayer >= SELECTION_HUMANS)
+  if (nPlayer >= SelectionRows())  // Hyperion: SELECTION_HUMANS in classic; a command seat's row
     return 0;
   if (sub_49C2B0(nPlayer))
     pUnit->sub_4230E0();
@@ -421,7 +427,7 @@ void select_init() {
 // by one; anyone else's list is just cleared. The bound test is spelled ahead
 // of the ally test, so the inlined copy of sub_49C2B0 loses its own.
 void __fastcall sub_49C7D0(DWORD dwHumanID) {
-  if ((int)dwHumanID >= SELECTION_HUMANS)
+  if ((int)dwHumanID >= SelectionRows())  // Hyperion: SELECTION_HUMANS in classic
     return;
 
   if (sub_49C2B0(dwHumanID)) {
@@ -447,7 +453,11 @@ void __fastcall sub_49C7D0(DWORD dwHumanID) {
 int __fastcall select_insert(CUnit *pUnit, DWORD dwHumanID, int nCount) {
   if (pUnit == NULL)
     return 0;
-  if ((int)dwHumanID >= SELECTION_HUMANS)
+  if ((int)dwHumanID >= SelectionRows())  // Hyperion: SELECTION_HUMANS in classic
+    return 0;
+  // Hyperion: a seat's row past the humans' holds its own units only, so a unit that goes is
+  // looked for in its owner's row alone (SelectReapSeat)
+  if ((int)dwHumanID >= SELECTION_HUMANS && pUnit->bPlayer != g_ActiveNationID)
     return 0;
 
   if (nCount >= SelectionMax())
@@ -494,7 +504,7 @@ void __fastcall select_units(int nCount, CUnit **ppUnits, BYTE bPlaySound,
 // loop into `rep movsd`, so both must stay written as plain loops.
 int __fastcall select_fixup_units(CUnit *pUnit, int nPlayer) {
   int n = 0;
-  if (nPlayer >= SELECTION_HUMANS)
+  if (nPlayer >= SelectionRows())  // Hyperion: SELECTION_HUMANS in classic
     return n;
 
   CUnit **ppRow = SelectedRow(nPlayer);
@@ -517,11 +527,18 @@ int __fastcall select_fixup_units(CUnit *pUnit, int nPlayer) {
   return n;
 }
 
+// Hyperion: a unit out of its owner's row, where the owner is a command seat past slot 7.
+static inline void SelectReapSeat(CUnit *pUnit) {
+  if (SelectionRows() > SELECTION_HUMANS && pUnit->bPlayer >= SELECTION_HUMANS)
+    select_fixup_units(pUnit, pUnit->bPlayer);
+}
+
 // select_get_next's reap: sub_49C8B0's body as a forced inline, so the nested
 // select_fixup_units stays a call there as the oracle has it.
 static __forceinline void select_reap(CUnit *pUnit) {
   for (int nPlayer = 0; nPlayer < SELECTION_HUMANS; nPlayer++)
     select_fixup_units(pUnit, nPlayer);
+  SelectReapSeat(pUnit);
 
   pUnit->RemoveTeamCircle();
   sub_472100(pUnit);
@@ -552,6 +569,7 @@ CUnit * __fastcall select_get_next() {
 void __fastcall sub_49C8B0(CUnit *pUnit) {
   for (int nPlayer = 0; nPlayer < SELECTION_HUMANS; nPlayer++)
     select_fixup_units(pUnit, nPlayer);
+  SelectReapSeat(pUnit);
 
   pUnit->RemoveTeamCircle();
   sub_472100(pUnit);
@@ -597,6 +615,8 @@ void __fastcall select_target(int nX, int nY, CUnit *pTarget, int nTargetType,
   form.ptTarget.x = PosS(nX);
   form.ptTarget.y = PosS(nY);
   select_form_calc_offset(&form, order_canBeObstructed[bOrder]);
+  FormationsPlan(nX, nY, bOrder);  // Hyperion: a formation's slots (port_formations.h)
+  FormationsRoute(nQueued == 0 && pTarget == NULL);  // and its route
 
   switch (bOrder) {
     case 0x00: case 0x0F: case 0x14: case 0x19: case 0x1D: case 0x1E:

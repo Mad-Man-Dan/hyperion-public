@@ -68,6 +68,8 @@ struct PortSession {
   unsigned char abExtraRace[PLAYER_SLOTS_MAX];
   int nRules = -1;  // 1 Hyperion's, 0 classic, -1 as --rules or the "rules" setting says
   bool bMutators = false;  // whether the mutators were chosen
+  int nPathing = -1;       // 1 Hyperion's pathing, 0 classic's, -1 as the "pathing" setting says (port_pathing.h)
+  int nFormations = -1;    // 1 formations, 0 none, -1 as the "formations" setting says (port_formations.h)
   MutatorSet mut;
   // the game mode (port_mode.h): its id, "" for none, every setting's value as JSON object
   // text, and the run's seed, 0 for one drawn as the game starts. Text, not std::string,

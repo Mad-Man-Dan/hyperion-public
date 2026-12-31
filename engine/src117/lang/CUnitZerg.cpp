@@ -8,6 +8,7 @@
 #include "oc_data.h"  // Hyperion: OC_VA
 #include "../h/platform.h"
 #include "../h/CUnit.h"
+#include "../h/findclass.h"  // Hyperion: the classes by slot
 #include "../h/CSprite.h"
 #include "../h/CFlingy.h"
 #include "../h/rect16.h"
@@ -267,6 +268,7 @@ void CUnit::DispatchDroneInfesting()
       count_remove_completion(this, 0);
 
     this->wType = wNewType;
+    FindClassType(this);  // Hyperion: the classes by slot (findclass.h)
     count_add_existence(this);
     if (this->dwFlags & 1)
       count_add_completion(this, 0);
@@ -892,7 +894,7 @@ int FindCountLarvae(void *pArg0, intptr_t nArg1)
     return 0;
   if (pUnit->pSprite->flags.b & 0x20)
     return 0;
-  if ((intptr_t)pUnit->pUnion80 != nArg1)
+  if ((intptr_t)pUnit->pUnion80.v != nArg1)
     return 0;
 
   return ++gLarvaNearCount >= 3;

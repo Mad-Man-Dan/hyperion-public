@@ -65,7 +65,7 @@ struct finder_side_t
 {
   int nLow, nHigh;  // beside g_pos_sort_x the unit's top and bottom; beside _y its left and right
   int bHigh;        // the entry is the unit's right (x) or bottom (y) edge
-  int nUnused;
+  int nWide;        // the box's extent along the entry's own axis: its other edge is this far off
 };
 extern finder_side_t g_finder_side_x[];
 extern finder_side_t g_finder_side_y[];
@@ -88,7 +88,43 @@ struct finder_kept_t
   int nKey;  // the x ordering's index the walk meets the unit at first
   int nId;   // its one-based id
 };
-int FinderGridRect(int nLeft, int nTop, int nRight, int nBottom, finder_kept_t *pOut);
+// The owners a search keeps, for FinderGridRect to pass over the squares and units of the
+// others without reading them: one owner alone (nOnly, 0 or more) or each owner's byte in
+// abKeep, the same owners folded as the squares fold them (FinderOwnersOf), and bits of dwFlags
+// a kept unit has one of (0 for any).
+struct finder_owners_t
+{
+  unsigned long long qFold;
+  int nOnly;
+  unsigned dwFlags;
+  unsigned char abKeep[256];
+};
+int FinderGridRect(int nLeft, int nTop, int nRight, int nBottom, finder_kept_t *pOut,
+                   const finder_owners_t *pOwners = 0);
+// CUnit::GetUnitsInRectangle's answer for pSelf from the grid: the units its four walks out from
+// pSelf's entries keep, each once for every entry of its own a walk passes, in the walks' order.
+// Writes them to ppOut and returns how many. Exact while the orderings are in order.
+int FinderGridAround(CUnit *pSelf, int nArg0, int nArg1, CUnit **ppOut);
+// The index of the x entry get_units_in_rect's walk over the columns nLeft to before nRight
+// meets pUnit at first: FinderGridRect's key for it.
+int FinderWalkKey(CUnit *pUnit, int nLeft, int nRight);
+// Whether a y entry lies from nTop to before nBottom: get_units_in_rect finds nothing when none
+// does, whatever the grid holds.
+bool FinderRowsMeet(int nTop, int nBottom);
+// FinderGridRectEach's units that also reach into the clip box (inclusive), walking only the
+// squares the clip box needs: for a caller that would refuse every unit outside it. A square
+// none of whose owners is in qOwners (FinderOwnersOf, ORed) is passed over: for a caller that
+// would refuse every unit of the other owners.
+void FinderGridRectEachClip(int nLeft, int nTop, int nRight, int nBottom, const int anClip[4],
+                            unsigned long long qOwners, void (*pfn)(CUnit *, void *), void *pv);
+// An owner as the grid's squares fold them, to be ORed into FinderGridRectEachClip's qOwners.
+unsigned long long FinderOwnersOf(int nSlot);
+// The unit's owner again, after CUnit::SetPlayer: its square's owners take it.
+void FinderGridOwner(CUnit *pUnit);
+// The same units, each handed to pfn as the grid meets it, in no order, for a caller to whom
+// the order makes no difference.
+void FinderGridRectEach(int nLeft, int nTop, int nRight, int nBottom, void (*pfn)(CUnit *, void *), void *pv,
+                        const finder_owners_t *pOwners = 0);
 // The units with an x entry at an index from nX0 to before nX1 and a y entry from nY0 to before
 // nY1, each with the first of its x entries in that span as its key: find_units_in_rect's
 // answer, in its order once sorted by the key (CUnitFind.cpp). The spans must hold an entry each.
@@ -98,8 +134,50 @@ int FinderGridEntries(int nX0, int nX1, int nY0, int nY1, finder_kept_t *pOut);
 // nOtherHi (its high end at nOtherLo or past it, its low end at nOtherHi or before it), as
 // indices in the ordering, in order. The contour walks' grid (sai_Contours.cpp).
 int FinderGridEdges(int bY, int bHigh, int nFrom, int nTo, int nOtherLo, int nOtherHi, int *pOut);
+// Several FinderGridEdges at once, each answer the same: the squares the queries cover walked
+// once, then each query's entries taken from its own squares (a contour scan's four walks).
+// pnOut[q] entries go to ppOut[q], which must hold an entry for every unit.
+struct finder_edges_t {
+  int bY, bHigh, nFrom, nTo, nOtherLo, nOtherHi;
+};
+void FinderGridEdgesSet(const finder_edges_t *pQuery, int nQueries, int *const *ppOut, int *pnOut);
+// finderidx.h: the units' own copies of their finder indices from the table, before a unit
+// is read whole.
+void FinderIdxSync();
+
 // The largest magnitude of any unit's edge since the map began.
 int FinderMostAbs();
+
+// The finder while the movement walk is in cells (cells.h): the searches' answers from the grid,
+// in the order of an entry's coordinate and then its index as the walk began, each written to
+// ppOut with its count returned. Sweep is CUnit::GetUnitsInMoveSweep's, Around
+// CUnit::GetUnitsInRectangle's, Rect get_units_in_rect's and Find find_units_in_rect's (nMostW
+// and nMostH the widest and tallest unit's sizes, as it takes them).
+int FinderCellSweep(CUnit *pSelf, int nDx, int nDy, CUnit **ppOut);
+int FinderCellAround(CUnit *pSelf, int nArg0, int nArg1, CUnit **ppOut);
+int FinderCellRect(int nLeft, int nTop, int nRight, int nBottom, CUnit **ppOut);
+int FinderCellFind(int nLeft, int nTop, int nRight, int nBottom, int nMostW, int nMostH, CUnit **ppOut);
+// One ordering (bY: the y one) put back in order after the cells, each moved entry's index with it.
+void FinderCellsSort(int bY);
+// The widest or tallest unit of the grid's large layer since the map began.
+int FinderLargeMost();
+// The widest or tallest of every unit filed since the map began: no box's extent is more.
+int FinderWidest();
+// FinderGridRectEach's units whose pathing region (GetRegion_CUnit) is nRegion, for a caller
+// that keeps those alone. Each square of the grid keeps the regions its units' positions can
+// lie in, made when first asked for: a square with none of them the region is passed over, and
+// in one that lies whole in the region no unit's region is looked up.
+void FinderGridRegionEach(int nLeft, int nTop, int nRight, int nBottom, int nRegion, void (*pfn)(CUnit *, void *),
+                          void *pv, const finder_owners_t *pOwners = 0);
+// The squares' regions made again when next asked for: the regions' map was written.
+// g_dwRegionsWritten counts the calls, for whatever else keeps an answer read from the map.
+void FinderRegionTagsForget();
+extern unsigned g_dwRegionsWritten;
+// The regions of the map's tiles under the pixels from (nX0, nY0) to (nX1, nY1), each folded to
+// a bit in *pqFold: the region when there is one alone, or -1 (sai.cpp).
+int GetRegionsOfRect(int nX0, int nY0, int nX1, int nY1, unsigned long long *pqFold);
+// The top left corner the grid files a unit by (nId one-based); false for a unit not filed.
+bool FinderGridCorner(int nId, int *pnLeft, int *pnTop);
 
 inline const finder_side_t &FinderSideX(int nIdx)
 {

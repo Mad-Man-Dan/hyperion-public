@@ -387,13 +387,12 @@ void ReplaysBox(float x, float y, float w, float h)
   well.d.layout.sizing.height = Grow();
   well.d.layout.childGap = Gap(Fs(4));
   well.d.clip.vertical = true;
-  const bool bOver = Over(well.d.id);
   Open(well);
   if (g_reps.empty())
     Text(PortText("No replays in the data folder's maps\\replays. A game you play is kept there as LastReplay."),
          UI_FACE_TEXT, Fs(16), 0.0f, kLbInkDesc);
   const int nFit = SDL_max(1, static_cast<int>((h - 230) / 62));
-  g_nRepFirst += WheelRows(bOver, 1);  // its rows are tall
+  g_nRepFirst += WheelRows(well.d.id, 1);  // its rows are tall
   g_nRepFirst = SDL_clamp(g_nRepFirst, 0, SDL_max(0, static_cast<int>(g_reps.size()) - nFit));
   for (int i = g_nRepFirst; i < static_cast<int>(g_reps.size()) && i < g_nRepFirst + nFit; ++i) {
     const RepRow &r = ReadRep(i);
@@ -539,7 +538,7 @@ void NewSession(float fW, float fH)
   Decl b = Box("trback");
   b.d.layout.sizing.width = Fixed(Sc(180));
   b.d.layout.sizing.height = Fixed(Sc(52));
-  if (ScButton(b, PortText("Back"), 'B', false))
+  if (ScButton(PadOn(b, PAD_EAST), PortText("Back"), 'B', false))
     g_nResult = FRONT_TRAINER_HOME;
   Decl s = Box("trgo");
   s.d.layout.sizing.width = Fixed(Sc(300));
@@ -681,7 +680,7 @@ void Sessions(float fW, float fH)
   Decl b = Box("trsback");
   b.d.layout.sizing.width = Fixed(Sc(180));
   b.d.layout.sizing.height = Fixed(Sc(52));
-  if (ScButton(b, PortText("Back"), 'B', false))
+  if (ScButton(PadOn(b, PAD_EAST), PortText("Back"), 'B', false))
     g_nResult = FRONT_TRAINER_HOME;
   Decl s = Box("trsopen");
   s.d.layout.sizing.width = Fixed(Sc(300));
@@ -857,14 +856,15 @@ void TrainerScreen(void)
     return;
   }
   MapPreviewFrame();
+  const ZoomNone zoom;
   const float fW = UiWidth() / Sc(1) - 116;
-  const float fH = fminf(990.0f, UiHeight() / Sc(1) - 132 - 74);
+  const float fH = fminf(990.0f, UiHeight() / Sc(1) - zoom.fTop - zoom.fFoot);
   Decl panel = Box("trpanel");
   panel.d.layout.sizing.width = Fixed(Sc(fW));
   panel.d.layout.sizing.height = Fixed(Sc(fH));
   panel.d.floating.attachTo = CLAY_ATTACH_TO_ROOT;
   panel.d.floating.offset.x = Sc(58);
-  panel.d.floating.offset.y = Sc(132);
+  panel.d.floating.offset.y = Sc(zoom.fTop);
   panel.d.floating.zIndex = 20;
   static UiCustom frame = {0.0f, DrawScFrame, NULL};
   panel.d.custom.customData = &frame;

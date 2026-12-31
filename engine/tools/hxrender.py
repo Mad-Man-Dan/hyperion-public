@@ -5,6 +5,7 @@ every frame shown (HYPERION_FRAME_LOG, src117/port/tools/port_framelog.cpp), and
     python tools/hxrender.py setup                     the game folder testrun/scale/ and its maps
     python tools/hxrender.py bench [--players 32] [--map "Big Game Hunters 4x4"] [--frames 60000]
                                    [--army N] [--pools K]   a stress run: N units a computer, pools x K
+                                   [--mutators units=65536,...]   the game's mutators, as the command line takes them
     python tools/hxrender.py sweep <bench folder | run.rep> [--art sd|hd] [--view 1136] [--at FRAME]
     python tools/hxrender.py report <sweep folder> [--against <sweep folder>]
     python tools/hxrender.py shots <bench folder | run.rep> [--art hd] [--zooms 1,4,16] [--label x] [--env V=1]
@@ -63,7 +64,9 @@ SCALE = ENGINE / "testrun" / "scale"
 DATA = SCALE / "data"
 RUNS = SCALE / "runs"
 MAPS_FROM = ENGINE / "testrun" / "play" / "maps" / "Hyperion"
-PORT = 27317  # the live channel of the instance this starts, apart from hxbench's 27217
+# the live channel of the instance this starts, apart from hxbench's 27217; HXRENDER_PORT gives
+# another, for two of these at once (a second worktree)
+PORT = int(os.environ.get("HXRENDER_PORT", "27317"))
 BUILT = [(rt.HX64_BUILT, "Hyperion.exe"), (rt.HX64_BUILT.with_suffix(".pdb"), "Hyperion.pdb"),
          (rt.SDL3_DLL_X64, "SDL3.dll")]
 
@@ -79,15 +82,20 @@ def setup(quiet: bool = False) -> None:
                 if dst.exists():
                     dst.unlink()
                 shutil.copy2(src, dst)
-    mods = ENGINE / "mods"
-    if mods.exists():
-        shutil.copytree(mods, SCALE / "mods", dirs_exist_ok=True)
+    for name in ("mods", "modes"):
+        if (ENGINE / name).exists():
+            shutil.copytree(ENGINE / name, SCALE / name, dirs_exist_ok=True)
     maps = SCALE / "maps" / "Hyperion"
     maps.mkdir(parents=True, exist_ok=True)
     if MAPS_FROM.exists():
         for m in MAPS_FROM.glob("Big Game Hunters*.hxm"):
             if not (maps / m.name).exists():
                 shutil.copy2(m, maps / m.name)
+        # the stress map (tools/stressmap.py), again whenever it is made again
+        for m in MAPS_FROM.glob("Stress *.hxm"):
+            dst = maps / m.name
+            if not dst.exists() or dst.stat().st_mtime != m.stat().st_mtime or dst.stat().st_size != m.stat().st_size:
+                shutil.copy2(m, dst)
     if not any(maps.glob("Big Game Hunters 4x4.hxm")):
         subprocess.run([sys.executable, "-m", "tools.hxmap.remake", "set", str(maps)], cwd=ENGINE.parent, check=True)
     DATA.mkdir(parents=True, exist_ok=True)
@@ -118,7 +126,8 @@ def map_path(name: str) -> Path:
 
 # --- the benchmark ---------------------------------------------------------------------------
 
-def bench(players: int, map_name: str, frames: int, out: Path, army: int = 0, pools: int = 0) -> Path:
+def bench(players: int, map_name: str, frames: int, out: Path, army: int = 0, pools: int = 0,
+          mutators: str = "", pathing: str = "", env_more: list | None = None) -> Path:
     setup(quiet=True)
     before = set((DATA / "benchmarks").glob("*")) if (DATA / "benchmarks").exists() else set()
     cmd = [str(SCALE / "Hyperion.exe"), f"--data={DATA}", "--bench", "--map", str(map_path(map_name)),
@@ -129,9 +138,17 @@ def bench(players: int, map_name: str, frames: int, out: Path, army: int = 0, po
         cmd += ["--bench-army", str(army)]
     if pools:
         cmd += ["--bench-pools", str(pools)]
+    # the game's mutators as --mutators lists them: the unit limit and supply cap for a game
+    # past the pools a stress run's --pools reaches (units=65536,supply=unlimited)
+    if mutators:
+        cmd += ["--mutators", mutators]
+    # classic's unless named, as the bench history was run before Hyperion's became the default
+    cmd += ["--pathing", pathing or "classic"]
     print("bench:", " ".join(cmd[1:]))
     t0 = time.time()
-    p = subprocess.run(cmd, cwd=SCALE, env=env_for())
+    env = env_for()
+    env.update(e.split("=", 1) for e in env_more or [])  # HYPERION_CELLS=1
+    p = subprocess.run(cmd, cwd=SCALE, env=env)
     after = set((DATA / "benchmarks").glob("*")) - before
     if not after:
         sys.exit(f"the bench wrote no folder (exit {p.returncode})")
@@ -313,9 +330,10 @@ def sweep(replay: Path, art: str, view: int, at: int | None, out: Path, renderer
 # --- snapshots, to compare two ways of drawing the same frame --------------------------------
 
 def shots(replay: Path, art: str, view: int, at: int | None, out: Path, renderer: str, zooms: list,
-          label: str, env_extra: dict | None = None) -> Path:
+          label: str, env_extra: dict | None = None, window: bool = False) -> Path:
     """The replay held at frame at, the camera over its busiest spot at each zoom, a snapshot of
-    each: the same frames drawn by two builds or settings (--env) compare pixel for pixel."""
+    each: the same frames drawn by two builds or settings (--env) compare pixel for pixel. With
+    window, each is the window as it shows the frame, at the window's size (HYPERION_GAME_SIZE)."""
     setup(quiet=True)
     replay, out = replay.resolve(), out.resolve()
     folder = out / f"shots_{art}{('_' + label) if label else ''}"
@@ -327,7 +345,7 @@ def shots(replay: Path, art: str, view: int, at: int | None, out: Path, renderer
     env = env_for(art, renderer)
     env.update(env_extra or {})
     p = subprocess.Popen(cmd, cwd=SCALE, env=env)
-    meta = {"replay": str(replay), "art": art, "view": view, "env": env_extra or {}, "shots": []}
+    meta = {"replay": str(replay), "art": art, "view": view, "env": env_extra or {}, "window": window, "shots": []}
     try:
         st = wait_for_game()
         call({"cmd": "pause"})
@@ -350,7 +368,7 @@ def shots(replay: Path, art: str, view: int, at: int | None, out: Path, renderer
             call({"cmd": "camera", "x": cx, "y": cy, "zoom": z})
             time.sleep(4.0)  # the art each frame may bring up, and frames enough to settle
             name = f"z{z:g}"
-            a = call({"cmd": "snapshot", "name": f"shots_{name}"}, timeout=60)
+            a = call({"cmd": "snapshot", "name": f"shots_{name}", "window": window}, timeout=60)
             if not a.get("ok"):
                 raise RuntimeError(f"snapshot: {a}")
             shutil.copy2(a["path"], folder / f"{name}.png")
@@ -623,6 +641,9 @@ def main() -> None:
         b.add_argument("--name", default="")
         b.add_argument("--army", type=int, default=0, help="a stress run: units given each computer at the first frame")
         b.add_argument("--pools", type=int, default=0, help="a stress run: the pools 1.17's times this, up to 13")
+        b.add_argument("--mutators", default="", help="the game's mutators, as Hyperion's --mutators (units=65536,supply=unlimited)")
+        b.add_argument("--pathing", default="", help="the game's pathfinder, as Hyperion's --pathing (classic, hyperion)")
+        b.add_argument("--env", action="append", default=[], help="VAR=VALUE for the bench (HYPERION_CELLS=1)")
         if name == "all":
             b.add_argument("--art", default="sd,hd")
             b.add_argument("--view", type=int, default=1136)
@@ -651,6 +672,7 @@ def main() -> None:
     h.add_argument("--zooms", default="1,2,4,8,16")
     h.add_argument("--label", default="")
     h.add_argument("--env", action="append", default=[], help="VAR=VALUE for the run")
+    h.add_argument("--window", action="store_true", help="the window's pixels, not the frame's")
     q = sub.add_parser("profile")
     q.add_argument("source", help="a bench folder (its run.rep) or a replay")
     q.add_argument("--start", type=int, default=None, help="default: 6,000 frames before the bench's most units")
@@ -679,7 +701,7 @@ def main() -> None:
     if a.cmd in ("bench", "all"):
         out = RUNS / f"{stamp} {a.players}p {Path(a.map).stem}{(' ' + a.name) if a.name else ''}"
         out.mkdir(parents=True, exist_ok=True)
-        b = bench(a.players, a.map, a.frames, out, a.army, a.pools)
+        b = bench(a.players, a.map, a.frames, out, a.army, a.pools, a.mutators, a.pathing, a.env)
         if a.cmd == "bench":
             print(f"bench folder: {b}")
             return
@@ -709,7 +731,8 @@ def main() -> None:
         out = src.parent if src.is_dir() else RUNS / f"{stamp} shots"
         out.mkdir(parents=True, exist_ok=True)
         env = dict(e.split("=", 1) for e in a.env)
-        f = shots(rep, a.art, a.view, at, out, a.renderer, [float(z) for z in a.zooms.split(",")], a.label, env)
+        f = shots(rep, a.art, a.view, at, out, a.renderer, [float(z) for z in a.zooms.split(",")], a.label, env,
+                  a.window)
         print(f"shots: {f}")
         return
     if a.cmd == "sweep":

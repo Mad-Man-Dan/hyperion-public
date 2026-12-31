@@ -554,9 +554,14 @@ int HudPlayer::PanelIndex(const std::string &id) const {
   return -1;
 }
 
-void HudPlayer::Layout(int nWidth, int nHeight) {
+void HudPlayer::Layout(int nWidth, int nHeight, double fLeast) {
   m_lw = nHeight > 0 ? SCREEN * nWidth / nHeight : 1920;
-  m_px = nHeight > 0 ? nHeight / SCREEN : 1;
+  m_lh = SCREEN;
+  if (nWidth > 0 && nHeight > 0 && m_lw < fLeast) {
+    m_lw = fLeast;
+    m_lh = fLeast * nHeight / nWidth;
+  }
+  m_px = nHeight > 0 ? nHeight / m_lh : 1;
   PlaceAll();
   if (m_bTipShown)
     LayTip();
@@ -580,7 +585,7 @@ void HudPlayer::Sides(double *pfLeft, double *pfRight) const {
   for (size_t p = 0; p < m_rects.size(); ++p) {
     const std::vector<double> &r = m_rects[p];
     if (!m_pDesign->panels[p].bTooltip && !m_pDesign->panels[p].bMusic && r[2] > 0 && r[1] <= give &&
-        r[1] + r[3] >= SCREEN - give)
+        r[1] + r[3] >= m_lh - give)
       tall.push_back(&r);
   }
   double left = 0, right = 0;
@@ -637,10 +642,10 @@ void HudPlayer::PlaceAll() {
     } else {
       left = bl + (pd.nAx == 0 ? pd.x : pd.nAx == 2 ? bw - pd.x - w : (bw - w) / 2 + pd.x);
     }
-    double top = pd.nAy == 0 ? pd.y : pd.nAy == 2 ? SCREEN - pd.y - h : (SCREEN - h) / 2 + pd.y;
+    double top = pd.nAy == 0 ? pd.y : pd.nAy == 2 ? m_lh - pd.y - h : (m_lh - h) / 2 + pd.y;
     if (pd.bClamp && pd.nOutside == 0) {
       left = std::max(bl, std::min(br - w, left));
-      top = std::max(0.0, std::min(SCREEN - h, top));
+      top = std::max(0.0, std::min(m_lh - h, top));
     }
     m_rects[p] = {left, top, w, h};
     if (pd.bMusic)
@@ -1234,7 +1239,7 @@ bool HudPlayer::LayTip() {
   auto cl = [](double v, double lo, double hi) { return hi < lo ? (lo + hi) / 2 : std::max(lo, std::min(hi, v)); };
   if (side == ABOVE && pr[1] - g - d - bh < mg)
     side = BELOW;
-  else if (side == BELOW && pr[1] + pr[3] + g + d + bh > SCREEN - mg)
+  else if (side == BELOW && pr[1] + pr[3] + g + d + bh > m_lh - mg)
     side = ABOVE;
   else if (side == RIGHT && pr[0] + pr[2] + g + d + bw > m_lw - mg)
     side = LEFT;
@@ -1253,7 +1258,7 @@ bool HudPlayer::LayTip() {
       oy = d;
     }
   } else {
-    top = cl(a[1] + a[3] / 2 - bh / 2, mg, SCREEN - mg - bh);
+    top = cl(a[1] + a[3] / 2 - bh / 2, mg, m_lh - mg - bh);
     oh = bh;
     ow = bw + d;
     tabAt = a[1] + a[3] / 2 - top;

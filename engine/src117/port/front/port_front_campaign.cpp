@@ -25,14 +25,20 @@
 #include "snd.h"             // load_game_data
 #include "uiSingle.h"        // campaign_t, sub_4BB6C0
 #include "port_frontkit.h"
+#include "port_frontdevice.h"
+#include "port_frontlobby.h"  // MapPreview
+#include "../gameplay/port_pad.h"
 #include "port_frontscreens.h"
 #include "port_ui.h"
 #include "port_world.h"
+#include "../platform/port_settings.h"
 #include "../data/port_stormapi.h"  // SFileOpenFileEx
 #include "../../gen/globals117.h"
 #include "../platform/port_globals117.h"
 
 using namespace FrontKit;
+
+extern char *gszMapFileTbl[65];  // mapdata.tbl's maps, by mission (init.cpp)
 
 namespace {
 
@@ -72,6 +78,8 @@ int g_nRow;
 int g_nResult;
 int g_nGlues;  // the glue screen to go on to, when done
 int g_nAsk = -1;  // the episode whose warning is asked, or -1
+float g_fRows, g_fRowsMax;  // the missions, scrolled, and how far they go
+int g_nRowSeen = -1;        // the mission last brought into view, with its episode
 std::string g_note;
 BYTE g_rec[0x70];  // the profile's character file
 void *g_pHist;     // rez\gluHist.tbl
@@ -192,7 +200,7 @@ void ClipsClose(void)
 // An episode's figure in its card's space: its drawn part at the bottom, centred, at a whole
 // scale when that fills most of the space, else at the scale that fits; and over it, while
 // the episode is pointed at, its pointing clip fading in.
-void DrawEpisodeArt(float x, float y, float w, float h, void *pCtx)
+void DrawEpisodeClips(float x, float y, float w, float h, void *pCtx, bool bOn)
 {
   const int i = *static_cast<const int *>(pCtx);
   const Clip &c = g_clips[i];
@@ -205,9 +213,20 @@ void DrawEpisodeArt(float x, float y, float w, float h, void *pCtx)
   const float cx = roundf(x + (w - bw * s) / 2 - b[0] * s), cy = roundf(y + h - bh * s - b[1] * s);
   UiPicture(cx, cy, c.nW * s, c.nH * s, kClipSlot + i, UiRgb(0xffffff), 0.0f, true);
   const Clip &o = g_clips[kOnClip + i];
-  if (g_fOn[i] > 0.0f && o.bShown)
+  if (bOn && g_fOn[i] > 0.0f && o.bShown)
     UiPicture(roundf(cx + (c.nW - o.nW) * s / 2), roundf(cy + (c.nH - o.nH) * s / 2), o.nW * s, o.nH * s,
               kClipSlot + kOnClip + i, UiColor{1.0f, 1.0f, 1.0f, g_fOn[i]}, 0.0f, true);
+}
+
+void DrawEpisodeArt(float x, float y, float w, float h, void *pCtx)
+{
+  DrawEpisodeClips(x, y, w, h, pCtx, true);
+}
+
+// The figure alone: the clip it has when pointed at reaches past the picture's frame.
+void DrawEpisodeFigure(float x, float y, float w, float h, void *pCtx)
+{
+  DrawEpisodeClips(x, y, w, h, pCtx, false);
 }
 
 int EpisodeCount(void)
@@ -480,7 +499,7 @@ void Leave(int nGlues)
 // ---------------------------------------------------------------------------
 // Pieces.
 
-void Well(Decl &w)
+void ListWell(Decl &w)
 {
   w.d.backgroundColor = Col(kScWell);
   w.d.border = Border(kScWellRim, Fs(2), Fs(2), Fs(2), Fs(2));
@@ -495,18 +514,18 @@ Decl Button(const char *pszId, float fWidth)
 }
 
 // a mission's state as a pip: done lit, next ringed, the rest dark
-void Pips(int nEpisode)
+void Pips(int nEpisode, float fSide = 14)
 {
   Decl row;
-  row.d.layout.childGap = Gap(Fs(5));
+  row.d.layout.childGap = Gap(Fs(fSide * 0.36f));
   Open(row);
   for (const Mission &m : g_missions[nEpisode]) {
     if (m.bCinematic)
       continue;
     const int s = RowState(nEpisode, m);
     Decl pip;
-    pip.d.layout.sizing.width = Fixed(Sc(14));
-    pip.d.layout.sizing.height = Fixed(Sc(14));
+    pip.d.layout.sizing.width = Fixed(Sc(fSide));
+    pip.d.layout.sizing.height = Fixed(Sc(fSide));
     if (s == ROW_DONE)
       pip.d.backgroundColor = Col(kScInkLabel);
     else if (s == ROW_NEXT)
@@ -527,8 +546,11 @@ void EpisodeCard(int i, float fWidth, float fHeight)
   const Episode &e = kEpisodes[i];
   Decl card = Box("cpcard", i);
   const bool bHot = Over(card.d.id) && g_nAsk < 0;
-  if (bHot)
+  if (bHot) {
     WorldSetPlanet(e.pszWorld, false);
+    g_nEpisode = i;  // the second screen's
+  }
+  const bool bFull = FullMenus();
   // the pointing clip: from its start each time the episode is pointed at, fading in and out
   if (bHot && !g_bWasHot[i])
     ClipClose(g_clips[kOnClip + i]);
@@ -536,18 +558,22 @@ void EpisodeCard(int i, float fWidth, float fHeight)
   g_fOn[i] = fminf(1.0f, fmaxf(0.0f, g_fOn[i] + (bHot ? g_fOnStep : -g_fOnStep)));
   if (bHot || g_fOn[i] > 0.0f)
     ClipStep(kOnClip + i);
+  if (i == 0)
+    PadStart(card.d.id);
   if (Clicked(card.d.id) && g_nAsk < 0)
     ChooseEpisode(i);
+  PadSee(card.d.id, PortText("Open"));
   card.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
   card.d.layout.sizing.width = Fixed(fWidth);
   card.d.layout.sizing.height = Fixed(fHeight);
-  card.d.layout.padding = Pad(Fs(24), Fs(24), Fs(22), Fs(24));
+  card.d.layout.padding = bFull ? Pad(Fs(13), Fs(11), Fs(12), Fs(14)) : Pad(Fs(24), Fs(24), Fs(22), Fs(24));
   card.d.layout.childGap = Gap(Fs(8));
-  card.d.backgroundColor = Col(bHot ? UiColor{0.0f, 0.12f, 0.25f, 0.55f} : UiColor{0.0f, 0.03f, 0.08f, 0.6f});
+  card.d.backgroundColor = Col(bHot ? UiColor{0.0f, 0.09f, 0.19f, 0.86f} : UiColor{0.0f, 0.02f, 0.055f, 0.88f});
   card.d.border = Border(bHot ? kScInkLabel : kScWellRim, Fs(2), Fs(2), Fs(2), Fs(2));
   Open(card);
 
-  Text(Keep(std::to_string(i + 1)), UI_FACE_WIDE, Fs(20), 0.0f, bHot ? kScInkHi : kScInkMenu);
+  if (!bFull)
+    Text(Keep(std::to_string(i + 1)), UI_FACE_WIDE, Fs(20), 0.0f, bHot ? kScInkHi : kScInkMenu);
   Decl art = Box("cpart", i);
   art.d.layout.sizing.width = Grow();
   art.d.layout.sizing.height = Grow();
@@ -569,7 +595,7 @@ void EpisodeCard(int i, float fWidth, float fHeight)
   in.d.layout.childGap = Gap(Fs(8));
   Open(in);
   Text(Keep(Upper(PortText(e.pszNumber))), UI_FACE_WIDE, Fs(17), 0.08f, kScInkLabel);
-  Text(PortText(e.pszName), UI_FACE_BOLD, Fs(30), 0.0f, kScInkHi);
+  Text(PortText(e.pszName), UI_FACE_BOLD, Fs(bFull ? 24 : 30), 0.0f, kScInkHi);
   Text(Keep(std::string(PortText(e.pszRace)) + " \xc2\xb7 " + e.pszWorldName), UI_FACE_TEXT, Fs(17), 0.0f,
        kScInkButton);
   Decl rule;
@@ -578,12 +604,14 @@ void EpisodeCard(int i, float fWidth, float fHeight)
   rule.d.backgroundColor = Col(kScWellRim);
   Open(rule);
   Close();
-  Pips(i);
+  Pips(i, bFull ? 8.5f : 14);
   const int nDone = DoneCount(i);
   const int nTotal = MissionCount(i);
   std::string prog;
   if (nTotal > 0 && nDone == nTotal && Furthest(i) > LastMission(i))
     prog = PortText("Complete \xc2\xb7 every mission replays");
+  else if (bFull)  // the next one's name is on the second screen, and in the episode
+    prog = PortTextF("{0} of {1} done", {std::to_string(nDone), std::to_string(nTotal)});
   else if (nDone == 0)
     prog = PortTextF("{0} missions \xc2\xb7 not started", {std::to_string(nTotal)});
   else
@@ -598,6 +626,28 @@ void EpisodeCard(int i, float fWidth, float fHeight)
   Close();
   Close();
   Close();
+}
+
+// The figures' clips a frame on, and the fades of what is pointed at.
+void ClipsStep(int n)
+{
+  for (int i = 0; i < n; ++i)
+    ClipStep(i);
+  const Uint64 nNow = SDL_GetTicks();
+  g_fOnStep = g_nOnTicks != 0 ? static_cast<float>(nNow - g_nOnTicks) / 120.0f : 0.0f;
+  g_nOnTicks = nNow;
+}
+
+// The tallest card's text, for the next frame.
+void CardsMeasure(int n)
+{
+  float fText = 0.0f;
+  for (int i = 0; i < n; ++i) {
+    const Clay_ElementData d = Clay_GetElementData(Id("cptext", i));
+    if (d.found)
+      fText = fmaxf(fText, d.boundingBox.height);
+  }
+  g_fCardText = fText;
 }
 
 void EpisodesView(void)
@@ -627,11 +677,7 @@ void EpisodesView(void)
   Close();
 
   const int n = EpisodeCount();
-  for (int i = 0; i < n; ++i)
-    ClipStep(i);
-  const Uint64 nNow = SDL_GetTicks();
-  g_fOnStep = g_nOnTicks != 0 ? static_cast<float>(nNow - g_nOnTicks) / 120.0f : 0.0f;
-  g_nOnTicks = nNow;
+  ClipsStep(n);
   const float fGap = UiPx(18);
   const float fTop = UiPx(92 + 150);
   const float fAll = UiWidth() - 2 * fLeft;
@@ -647,14 +693,7 @@ void EpisodesView(void)
   for (int i = 0; i < n; ++i)
     EpisodeCard(i, fCard, fHeight);
   Close();
-  // the tallest card text, for the next frame
-  float fText = 0.0f;
-  for (int i = 0; i < n; ++i) {
-    const Clay_ElementData d = Clay_GetElementData(Id("cptext", i));
-    if (d.found)
-      fText = fmaxf(fText, d.boundingBox.height);
-  }
-  g_fCardText = fText;
+  CardsMeasure(n);
 
   Decl foot = Floating(NULL, 0, fLeft, UiHeight() - UiPx(112), 20, CLAY_ATTACH_POINT_LEFT_TOP,
                        CLAY_ATTACH_POINT_LEFT_TOP);
@@ -662,9 +701,9 @@ void EpisodesView(void)
   foot.d.layout.childGap = Gap(Fs(12));
   foot.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
   Open(foot);
-  if (ScButton(Button("cpload", 240), PortText("Load Game"), 'L', false))
+  if (ScButton(PadOn(Button("cpload", 240), PAD_NORTH), PortText("Load Game"), 'L', false))
     LoadGameOpen();
-  if (ScButton(Button("cpback", 240), PortText("Back"), 'B', false))
+  if (ScButton(PadOn(Button("cpback", 240), PAD_EAST), PortText("Back"), 'B', false))
     Leave(0);
   Text(PortText(
            "Play Custom and Load Replay, which the original kept on this screen, are Skirmish and Replays in the bar."),
@@ -676,6 +715,9 @@ void EpisodesView(void)
 void Ask(void)
 {
   const Episode &e = kEpisodes[g_nAsk];
+  DialogIsUp();
+  PadBox("cpask");
+  const PadLeave leave;  // A plays it and B does not
   Decl black;
   black.d.layout.sizing.width = Fixed(static_cast<float>(UiWidth()));
   black.d.layout.sizing.height = Fixed(static_cast<float>(UiHeight()));
@@ -711,8 +753,8 @@ void Ask(void)
   Decl row;
   row.d.layout.childGap = Gap(Fs(12));
   Open(row);
-  const bool bPlay = ScButton(Button("cpaskplay", 240), PortText("Play It Now"), 'P', true);
-  const bool bCancel = ScButton(Button("cpaskcancel", 240), PortText("Cancel"), 'C', false);
+  const bool bPlay = ScButton(PadOn(Button("cpaskplay", 275), PAD_SOUTH), PortText("Play It Now"), 'P', true);
+  const bool bCancel = ScButton(PadOn(Button("cpaskcancel", 240), PAD_EAST), PortText("Cancel"), 'C', false);
   Close();
   Close();
   if (bPlay)
@@ -724,13 +766,28 @@ void Ask(void)
 // ---------------------------------------------------------------------------
 // An episode.
 
-void MissionList(void)
+// The mission chosen brought into view, with the one beside it, once for each choice.
+void RowIntoView(float fRow)
 {
+  const Clay_ElementData box = Clay_GetElementData(Id("cprows"));
+  if (!box.found || g_nRowSeen == g_nEpisode * 1000 + g_nRow)
+    return;
+  g_nRowSeen = g_nEpisode * 1000 + g_nRow;
+  const float fSeen = box.boundingBox.height;
+  g_fRowsMax = fmaxf(0.0f, g_missions[g_nEpisode].size() * fRow - fSeen);
+  g_fRows = fminf(fmaxf(g_fRows, (g_nRow + 2) * fRow - fSeen), (g_nRow - 1) * fRow);
+}
+
+bool g_bPlayRow;  // a controller's A on a mission plays it
+
+void MissionList(float fWidth)
+{
+  g_bPlayRow = false;
   Decl well = Box("cplist");
   well.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
-  well.d.layout.sizing.width = Fixed(Sc(700));
+  well.d.layout.sizing.width = Fixed(fWidth);
   well.d.layout.sizing.height = Grow();
-  Well(well);
+  ListWell(well);
   Open(well);
   Decl head;
   head.d.layout.sizing.width = Grow();
@@ -746,17 +803,25 @@ void MissionList(void)
                       {std::to_string(DoneCount(g_nEpisode)), std::to_string(MissionCount(g_nEpisode))})),
        UI_FACE_TEXT, Fs(15), 0.0f, kScInkMenu);
   Close();
+  RowIntoView(Sc(50));
+  ScrollOpen("cprows", "cprowsin", fWidth, g_fRows, g_fRowsMax, 0.0f);
+  const bool bInside = Over(Id("cprows"));  // not on a row where the box cuts it off
   const std::vector<Mission> &v = g_missions[g_nEpisode];
   for (size_t k = 0; k < v.size(); ++k) {
     const Mission &m = v[k];
     const int s = RowState(g_nEpisode, m);
     Decl row = Box("cprow", static_cast<int>(k));
     const bool bOn = static_cast<int>(k) == g_nRow;
-    const bool bHot = Over(row.d.id);
-    if (Clicked(row.d.id)) {
+    const bool bHot = bInside && Over(row.d.id);
+    if (RowPicked(row.d.id) && bInside) {
       g_nRow = static_cast<int>(k);
       g_note.clear();
     }
+    if (PadClicked(row.d.id) && s != ROW_LOCKED)
+      g_bPlayRow = true;
+    PadSee(row.d.id, s == ROW_LOCKED ? PortText("Choose") : m.bCinematic ? PortText("Watch") : PortText("Play"));
+    if (bOn)
+      PadStart(row.d.id);
     row.d.layout.sizing.width = Grow();
     row.d.layout.sizing.height = Fixed(Sc(50));
     row.d.layout.padding = Pad(Fs(18), Fs(18), 0, 0);
@@ -786,6 +851,8 @@ void MissionList(void)
          UI_FACE_TEXT, Fs(15), 0.0f, s == ROW_NEXT ? kScInkAccept : kScInkLabel);
     Close();
   }
+  ScrollClose();
+  ScrollBar("cprows", "cprowsin", g_fRows, g_fRowsMax, 21);
   Close();
 }
 
@@ -800,7 +867,7 @@ void MissionDetail(void)
   det.d.layout.sizing.height = Grow();
   det.d.layout.padding = Pad(Fs(30), Fs(30), Fs(28), Fs(28));
   det.d.layout.childGap = Gap(Fs(12));
-  Well(det);
+  ListWell(det);
   Open(det);
   // {0} the mission's number in its episode
   Text(m.bCinematic  ? PortText("CINEMATIC")
@@ -868,14 +935,14 @@ void EpisodeView(void)
     Decl prev = Box("cpprev");
     prev.d.layout.sizing.width = Fixed(Sc(200));
     prev.d.layout.sizing.height = Fixed(Sc(40));
-    if (ScMini(prev, Keep(std::string("\xe2\x80\xb9 ") + PortText(kEpisodes[g_nEpisode - 1].pszNumber)), 0))
+    if (ScMini(PadOn(prev, PAD_LT), Keep(std::string("\xe2\x80\xb9 ") + PortText(kEpisodes[g_nEpisode - 1].pszNumber)), 0))
       ChooseEpisode(g_nEpisode - 1);
   }
   if (g_nEpisode + 1 < EpisodeCount()) {
     Decl next = Box("cpnext");
     next.d.layout.sizing.width = Fixed(Sc(200));
     next.d.layout.sizing.height = Fixed(Sc(40));
-    if (ScMini(next, Keep(std::string(PortText(kEpisodes[g_nEpisode + 1].pszNumber)) + " \xe2\x80\xba"), 0))
+    if (ScMini(PadOn(next, PAD_RT), Keep(std::string(PortText(kEpisodes[g_nEpisode + 1].pszNumber)) + " \xe2\x80\xba"), 0))
       ChooseEpisode(g_nEpisode + 1);
   }
   Close();
@@ -885,7 +952,8 @@ void EpisodeView(void)
   body.d.layout.sizing.height = Grow();
   body.d.layout.childGap = Gap(Fs(24));
   Open(body);
-  MissionList();
+  // the list 700 wide where there is room, else half the panel
+  MissionList(fminf(Sc(700), (UiWidth() - 2 * UiPx(58) - Sc(80) - Sc(24)) / 2));
   MissionDetail();
   Close();
 
@@ -899,15 +967,238 @@ void EpisodeView(void)
   const char *pszPlay = m.bCinematic ? (s == ROW_DONE ? PortText("Watch Again") : PortText("Watch"))
                         : s == ROW_DONE ? PortText("Play Again")
                                         : PortText("Play Mission");
-  const bool bPlay = ScButton(Button("cpplay", 260), pszPlay, 'P', true, s != ROW_LOCKED);
-  const bool bLoad = ScButton(Button("cpload2", 240), PortText("Load Game"), 'L', false);
-  const bool bBack = ScButton(Button("cpback2", 240), PortText("Back"), 'B', false);
+  const bool bPlay = ScButton(Button("cpplay", 275), pszPlay, 'P', true, s != ROW_LOCKED);
+  const bool bLoad = ScButton(PadOn(Button("cpload2", 240), PAD_NORTH), PortText("Load Game"), 'L', false);
+  const bool bBack = ScButton(PadOn(Button("cpback2", 240), PAD_EAST), PortText("Back"), 'B', false);
   if (!g_note.empty())
     Text(Keep(g_note), UI_FACE_TEXT, Fs(15), 0.0f, kScInkAccept);
   Close();
   Close();
 
-  if (bPlay)
+  if (bPlay || g_bPlayRow)
+    Play();
+  else if (bLoad)
+    LoadGameOpen();
+  else if (bBack) {
+    g_nView = VIEW_EPISODES;
+    g_note.clear();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The same on a device (port_frontdevice.h), in its units.
+
+void EpisodesFull(void)
+{
+  FullPanelOpen("cppanel");
+  const int n = EpisodeCount();
+  ClipsStep(n);
+  const float W = FullWidth(), H = FullPanelHeight(), fGap = 12;
+  const float fCard = fminf((W - 28 - (n - 1) * fGap) / n, 520.0f);
+  Decl cards = At("cpcards", (W - fCard * n - fGap * (n - 1)) / 2, 16, fCard * n + fGap * (n - 1), H - 32);
+  cards.d.layout.childGap = Gap(Fs(fGap));
+  Open(cards);
+  {
+    const float fWide = Sc(fCard), fHigh = Sc(H - 32);
+    const FullUnits units(1.5f);
+    for (int i = 0; i < n; ++i)
+      EpisodeCard(i, fWide, fHigh);
+  }
+  Close();
+  CardsMeasure(n);
+  float fFoot = 14;
+  const bool bBack = FullFootButton("cpback", &fFoot, 292, PortText("Back"), 'B', PAD_EAST);
+  const bool bLoad = FullFootButton("cpload", &fFoot, 384, PortText("Load Game"), 'L', PAD_NORTH);
+  Close();
+  if (bLoad)
+    LoadGameOpen();
+  else if (bBack)
+    Leave(0);
+}
+
+// The mission's map, once the mission is reached and its archive is there; false for none.
+MapPicture g_missionPic;
+
+bool MissionPicture(const Mission &m)
+{
+  g_missionPic.nSlot = 45;
+  if (RowState(g_nEpisode, m) == ROW_LOCKED || m.pRow->wMission >= 65 || gszMapFileTbl[m.pRow->wMission] == NULL)
+    return false;
+  return MapPictureOpen(&g_missionPic, gszMapFileTbl[m.pRow->wMission]) && g_missionPic.bMinimap;
+}
+
+// Its map w by h, else the episode's figure.
+void MissionArt(const char *pszId, const Mission &m, float w, float h)
+{
+  if (MissionPicture(m)) {
+    MapPreview(pszId, &g_missionPic, g_missionPic.tileset, "", g_missionPic.w, g_missionPic.h, w, h, 23, false, false, NULL);
+    return;
+  }
+  ClipStep(g_nEpisode);
+  Decl art = Box(pszId);
+  art.d.layout.sizing.width = Fixed(Sc(w));
+  art.d.layout.sizing.height = Fixed(Sc(h));
+  art.d.border = Border(kScWellRim, Fs(2), Fs(2), Fs(2), Fs(2));
+  g_customs.push_back(UiCustom{0.0f, DrawEpisodeFigure, const_cast<int *>(&kEpisodeIndex[g_nEpisode])});
+  art.d.custom.customData = &g_customs.back();
+  Open(art);
+  Close();
+}
+
+// A mission's name, what and where it is, and where the profile is with it.
+void MissionWords(const Mission &m, float w, float fName)
+{
+  const Episode &e = kEpisodes[g_nEpisode];
+  const int s = RowState(g_nEpisode, m);
+  FullText(m.name, UI_FACE_BOLD, fName, w, kScInkHi);
+  // {0} the mission's number in its episode
+  FullText(std::string(m.bCinematic  ? PortText("Cinematic")
+                       : m.bTutorial ? PortText("Tutorial")
+                                     : Keep(PortTextF("Mission {0}", {m.number}))) +
+               kDot + PortText(e.pszRace) + kDot + e.pszWorldName,
+           UI_FACE_TEXT, 26, w, kScInkLabel);
+  // {0} the profile
+  Text(m.bCinematic    ? (s == ROW_DONE ? PortText("Watch it again, then come back here.")
+                                        : PortText("Not seen yet: it plays on the way into the mission after it."))
+       : s == ROW_DONE ? PortText("Done. Playing it again keeps your place in the campaign.")
+       : s == ROW_NEXT ? Keep(PortTextF("Next in {0}'s campaign.", {gLocalPlayerName}))
+                       : PortText("Not reached yet."),
+       UI_FACE_TEXT, Fs(26), 0.0f, s == ROW_NEXT ? kScInkAccept : kScInkMsg, -1, 1.25f);
+}
+
+int g_nRowFirst;  // the first mission of the list in view
+
+void EpisodeFull(void)
+{
+  const Episode &e = kEpisodes[g_nEpisode];
+  FullPanelOpen("cppanel");
+  const float W = FullWidth(), H = FullPanelHeight(), fList = 1126;
+  // the episode, and the ones beside it
+  Decl t = Floating(NULL, 0, Sc(14), Sc(16), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  t.d.layout.sizing.width = Fixed(Sc(fList));
+  t.d.layout.sizing.height = Fixed(Sc(92));
+  t.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+  t.d.layout.childAlignment.x = CLAY_ALIGN_X_CENTER;
+  t.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  Open(t);
+  FullText(PortText(e.pszName), UI_FACE_BOLD, 37, fList - 580, kScInkHi);
+  FullText(std::string(PortText(e.pszNumber)) + kDot + PortText(e.pszRace) + kDot +
+               PortTextF("{0} of {1} done",
+                         {std::to_string(DoneCount(g_nEpisode)), std::to_string(MissionCount(g_nEpisode))}),
+           UI_FACE_TEXT, 25, fList - 580, kScInkLabel);
+  Close();
+  for (int i = 0; i < 2; ++i) {
+    const int nTo = g_nEpisode + (i == 0 ? -1 : 1);
+    if (nTo < 0 || nTo >= EpisodeCount())
+      continue;
+    Decl b = PadOn(Floating(i == 0 ? "cpprev" : "cpnext", 0, Sc(i == 0 ? 14 : 14 + fList - 276), Sc(18), 22,
+                            CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP),
+                   i == 0 ? PAD_LT : PAD_RT);
+    b.d.layout.sizing.width = Fixed(Sc(276));
+    b.d.layout.sizing.height = Fixed(Sc(88));
+    const FullUnits units(1.2f);
+    if (ScMini(b, Keep(i == 0 ? std::string("\xe2\x80\xb9 ") + PortText(kEpisodes[nTo].pszNumber)
+                              : std::string(PortText(kEpisodes[nTo].pszNumber)) + " \xe2\x80\xba"),
+               0)) {
+      ChooseEpisode(nTo);
+      g_nRowFirst = 0;
+    }
+  }
+
+  const std::vector<Mission> &v = g_missions[g_nEpisode];
+  const float fTop = 124, fRow = 97;
+  const int nFit = SDL_max(1, static_cast<int>((H - fTop) / fRow));
+  const int nMost = SDL_max(0, static_cast<int>(v.size()) - nFit);
+  Decl well = At("cprows", 14, fTop, fList, H - fTop);
+  well.d.clip.vertical = true;
+  Open(well);
+  g_nRowFirst += WheelRows(Id("cprows"), 1);
+  if (g_nRowSeen != g_nEpisode * 1000 + g_nRow) {
+    g_nRowSeen = g_nEpisode * 1000 + g_nRow;
+    g_nRowFirst = SDL_clamp(g_nRowFirst, g_nRow - nFit + (g_nRow + 1 < static_cast<int>(v.size()) ? 2 : 1), SDL_max(0, g_nRow - 1));
+  }
+  g_nRowFirst = SDL_clamp(g_nRowFirst, 0, nMost);
+  bool bPlayRow = false;
+  for (int k = g_nRowFirst; k < static_cast<int>(v.size()) && (k - g_nRowFirst) * fRow < H - fTop; ++k) {
+    const Mission &m = v[k];
+    const int s = RowState(g_nEpisode, m);
+    Decl row = Floating("cprow", k, 0.0f, Sc((k - g_nRowFirst) * fRow), 22, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+    row.d.floating.clipTo = CLAY_CLIP_TO_ATTACHED_PARENT;
+    const bool bHot = Over(row.d.id);
+    if (RowPicked(row.d.id)) {
+      g_nRow = k;
+      g_nRowSeen = g_nEpisode * 1000 + g_nRow;
+      g_note.clear();
+    }
+    if (PadClicked(row.d.id) && s != ROW_LOCKED)
+      bPlayRow = true;
+    PadSee(row.d.id, s == ROW_LOCKED ? PortText("Choose") : m.bCinematic ? PortText("Watch") : PortText("Play"));
+    const bool bOn = k == g_nRow;
+    if (bOn)
+      PadStart(row.d.id);
+    row.d.layout.sizing.width = Fixed(Sc(fList));
+    row.d.layout.sizing.height = Fixed(Sc(fRow - 5));
+    row.d.layout.padding = Pad(Fs(26), Fs(26), 0, 0);
+    row.d.layout.childGap = Gap(Fs(20));
+    row.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+    row.d.custom.customData = Custom(DrawFullRow, kScTab, 0.0f, (bOn ? 1 : 0) | (bHot ? 2 : 0));
+    Open(row);
+    Decl num;
+    num.d.layout.sizing.width = Fixed(Sc(46));
+    Open(num);
+    Text(m.bTutorial || m.bCinematic ? "\xc2\xb7" : Keep(m.number), UI_FACE_BOLD, Fs(30), 0.0f,
+         s == ROW_LOCKED ? kScInkOff : kScInkLabel);
+    Close();
+    FullText(m.name, UI_FACE_BOLD, 32, 640, s == ROW_LOCKED ? kScInkOff : bOn || bHot ? kScInkHi : kLbInkInfo);
+    if (m.bTutorial || m.bCinematic)
+      Text(m.bTutorial ? PortText("Tutorial") : PortText("Cinematic"), UI_FACE_TEXT, Fs(25), 0.0f,
+           s == ROW_LOCKED ? kScInkOff : kScInkMenu);
+    Spacer();
+    Text(s == ROW_DONE   ? (m.bCinematic ? PortText("Seen") : PortText("Done"))
+         : s == ROW_NEXT ? PortText("Next")
+                         : "",
+         UI_FACE_TEXT, Fs(27), 0.0f, s == ROW_NEXT ? kScInkAccept : kScInkLabel);
+    Close();
+  }
+  Close();
+  if (nMost > 0) {
+    const float fHigh = nFit * fRow - 5, fThumb = fHigh * nFit / v.size();
+    Decl bar = At(NULL, 14 + fList + 4, fTop + (fHigh - fThumb) * g_nRowFirst / nMost, 6, fThumb);
+    bar.d.backgroundColor = Col(kScKnobRim);
+    Radius(bar, 3);
+    Open(bar);
+    Close();
+  }
+
+  const Mission &m = v[g_nRow];
+  const int s = RowState(g_nEpisode, m);
+  const float fX = 14 + fList + 24, fW = W - fX - 18, fPic = fminf(fW, H - 220);
+  Decl det = At("cpdetail", fX, 18, fW, H - 30);
+  det.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+  det.d.layout.childGap = Gap(Fs(8));
+  Open(det);
+  MissionArt("cpart", m, fW, fPic);
+  MissionWords(m, fW, 36);
+  Close();
+
+  float fFoot = 14;
+  const char *pszPlay = m.bCinematic ? (s == ROW_DONE ? PortText("Watch Again") : PortText("Watch"))
+                        : s == ROW_DONE ? PortText("Play Again")
+                                        : PortText("Play Mission");
+  const bool bPlay = FullFootButton("cpplay", &fFoot, 404, pszPlay, 'P', PAD_WEST, true, s != ROW_LOCKED);
+  const bool bLoad = FullFootButton("cpload2", &fFoot, 352, PortText("Load Game"), 'L', PAD_NORTH);
+  const bool bBack = FullFootButton("cpback2", &fFoot, 240, PortText("Back"), 'B', PAD_EAST);
+  if (!g_note.empty()) {
+    Decl note = Floating(NULL, 0, Sc(fFoot + 8), Sc(H + 8), 22, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+    note.d.layout.sizing.height = Fixed(Sc(72));
+    note.d.layout.sizing.width = Fixed(Sc(360));
+    note.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+    Open(note);
+    Text(Keep(g_note), UI_FACE_BOLD, Fs(22), 0.0f, kScInkAccept, -1, 1.2f);
+    Close();
+  }
+  Close();
+  if (bPlay || bPlayRow)
     Play();
   else if (bLoad)
     LoadGameOpen();
@@ -920,6 +1211,35 @@ void EpisodeView(void)
 }  // namespace
 
 namespace FrontKit {
+
+void CampaignLow(void)
+{
+  const Episode &e = kEpisodes[g_nEpisode];
+  const bool bEpisodes = g_nView == VIEW_EPISODES;
+  const LowPane pane(bEpisodes ? PortText(e.pszNumber)
+                               : Keep(std::string(PortText(e.pszNumber)) + kDot + PortText(e.pszName)));
+  const float W = LowWidth(), H = LowHeight(), fPic = H - 82 - 170;
+  if (g_missions[g_nEpisode].empty())
+    return;
+  const Mission &m = g_missions[g_nEpisode][bEpisodes ? NextRow(g_nEpisode) : g_nRow];
+  Decl d = At("lowcp", 20, 82, W - 40, H - 90);
+  d.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+  d.d.layout.childGap = Gap(Fs(7));
+  Open(d);
+  MissionArt("lowcpart", m, W - 40, fPic);
+  if (bEpisodes) {
+    FullText(PortText(e.pszName), UI_FACE_BOLD, 35, W - 40, kScInkHi);
+    FullText(std::string(PortText(e.pszRace)) + kDot + e.pszWorldName + kDot +
+                 PortTextF("{0} of {1} done",
+                           {std::to_string(DoneCount(g_nEpisode)), std::to_string(MissionCount(g_nEpisode))}),
+             UI_FACE_TEXT, 26, W - 40, kScInkLabel);
+    // {0} the next mission's name
+    FullText(PortTextF("Next: {0}", {m.name}), UI_FACE_TEXT, 26, W - 40, kScInkAccept);
+  } else {
+    MissionWords(m, W - 40, 35);
+  }
+  Close();
+}
 
 void CampaignReread(void)
 {
@@ -956,6 +1276,51 @@ int CampaignDone(const unsigned char *pRec, int nEpisode, int *pnTotal)
   return nDone;
 }
 
+// The episode a profile plays on in: the last one it has begun and not finished, else the first
+// it has not finished after the last it has, else the last of all. Read again by CampaignAtRead.
+static int s_nAt = -1;
+static std::string s_atOf;
+
+int CampaignAt(void)
+{
+  if (s_nAt >= 0 && s_atOf == gLocalPlayerName)
+    return s_nAt;
+  s_atOf = gLocalPlayerName;
+  char szName[32] = "";
+  PortSettingString("hyperion", "profile", szName, sizeof szName);
+  unsigned char rec[0x70];
+  s_nAt = 0;
+  if (szName[0] == '\0' || !ReadCharacterFile(szName, rec))
+    return s_nAt;
+  int nBegun = -1, nFinished = -1;
+  for (int i = 0; i < EpisodeCount(); ++i) {
+    int nTotal = 0;
+    const int nDone = CampaignDone(rec, i, &nTotal);
+    if (nDone > 0)
+      (nDone < nTotal ? nBegun : nFinished) = i;
+  }
+  s_nAt = nBegun >= 0 ? nBegun : nFinished + 1 < EpisodeCount() ? nFinished + 1 : EpisodeCount() - 1;
+  return s_nAt;
+}
+
+void CampaignAtRead(void)
+{
+  s_nAt = -1;
+}
+
+bool CampaignEpisodeExpansion(int nEpisode)
+{
+  return kEpisodes[nEpisode].bExpansion;
+}
+
+// Asked by the home screen's Continue: the campaign screen opens in the profile's episode.
+static bool s_bContinue;
+
+void CampaignContinue(bool bOn)
+{
+  s_bContinue = bOn;
+}
+
 void CampaignOpen(void)
 {
   g_nResult = 0;
@@ -963,6 +1328,7 @@ void CampaignOpen(void)
   g_pWatch = NULL;
   g_nAsk = -1;
   g_note.clear();
+  g_nRowSeen = -1;
   if (g_pHist == NULL)
     g_pHist = reinterpret_cast<void *>(str_load_table(reinterpret_cast<intptr_t>("rez\\gluHist.tbl"),
                                                       reinterpret_cast<intptr_t>(load_game_data),
@@ -983,6 +1349,11 @@ void CampaignOpen(void)
         }
   if (g_nView == VIEW_EPISODE)
     g_nRow = nCinematic >= 0 ? nCinematic : NextRow(g_nEpisode);
+  if (s_bContinue) {
+    CampaignAtRead();
+    OpenEpisode(CampaignAt());
+  }
+  s_bContinue = false;
   FrontLog("campaign: %d episodes for %s; furthest %u %u %u, %u %u %u\n", EpisodeCount(), gLocalPlayerName,
            reinterpret_cast<DWORD *>(g_rec + 0x28)[0], reinterpret_cast<DWORD *>(g_rec + 0x28)[1],
            reinterpret_cast<DWORD *>(g_rec + 0x28)[2], reinterpret_cast<DWORD *>(g_rec + 0x34)[0],
@@ -1033,10 +1404,17 @@ bool CampaignWatchedTake(void)
 
 void CampaignScreen(void)
 {
-  if (g_nView == VIEW_EPISODES)
+  if (FullMenus()) {
+    const FullUnits units;
+    if (g_nView == VIEW_EPISODES)
+      EpisodesFull();
+    else
+      EpisodeFull();
+  } else if (g_nView == VIEW_EPISODES) {
     EpisodesView();
-  else
+  } else {
     EpisodeView();
+  }
   if (g_nAsk >= 0)
     Ask();
   LoadGameDialog();

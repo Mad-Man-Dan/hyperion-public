@@ -31,7 +31,7 @@ details to copy (below).
 - **Nothing comes on screen.** The log's last line is the step it stopped at. After 30 seconds
   with no progress, the log also says where Hyperion is waiting.
 - **The game's files are not found.** The first start asks for the folder of each StarCraft
-  you have. Settings, Data and mods, **Game files**, switches between them later.
+  you have. Settings, Files and system, **Read the game from**, switches between them later.
 
 When the `Data` folder cannot be written to, the log goes to the system's folder for temporary
 files instead, in `Hyperion` there (`%TEMP%\Hyperion\` on Windows), and its first line says

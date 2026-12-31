@@ -16,7 +16,7 @@
 #include "../platform/port_posix.h"  // PortNativePath
 #include "../platform/port_util.h"  // PortNowMs
 #include "../platform/port_settings.h"  // PortSettingString, a child's mods
-#include "../data/port_mods.h"  // PortModsFolder
+#include "../data/port_mods.h"  // PortModsFolder, PortModesFolder
 
 namespace LanRoom {
 
@@ -221,8 +221,10 @@ void ForChild(void)
 // folder is new and empty, so the mods the host reads are named in its settings before it
 // starts: without them a match with a mod, or with a game mode, is one the child cannot play.
 // Written once; from then on the child keeps its own settings.
+// Hyperion's own game types are the host's too, by the environment the child is started with.
 void ChildMods(const std::string &data)
 {
+  SetEnvironmentVariableA("HYPERION_MODES", PortModesFolder().c_str());
   const std::string path = data + "\\settings.json";
   if (FILE *pWas = fopen(path.c_str(), "rb")) {
     fclose(pWas);

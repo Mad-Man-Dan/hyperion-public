@@ -88,6 +88,18 @@ struct PulldownRow {
   std::string tip;    // what the row is, for its tip; "" for none
   std::string title;  // the tip's title, or its text when ""
 };
+// How high a pulldown is, 36 units but in a device's screens, which set their own with PullHigh.
+extern float g_fPullHigh;
+class PullHigh {
+ public:
+  explicit PullHigh(float f) : m_fWas(g_fPullHigh) { g_fPullHigh = f; }
+  ~PullHigh() { g_fPullHigh = m_fWas; }
+  PullHigh(const PullHigh &) = delete;
+  PullHigh &operator=(const PullHigh &) = delete;
+
+ private:
+  float m_fWas;
+};
 // The same pulldown with such rows: the choice made, or -1. A greyed row cannot be chosen.
 int PulldownRows(const char *pszId, int nIndex, float fWidth, const std::vector<PulldownRow> &rows, int nCur,
                  int nState = PD_ON, float fListWidth = 0);
@@ -137,6 +149,9 @@ struct MapPicture {
   std::vector<WORD> tiles;        // its tiles as the game draws them (MTXM), w by h
 };
 void MapPictureRead(MapPicture *p, const std::string &of, const BYTE *pChk, DWORD cb);
+// The same for a map by its path, a campaign's in the game's archives or a file: read once, false when
+// it cannot be. Its starts are left out.
+bool MapPictureOpen(MapPicture *p, const std::string &path);
 // The map's minitiles walkable or not, w * 4 by h * 4, as its tileset's VF4 says and 1.17's
 // regions take them (the mutators' picture of rich bases); false when the files cannot be read.
 bool MapWalkable(const MapPicture &p, std::vector<unsigned char> *pWalk);

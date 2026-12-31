@@ -85,13 +85,14 @@ def refresh(folder: Path = PLAY, built: list = BUILT, symbols: list = SYMBOLS) -
     # Hyperion's own mods, each a folder of text: its mod.json and what it brings.
     # What a mod writes into its folder as it runs (the canvas's map) stays.
     # A mod's data is in folders of its own: data/, and the art built into it.
-    for src in sorted((ROOT / "mods").glob("*/**/*")):
-        rel = src.relative_to(ROOT / "mods")
-        dst = folder / "mods" / rel
+    # Its own game types (modes/) go in beside them.
+    for src in sorted((ROOT / "mods").glob("*/**/*")) + sorted((ROOT / "modes").glob("*/**/*")):
+        rel = src.relative_to(ROOT)
+        dst = folder / rel
         if src.is_file() and not (dst.exists() and filecmp.cmp(src, dst, shallow=False)):
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
-            print(f"  mods/{rel.as_posix()} <- {src}")
+            print(f"  {rel.as_posix()} <- {src}")
     # the page a LAN room serves to browsers (web/lan), beside the program as the builds put it
     for src in sorted((ROOT / "web").glob("**/*")):
         rel = src.relative_to(ROOT)
@@ -102,6 +103,14 @@ def refresh(folder: Path = PLAY, built: list = BUILT, symbols: list = SYMBOLS) -
             print(f"  {rel.as_posix()} <- {src}")
     # the built-in HUD designs (huds/), beside the program as the builds put them
     for src in sorted((ROOT / "huds").glob("**/*")):
+        rel = src.relative_to(ROOT)
+        dst = folder / rel
+        if src.is_file() and not (dst.exists() and filecmp.cmp(src, dst, shallow=False)):
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            print(f"  {rel.as_posix()} <- {src}")
+    # and the planets' maps (planets/)
+    for src in sorted((ROOT / "planets").glob("**/*")):
         rel = src.relative_to(ROOT)
         dst = folder / rel
         if src.is_file() and not (dst.exists() and filecmp.cmp(src, dst, shallow=False)):

@@ -37,6 +37,7 @@
 #include "../../h/SAI_Scripts.h"
 #include "../../h/TAI_Captain.h"
 #include "../../h/TAI_GuardPost.h"
+#include "../../h/sai.h"  // NumAreas
 #include "oc_data.h"
 #include "../../h/playertables.h"
 #include "../../h/playervision.h"
@@ -56,6 +57,8 @@
 #include "../gameplay/port_mutators.h"  // MutatorsSave, MutatorsRecorded
 #include "../data/port_mode.h"          // PortModeSave, PortModeRecorded
 #include "../gameplay/port_richbases.h"  // RichBasesSave, RichBasesLoad
+#include "../gameplay/port_groupattack.h"  // GroupAttackOn, GroupAttackSave, GroupAttackLoad
+#include "../gameplay/port_formations.h"  // FormationsOn, FormationsSave, FormationsLoad
 #include "../../gen/globals117.h"
 #include "../platform/port_globals117.h"
 
@@ -294,6 +297,13 @@ struct DemandRef {
 const DWORD kCaptainRegion = 16;
 const DWORD kCaptainsMax = AI_AREAS_117;  // captains_alloc's count
 
+// A nation's captains are a heap block of the map's areas (tai_captain_init, a load's
+// captains_alloc), not of captains_alloc's 2,500: a pointer is one nation's only by the
+// block's own length. Taken as 2,500 long, a block reached over the next nations' blocks, and
+// a pointer was saved as an offset past the end of an earlier nation's, which loads right
+// only where the heap lays the blocks out as the saving run's did.
+size_t CaptainsBytes() { return static_cast<size_t>(NumAreas()) * sizeof(TAI_Captain); }
+
 bool Region(DWORD dwRegion, BYTE **ppBase, size_t *pcb) {
   switch (dwRegion) {
     case 1: *ppBase = reinterpret_cast<BYTE *>(&gPeons_g); *pcb = sizeof gPeons_g; return true;
@@ -306,7 +316,7 @@ bool Region(DWORD dwRegion, BYTE **ppBase, size_t *pcb) {
   if (dwRegion >= kCaptainRegion && dwRegion < kCaptainRegion + static_cast<DWORD>(PlayerLobbySlots())
       && sgCaptain[dwRegion - kCaptainRegion] != NULL) {
     *ppBase = reinterpret_cast<BYTE *>(sgCaptain[dwRegion - kCaptainRegion]);
-    *pcb = kCaptainsMax * sizeof(TAI_Captain);
+    *pcb = CaptainsBytes();
     return true;
   }
   return false;
@@ -333,9 +343,21 @@ DemandRef DemandEncode(DWORD_PTR p) {
 DWORD_PTR DemandDecode(const DemandRef &r) {
   BYTE *pBase;
   size_t cb;
-  if (r.dwRegion == 0 || !Region(r.dwRegion, &pBase, &cb) || r.dwOffset >= cb)
+  if (r.dwRegion == 0 || !Region(r.dwRegion, &pBase, &cb))
     return 0;
-  return reinterpret_cast<DWORD_PTR>(pBase + r.dwOffset);
+  if (r.dwOffset < cb)
+    return reinterpret_cast<DWORD_PTR>(pBase + r.dwOffset);
+  // An offset past the nation's block, from a save that took the blocks as 2,500 captains
+  // long: the captain it lands on where this run's blocks lie as that run's did, else none.
+  if (r.dwRegion >= kCaptainRegion && r.dwOffset < kCaptainsMax * sizeof(TAI_Captain)) {
+    const BYTE *p = pBase + r.dwOffset;
+    for (int n = 0; n < PlayerLobbySlots(); n++) {
+      const BYTE *pTable = reinterpret_cast<const BYTE *>(sgCaptain[n]);
+      if (pTable != NULL && p >= pTable && p < pTable + cb && (p - pTable) % sizeof(TAI_Captain) == 0)
+        return reinterpret_cast<DWORD_PTR>(p);
+    }
+  }
+  return 0;
 }
 
 const int kDemands = sizeof(reinterpret_cast<AI_Banker *>(0)->aDemands) / sizeof(SAI_Demand);
@@ -744,8 +766,9 @@ int HxSaveState(void *pFile) {
       && TableSave(sglCachedGameCounts_g, pFile) && TableSave(sglCachedUnitCounts_g, pFile)
       && TableSave(sglCachedCompletedCounts_g, pFile) && ListsSave(pFile, false) && DemandsSave(pFile)
       && CountersSave(pFile) && (!PoolsWideIds() || CargoSave(pFile)) && (!SelectionWide() || SelectionSave(pFile))
-      && (!RichBasesInGame() || RichBasesSave(pFile)) && WideIdsSave(pFile) && ModTechSave(pFile) && ModStatusSaveGame(pFile)
-      && ModLuaSaveGame(pFile);
+      && (!RichBasesInGame() || RichBasesSave(pFile)) && (!FormationsOn() || FormationsSave(pFile))
+      && (!GroupAttackOn() || GroupAttackSave(pFile))
+      && WideIdsSave(pFile) && ModTechSave(pFile) && ModStatusSaveGame(pFile) && ModLuaSaveGame(pFile);
 }
 
 int HxLoadState(void *pFile) {
@@ -759,8 +782,9 @@ int HxLoadState(void *pFile) {
       || !TableLoad(sglCachedUnitCounts_g, pFile) || !TableLoad(sglCachedCompletedCounts_g, pFile)
       || !ListsRead(pFile, &late, false) || !ListsApply(late, false) || !DemandsLoad(pFile) || !CountersLoad(pFile)
       || (PoolsWideIds() && !CargoLoad(pFile)) || (SelectionWide() && !SelectionLoad(pFile))
-      || (RichBasesInGame() && !RichBasesLoad(pFile)) || !WideIdsLoad(pFile) || !ModTechLoad(pFile) || !ModStatusLoadGame(pFile)
-      || !ModLuaLoadGame(pFile))
+      || (RichBasesInGame() && !RichBasesLoad(pFile)) || (FormationsOn() && !FormationsLoad(pFile))
+      || (GroupAttackOn() && !GroupAttackLoad(pFile))
+      || !WideIdsLoad(pFile) || !ModTechLoad(pFile) || !ModStatusLoadGame(pFile) || !ModLuaLoadGame(pFile))
     return 0;
   sgwCheckDelay = static_cast<WORD>(head.dwCheckDelay);
   sgdwOrderSeqDelay_g = head.adwOrderSeq[0];

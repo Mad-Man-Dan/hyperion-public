@@ -35,7 +35,8 @@ the game makes of it, which replays record, so a change here must keep every rep
 
 | file | what it holds | key functions |
 |---|---|---|
-| `src117/port/platform/port_winmsg.cpp`, `.h` | the window, SDL's events turned into `WM_` messages, timers, key state, capture, accelerators. The header holds `WinMsg` (Windows' `MSG`) and the procedure and timer types | `WinMsgCreateWindow`, `WinMsgPeek`, `WinMsgGet`, `WinMsgDispatch`, `WinMsgTranslate`, `WinMsgPost`, `WinMsgSend`, `WinMsgDefProc`, `WinMsgSetTimer`, `WinMsgKillTimer`, `WinMsgKeyState`, `WinMsgAsyncKeyState`, `WinMsgSetCapture`, `WinMsgReleaseCapture`, `WinMsgShowCursor`, `WinMsgLoadAccelerators`, `WinMsgTranslateAccelerator`, `WinMsgRemoteKey`, `WinMsgRemoteMouse`, `WinMsgTicks`, `WinMsgSdlWindow`, `WinMsgWindowHandle` |
+| `src117/port/platform/port_winmsg.cpp`, `.h` | the window, SDL's events turned into `WM_` messages, timers, key state, capture, accelerators. The header holds `WinMsg` (Windows' `MSG`) and the procedure and timer types | `WinMsgCreateWindow`, `WinMsgPeek`, `WinMsgGet`, `WinMsgDispatch`, `WinMsgTranslate`, `WinMsgPost`, `WinMsgSend`, `WinMsgDefProc`, `WinMsgSetTimer`, `WinMsgKillTimer`, `WinMsgKeyState`, `WinMsgAsyncKeyState`, `WinMsgSetCapture`, `WinMsgReleaseCapture`, `WinMsgShowCursor`, `WinMsgLoadAccelerators`, `WinMsgTranslateAccelerator`, `WinMsgRemoteKey`, `WinMsgRemoteMouse` (a controller's steps are taken from its pump, `gameplay.md`; Android's Back is Escape), `WinMsgTicks`, `WinMsgSdlWindow`, `WinMsgWindowHandle` |
+| `src117/port/platform/port_lowscreen.cpp`, `.h` | the second screen of a device that has one: its size, Hyperion's window on it, a picture posted to it, the finger on it; on Android through `LowerScreen.java`, elsewhere made up by `HYPERION_LOW_SCREEN` | `PortLowScreenHas`, `PortLowScreenOpen`, `PortLowScreenPost`, `PortLowScreenTouch` |
 | `src117/port/platform/port_paths.cpp` | the player data folder, the split of Hyperion's command line options out of 1.17's, the extra map folders | `PortPathsSplitCommandLine`, `PortDataFolder`, `PortLogFile`, `PortCommandOptions`, `PortGameCommandLine`, `PortMapFolderCount`, `PortMapFolderPath`, `PortMapFindInFolders`, `PortMapRelativePath`, `PortCdOptional` |
 | `src117/port/platform/port_settings.cpp`, `.h` | `settings.json`: its own small reader and writer, sections and entries under one lock; the header's `PortSettingKind` names the three kinds | `PortSettingKindOf`, `PortSettingNumber`, `PortSettingString`, `PortSettingData`, `PortSettingSetNumber`, `PortSettingSetString`, `PortSettingSetData`, `PortSettingRemove`, `PortSettingsHold`, `PortSettingsRelease`, `PortSettingsPath` |
 | `src117/port/platform/port_json.cpp`, `.h` | the reader for Hyperion's other JSON (mods, lights, the live channel, the LAN room, hotkeys), into `PortJson`, a tree whose lookups never fail; and the one way the port writes a string into JSON, and a tree back as text | `PortJsonParse`, `operator[]`, `At`, `Str`, `Num`, `size`, `PortJsonQuote`, `PortJsonWrite` |
@@ -273,6 +274,20 @@ and keys or characters arriving while the window does not hold the keyboard. `Wi
 and `WinMsgRemoteMouse` are the same door for a streamed seat's browser input
 (`port_lanstream.cpp`).
 
+On Android the characters come from the screen's keyboard, which is up only while an edit box or a
+game's chat line wants it (`WinMsgTextWanted`). `HyperionActivity.java` tells how much of the window it covers
+(`WinMsgKeyboardCovers`), nothing where a device with two screens shows it on the other. One the player
+put away is still shown to SDL, so `TextStep` has SDL put it away and asks again once it has; it asks
+again too as the window gets the player back, since Android shows none for a window without it. Android may
+end an app that is behind another with no word, so the preferences classic writes as it exits are
+written as the app is left. The keyboard brings Android's bars back over the game, so the activity hides
+them again once it is gone.
+
+A second screen is a window of its own beside the game's (`LowerScreen.java`, a `Presentation`), which
+takes no keys, so a touch on it leaves the controller with the game. Android takes it away while the app
+is behind another; `PortLowScreenOpened` counts each time it comes back, empty. What it shows is the
+HUD's (`hud.md`, "A second screen").
+
 Key state is kept in a 256-byte table in Windows' form, bit 7 down and bit 0 toggled, read by
 `WinMsgKeyState`; `WinMsgAsyncKeyState` answers the mouse buttons from SDL's live state
 instead. Capture is `SDL_CaptureMouse`, with the `WM_CAPTURECHANGED` Windows sends. The window
@@ -370,7 +385,7 @@ read the mod based on whats loaded"):
 | the menus | the screen (Setting up a skirmish, Choosing a replay ...), or on a mod's own screen the mod's name | |
 
 The picture's tip is `Hyperion · ` and the mod or game loaded. The clock under the line starts
-again only when what the player does changes. Settings, Hyperion, Show in Discord (`discord` in
+again only when what the player does changes. Settings, Menus and language, Show what I play in Discord (`discord` in
 the settings file, on by default) turns it off. A copy no player sees says nothing: the LAN
 room's own process, a browser player's seat on the host, an AI lab worker, and a test's window
 (`HYPERION_WINDOW`, `hyperion_quiet.flag`) unless `HYPERION_DISCORD=1`. Its log is

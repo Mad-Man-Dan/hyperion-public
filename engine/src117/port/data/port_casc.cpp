@@ -68,6 +68,9 @@ static bool CascInstall(char *pszOut, size_t nOut)
   } else {
 #if defined(__APPLE__)
     SDL_strlcpy(pszOut, "Z:\\Applications\\StarCraft", nOut);
+#elif defined(__ANDROID__)
+    // the app's own folder for the game's files, as a classic StarCraft's (port_install.cpp)
+    SDL_snprintf(pszOut, nOut, "%sStarCraft", PortProgramFolder());
 #else
     HKEY hKey;
     DWORD nType = 0;

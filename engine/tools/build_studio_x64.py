@@ -141,7 +141,7 @@ def main():
             link(env, design_objs, studio_objs)
         copy_data(OUT)
         bx.copy_web(OUT)
-        bx.copy_huds(OUT)
+        bx.copy_data(OUT)
         shutil.copyfile(os.path.join(bx.SDL3, "lib", "x64", "SDL3.dll"), os.path.join(OUT, "SDL3.dll"))
     say("OK -> src117\\build\\studio\\HyperionStudio.exe")
 

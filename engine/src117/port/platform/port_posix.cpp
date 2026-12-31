@@ -65,6 +65,16 @@
 
 extern char **environ;
 
+#if defined(__ANDROID__)
+#include <malloc.h>
+// Android tags heap pointers in their top byte. Classic's lists (TSList) mark their ends by a pointer's
+// sign, so the tags are off before anything allocates; the app's manifest says so too.
+__attribute__((constructor(101))) static void PlainHeapPointers(void)
+{
+  mallopt(M_BIONIC_SET_HEAP_TAGGING_LEVEL, M_HEAP_TAGGING_LEVEL_NONE);
+}
+#endif
+
 // ---------------------------------------------------------------------------
 // errors
 // ---------------------------------------------------------------------------
@@ -1057,7 +1067,11 @@ DWORD __stdcall GetLogicalDriveStringsA(DWORD nBufferLength, LPSTR lpBuffer)
 BOOL __stdcall GetDiskFreeSpaceA(LPCSTR lpRootPathName, LPDWORD lpSectorsPerCluster, LPDWORD lpBytesPerSector,
                                  LPDWORD lpNumberOfFreeClusters, LPDWORD lpTotalNumberOfClusters)
 {
-  const std::string path = OcPath(lpRootPathName && *lpRootPathName ? lpRootPathName : ".");
+  std::string path = OcPath(lpRootPathName && *lpRootPathName ? lpRootPathName : ".");
+#if defined(__ANDROID__)
+  if (path == "/")  // the system's own disk, always full; the player's is asked about
+    path = PortPosixProgramFolder();
+#endif
   struct statvfs sv;
   if (statvfs(path.empty() ? "." : path.c_str(), &sv) != 0) {
     FailErrno();
@@ -2415,6 +2429,11 @@ ModuleObject *ModuleOf(HMODULE h)
 std::string ExePath(void)
 {
   char sz[4096];
+#if defined(__ANDROID__)
+  // an app's program is the system's own: its activity names the folder it keeps (engine/android)
+  if (const char *pszFolder = getenv("HYPERION_APP_FOLDER"))
+    return std::string(pszFolder) + "/Hyperion";
+#endif
 #if defined(__linux__)
   const ssize_t n = readlink("/proc/self/exe", sz, sizeof sz - 1);
   if (n <= 0)
@@ -3405,6 +3424,11 @@ BOOL __stdcall GetCursorPos(LPPOINT lpPoint)
 BOOL __stdcall SetCursorPos(int X, int Y)
 {
   const float fDensity = Density(WinMsgSdlWindow());
+#if defined(__ANDROID__)
+  // no pointer of the system's to move: SDL's own, in the window that is the whole screen
+  SDL_WarpMouseInWindow(WinMsgSdlWindow(), X / fDensity, Y / fDensity);
+  return TRUE;
+#endif
   return SDL_WarpMouseGlobal(X / fDensity, Y / fDensity);
 }
 

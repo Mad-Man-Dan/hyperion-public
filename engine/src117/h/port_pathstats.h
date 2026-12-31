@@ -9,7 +9,8 @@ struct PathStats {
   unsigned nArea;       // region searches (sub_491300)
   unsigned nAreaCapped; // ... that filled the queue of 125 or the 350 nodes
   unsigned nAreaShort;  // ... that did not reach the goal and took the closest region
-  unsigned nLocal;      // local searches (sub_491F50)
+  unsigned nAreaRoute;  // a unit's region searches its formed group's route answered
+  unsigned nLocal;      // local searches (LocalPathSearch)
   unsigned nLocalCapped;// ... that filled the queue of 150 or the 250 entries
   unsigned nLocalShort; // ... that ended on the closest tile instead of the goal
   unsigned nLocalNodes; // entries the local searches used, in all

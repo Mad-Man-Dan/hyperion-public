@@ -113,6 +113,13 @@ struct net_cmd_placebox_o_t { BYTE bOpcode; WORD wOrderID; point16_t pos; WORD w
 #define SELECT_CHUNK_MORE 0x80
 struct net_cmd_selectchunk_t { BYTE bOpcode; BYTE bCount; BYTE bOp; DWORD dwUnits[SELECT_CHUNK_UNITS]; };
 
+// Hyperion: 0x8E, a group attack (HX_OPT_GROUP_ATTACK, port_groupattack.h): the selection at
+// the units named, in chunks as 0x8C's with the same two flags in bOp and its lowest bit for a
+// queued one; the position is the box's centre. 7 + 4 bytes a unit.
+#define NET_CMD_GROUP_ATTACK 0x8E
+#define NET_CMD_GROUP_ATTACK_HEAD 7
+struct net_cmd_grouptarget_t { BYTE bOpcode; BYTE bCount; BYTE bOp; WORD wX; WORD wY; DWORD dwUnits[SELECT_CHUNK_UNITS]; };
+
 // recv_net_cmd_GroupUnits: `movzx eax, byte ptr [eax+1h]` (action) and
 // `mov cl, byte ptr [eax+2h]` (group).
 struct net_cmd_group_t    { BYTE bOpcode; BYTE bAction; BYTE bGroup; };

@@ -76,6 +76,14 @@ WORD tai_get_total_air_threat_region(int nPlayer, int nRegion);
 // 0x4A9330 (293 B), `ret 4h`. DWORD, not void: its two callers tail-forward EAX
 // rather than consuming it.
 DWORD tai_sum_threat_scores_region(int nPlayer, int nRegion, int nAirGround);
+// Hyperion: tai_get_total_ground_threat_region and tai_get_total_air_threat_region of one
+// region, one after the other, from one scan of it: the sums take each unit once, by its
+// air flag, change nothing and need no order, so the region's units come from the finder's
+// grid as it meets them (FinderRegionEach), with no list made or sorted. The count the search
+// stamps with moves on as the two searches would move it (FinderSearchSkipped); the stamps
+// they would leave are read by no later search. HYPERION_AI_CHECK=1 makes both ways and
+// compares them.
+void tai_get_total_threats_region(int nPlayer, int nRegion, WORD *pwGround, WORD *pwAir);
 
 // 0x4A9520 (147 B), `ret 4h`. ECX is a real CUnit* (`movzx eax, word ptr
 // [ecx+64h]` -- wType at a fixed offset).

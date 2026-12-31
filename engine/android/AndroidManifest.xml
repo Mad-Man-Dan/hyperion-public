@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- tools/package_android.py fills in the version and, for a test build, android:debuggable. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.hyperionhq.hyperion">
+  <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+  <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+  <uses-feature android:name="android.hardware.type.pc" android:required="false" />
+  <uses-feature android:name="android.hardware.vulkan.level" android:version="0" android:required="false" />
+  <!-- LAN games and online matches -->
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.VIBRATE" />
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+  <!-- pointers are kept as classic kept them, with no tag in their top byte -->
+  <application android:label="Hyperion" android:icon="@mipmap/ic_launcher" android:allowBackup="false"
+      android:theme="@style/Game" android:hardwareAccelerated="true" android:extractNativeLibs="false"
+      android:allowNativeHeapPointerTagging="false" android:isGame="true" android:appCategory="game"
+      android:resizeableActivity="true">
+    <activity android:name=".HyperionActivity" android:exported="true" android:launchMode="singleInstance"
+        android:alwaysRetainTaskState="true" android:screenOrientation="sensorLandscape"
+        android:preferMinimalPostProcessing="true"
+        android:configChanges="layoutDirection|locale|fontScale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|density|keyboard|keyboardHidden|navigation">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>

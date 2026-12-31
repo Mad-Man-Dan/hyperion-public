@@ -172,6 +172,20 @@ PGROUP CImage::GetImageFromGroupIndex(ULONG id) {
   return sgpImgGroups[id];
 }
 
+int ImageGroupsSide() {
+  int nSide = 0;
+  for (int i = 0; i < g_hxTypes.images; ++i) {
+    const GROUP *pGroup = sgpImgGroups[i];
+    if (pGroup == NULL)
+      continue;
+    if (pGroup->wMaxWidth > nSide)
+      nSide = pGroup->wMaxWidth;
+    if (pGroup->wMaxHeight > nSide)
+      nSide = pGroup->wMaxHeight;
+  }
+  return nSide;
+}
+
 // Set both offsets, dirty on change.
 void CImage::SetOffset(char x, char y) {
   if (this->cHorzOffset == x && this->cVertOffset == y) return;
@@ -890,6 +904,8 @@ void CImage::EncodeListForSave() {
 #else
 extern CUnit *gpImageUnit;
 extern CUnit *gpImageTargeter;
+#include "../h/cellglobals.h"  // Hyperion: the step's globals are a thread's own in a cell's walk
+#include "../port/gameplay/port_formations.h"  // Hyperion: g_bFormationsPace
 #endif
 
 void __fastcall rle_advance_decloak(CImage *pImage)
@@ -1296,6 +1312,44 @@ void CImage::DrawUpdateRect()
   this->wGrpX = (short)nGrpX;
   this->wScreenX = PosS(nX);
   if (nWidth >= g_portView.nWidth - nX)  // Hyperion: the view's width, 640 in 1.17
+    nWidth = g_portView.nWidth - nX;
+  this->wDrawWidth = (WORD)nWidth;
+
+  update_rect_clip_y(this, nTop, nHeight);
+}
+
+// Hyperion: DrawUpdateRect for a sprite drawn a little off its place (port_glide.h): the
+// image's place on the map as there, its rectangle on the screen moved and clipped where it
+// is drawn.
+void CImage::DrawUpdateRectBy(int nDx, int nDy)
+{
+  GROUP *pGroup = this->pGroup;
+  FRAME *pFrame = &pGroup->frames[this->wFrameIndex];
+  int nHalfWidth = pGroup->wMaxWidth >> 1;
+  int nX = PosS(this->pParentSprite->wPosX) + this->cHorzOffset;
+  if (this->flags.w & 2)
+    nX += nHalfWidth - pFrame->bWidth - pFrame->bOffsetX;
+  else
+    nX += pFrame->bOffsetX - nHalfWidth;
+  this->wMapX = PosS(nX);
+
+  if (!(this->flags.w & 4))
+    this->wMapY = PosS(pFrame->_unmapped_01 - (pGroup->wMaxHeight >> 1) +
+                          this->cVertOffset + this->pParentSprite->wPosY);
+
+  int nTop = this->wMapY + nDy - glScrollPixelY;
+  int nWidth = pFrame->bWidth;
+  int nHeight = pFrame->bHeight;
+  int nGrpX = 0;
+  nX = this->wMapX + nDx - glScrollPixelX;
+  if (nX < 0) {
+    nGrpX = -nX;
+    nWidth += nX;
+    nX = 0;
+  }
+  this->wGrpX = (short)nGrpX;
+  this->wScreenX = PosS(nX);
+  if (nWidth >= g_portView.nWidth - nX)
     nWidth = g_portView.nWidth - nX;
   this->wDrawWidth = (WORD)nWidth;
 
@@ -1916,6 +1970,40 @@ extern BYTE gbIsExpansion;
 // A BYTE temporary: the attacker's player is passed one byte wide.
 static inline BYTE unit_player(CUnit *p) { return p->bPlayer; }
 
+thread_local int g_nScriptMoveByte;  // Hyperion (CImage.h)
+thread_local bool g_bScriptDrew;
+
+bool ImageUpdateQuiet(const CImage *pImage)
+{
+  return pImage->pfnUpdate != rle_advance_cloak && pImage->pfnUpdate != rle_advance_decloak &&
+         pImage->pfnUpdate != rle_advance_warp_fade;
+}
+
+// Hyperion: whether the opcode at pScript changes nothing but the script's own image, its
+// sprite and its unit, and draws no random number: what the quiet part of a unit's step may
+// run on any thread (cells.h). The others make or remove an image, a sprite or a bullet, play
+// a sound, hurt a unit or draw; a script stops before one, and the orders' walk goes on from it.
+static bool ScriptOpQuiet(const BYTE *pScript)
+{
+  switch (*pScript) {
+  case 0x00: case 0x40: case 0x01: case 0x02: case 0x03: case 0x04: case 0x07: case 0x39: case 0x17:
+  case 0x1D: case 0x2B: case 0x2C: case 0x33: case 0x24: case 0x41: case 0x1F: case 0x20: case 0x21:
+  case 0x23: case 0x3A: case 0x3B: case 0x3C: case 0x2A: case 0x2E: case 0x3F: case 0x34: case 0x35:
+  case 0x36: case 0x45: case 0x47: case 0x48: case 0x49: case 0x4A: case 0x4B: case 0x4C: case 0x37:
+  case 0x05:
+    return true;
+  case 0x29:  // move: a formed group's pace reads its group
+    return !g_bFormationsPace;
+  case 0x2F: {  // nobrkcodeend: a queued order may begin
+    const CUnit *pUnit = gpImageUnit;
+    return pUnit == NULL || !(pUnit->pOrderQueueHead != NULL && (pUnit->bUnion93 & 1));
+  }
+  case 0x30:  // ignorerest: waits with a target, breaks the animation without
+    return gpImageUnit->pOrderTarget != NULL;
+  }
+  return false;
+}
+
 // Runs the image's iscript until a wait, an end or a return; with a2 set it only walks the
 // operands (randcondjmp still rolls). Operands are read after the cursor advance, as
 // [esi-N], so each case steps pScript first and reads back.
@@ -1929,7 +2017,16 @@ void CImage::RunScript(void *pIscript, int a2, intptr_t a3)
     return;
   }
   pScript = reinterpret_cast<const BYTE *>(sgpScripts) + pState->wIscriptOffset;
+  const bool bQuiet = CellsQuiet();  // Hyperion
   for (;;) {
+    // Hyperion: the quiet part of a step stops before an opcode that is not quiet, the
+    // cursor on it and no wait, so the orders' walk runs the script on from it (cells.h)
+    if (bQuiet && !ScriptOpQuiet(pScript)) {
+      pState->wIscriptOffset = (iscript_off_t)(pScript - reinterpret_cast<const BYTE *>(sgpScripts));
+      pState->bWait = 0;
+      t_pCell->bScriptStopped = true;
+      return;
+    }
     switch (*pScript++) {
     case 0x00: {  // playfram
       pScript += 2;
@@ -2378,6 +2475,7 @@ void CImage::RunScript(void *pIscript, int a2, intptr_t a3)
       BYTE bChance = pScript[0];
       pScript += 3;
       WORD wTarget = reinterpret_cast<const WORD *>(pScript)[-1];
+      g_bScriptDrew = true;  // Hyperion
       if ((net_rand(7) & 0xFFu) <= bChance)
         pScript = reinterpret_cast<const BYTE *>(sgpScripts) + wTarget;
       break;
@@ -2473,6 +2571,7 @@ void CImage::RunScript(void *pIscript, int a2, intptr_t a3)
       }
       break;
     case 0x29: {  // move
+      g_nScriptMoveByte = *pScript;  // Hyperion
       int nSpeed = *pScript++ << 8;
       if (a3)
         *reinterpret_cast<int *>(a3) =
@@ -2539,6 +2638,7 @@ void CImage::RunScript(void *pIscript, int a2, intptr_t a3)
       const BYTE bChance = pScript[0];
       const DWORD dwTarget = ScriptDword(pScript + 1);
       pScript += 5;
+      g_bScriptDrew = true;  // Hyperion
       if ((net_rand(7) & 0xFFu) <= bChance)
         pScript = reinterpret_cast<const BYTE *>(sgpScripts) + dwTarget;
       break;
@@ -3010,6 +3110,14 @@ extern CImage sgCircleImages_g[80] OC_UNALIGNED;
 extern GROUP sgPlacemaskGroups_g[64];
 extern const char *gpszTilesetNames_g[8] OC_UNALIGNED;
 #endif
+
+bool ImageOfView(const CImage *pImage)
+{
+  return (pImage >= sgCircleImages_g && pImage < sgCircleImages_g + 80) ||
+         (pImage >= sgHpbarImages && pImage < sgHpbarImages + SELECTION_MAX) ||
+         (pImage >= g_hxCircleImages && pImage < g_hxCircleImages + SELECTION_CIRCLES_WIDE) ||
+         (pImage >= g_hxHpbarImages && pImage < g_hxHpbarImages + SELECTION_WIDE);
+}
 #ifdef OC_DLL_MODE
 #ifndef g_MapTileset
 #define g_MapTileset (*reinterpret_cast<WORD *>(OC_VA(0x5264BCu)))

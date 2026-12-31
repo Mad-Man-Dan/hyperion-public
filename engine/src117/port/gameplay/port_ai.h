@@ -7,7 +7,8 @@
 // row 1 + k the k-th computer seated; AiSeat gives each seated slot its row's. The levels are
 // StarCraft II's beside Classic (PRD 2026-10-16). Any level but Classic plays by Hyperion's
 // rules with HX_OPT_AI_LEVELS, and the replay and save hold each slot's profile
-// (AiProfilesSave), so the game plays back and loads as it was played.
+// (AiProfilesSave), so the game plays back and loads as it was played. Hyperion AI is chosen
+// as a level too: its slot is a command seat (h/hxseat.h), and the game records HX_OPT_SEATS.
 #pragma once
 #include <windows.h>
 #include <string>
@@ -26,11 +27,26 @@ enum AiLevel {
   AI_LEVEL_CHEATER_VISION,  // Elite, and sees the whole map
   AI_LEVEL_CHEATER_MONEY,   // Elite, sees the whole map and brings back more, 1.5 times at 20 minutes
   AI_LEVEL_CHEATER_INSANE,  // Elite, sees the whole map and brings back 1.2 times, 2.0 at 20 minutes
+  AI_LEVEL_HYPERION,        // Hyperion AI: a command seat (h/hxseat.h, port_hxai.h), none of classic's AI
   AI_LEVELS
 };
 
+// A classic computer plays its race's own script. Hyperion AI plays a style (port_hxai_seat.h,
+// in the same order): its own is Adaptive, which chooses as the game goes.
 enum AiStyle {
-  AI_STYLE_OWN,  // its race's own script, as 1.17 starts it
+  AI_STYLE_OWN,  // its race's own script, as 1.17 starts it; Hyperion AI's Adaptive
+  AI_STYLE_BALANCED,
+  AI_STYLE_RUSH,
+  AI_STYLE_TURTLE,
+  AI_STYLE_BOOM,
+  AI_STYLE_TECH,
+  AI_STYLE_AIR,
+  AI_STYLE_SWARM,
+  AI_STYLE_RAIDER,
+  AI_STYLE_FORTRESS,
+  AI_STYLE_HORDE,
+  AI_STYLE_GREED,
+  AI_STYLE_ARMADA,
   AI_STYLES
 };
 
@@ -50,15 +66,21 @@ bool AiLevelReady(int nLevel);
 // or "" when every one is Classic.
 std::string AiLevelsLabel(const char *pszLetters);
 
-// A launch's choice, a row at a time, which the session keeps (port_session.h).
+// A style by its name, as --ai-levels gives it ("rush"), a prefix of it enough; -1 for none.
+int AiStyleFromName(const char *psz, int nLen);
+// A launch's choice, a row at a time, which the session keeps (port_session.h). A style other
+// than AI_STYLE_OWN is Hyperion AI's alone.
 void AiChoose(int nRow, int nLevel, int nStyle);
-// --ai-levels: a letter a row, the local player's first (AiLevelLetter), e.g. "c,e,i".
+// --ai-levels: a letter a row, the local player's first (AiLevelLetter), e.g. "c,e,i"; Hyperion
+// AI's letter may take a style after a colon, "h:rush".
 void AiChooseList(const char *pszList);
 // As SinglePlayerMeleeInitGame seats its players (beside TeamsSeat): each seated slot
 // takes its row's profile.
 void AiSeat();
-// RulesForGame, for a new game: whether a seated slot plays other than Classic.
+// RulesForGame, for a new game: whether a seated slot plays other than Classic, and whether
+// one is a command seat.
 bool AiChosenThisGame();
+bool AiSeatsChosenThisGame();
 // As the game starts (game_init, after RulesForGame): the profiles it plays with, the
 // seated ones for a new game, the recorded ones for a replay or a save with
 // HX_OPT_AI_LEVELS, else every slot Classic.
@@ -81,9 +103,10 @@ void AiVisionRefresh();
 // 1.17 picks for its race; 0 to start none. A player the game's mode plays itself starts none.
 DWORD AiMeleeScript(int nSlot, DWORD dwClassic);
 // A unit classic's AI leaves entirely alone: one the game's mode has taken (hx.own), and every
-// unit of the player a mode plays itself. Such a unit is in no town, no captain, no guard post
-// and no sweep, and the mode's scripts are all that order it. False in every game without a
-// mode, which is how classic's AI is unchanged for every other game.
+// unit of the player a mode plays itself, and every unit of a command seat. Such a unit is in
+// no town, no captain, no guard post and no sweep, and the mode's scripts or the seat's
+// commands are all that order it. False in every game without a mode or a seat, which is how
+// classic's AI is unchanged for every other game.
 bool AiModeKeeps(const CUnit *pUnit);
 // The frames a computer's unit waits before it thinks again (CUnit::DispatchComputerAI),
 // given 1.17's for what it just did.

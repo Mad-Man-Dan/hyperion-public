@@ -56,10 +56,12 @@ bool EndsWith(const std::string &s, const char *psz) {
   return s.size() >= n && Lower(s.substr(s.size() - n)) == psz;
 }
 
-// A path as the report names it: from the mods folder, with forward slashes.
+// A path as the report names it: from the mods or modes folder, with forward slashes.
 std::string Shown(const std::string &path) {
-  const std::string root = PortModsFolder();
-  std::string s = Lower(path).compare(0, root.size(), Lower(root)) == 0 ? path.substr(root.size()) : path;
+  std::string s = path;
+  for (const std::string &root : {PortModsFolder(), PortModesFolder()})
+    if (Lower(path).compare(0, root.size(), Lower(root)) == 0)
+      s = path.substr(root.size());
   std::replace(s.begin(), s.end(), '\\', '/');
   return s;
 }

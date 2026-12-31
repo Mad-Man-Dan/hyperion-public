@@ -41,6 +41,12 @@ enum {
 // one thread runs side by side: the map's chain was the check's longest wait.
 // 10 (2026-11-09): an image's palette type 0 and 2 to 7 hashed as 0, since how a cloaking
 // unit is drawn depends on whether the viewer detects it (port_synchash.cpp, Image).
+// Still 10 (2026-11-10), in a game of cells alone: a sprite's main image that has ended while
+// another of its images plays on is hashed as gone, since its pointer names whatever took its
+// place in the pool, which a game and its replay fill in different orders. No other game's
+// hash changes.
+// Still 10 (2026-11-14): a sprite's count of the teammates who have it selected is left out,
+// which only a team game's seats set, each its own.
 #define SYNC_HASH_VERSION 10
 
 struct SyncHash {

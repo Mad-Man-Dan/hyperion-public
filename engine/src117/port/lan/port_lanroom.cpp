@@ -209,6 +209,8 @@ Match &NewMatch(const PortJson &j)
   m.nKey = static_cast<int>(j["key"].Num(m.nKey));
   m.nSpeed = static_cast<int>(j["speedN"].Num(m.nSpeed));
   m.bHyperion = j["rules"].Str() == "hyperion";
+  m.nMovement = static_cast<int>(j["movement"].Num(0)) & 3;
+  m.bExpansion = j["expansion"].kind != PortJson::BOOL || j["expansion"].b;
   m.mut = MutatorsFromJson(j["mutators"]);
   m.mode = j["mode"].Str();
   m.modeName = j["modeName"].Str();
@@ -248,6 +250,8 @@ std::string LaunchJson(const Match &m, const Device &d, bool bCreate)
                   ",\"mapName\":" + PortJsonQuote(m.mapName) + ",\"type\":" + PortJsonQuote(m.type) + ",\"speed\":" + PortJsonQuote(m.speed) +
                   ",\"key\":" + std::to_string(m.nKey) + ",\"speedN\":" + std::to_string(m.nSpeed) +
                   ",\"rules\":" + PortJsonQuote(m.bHyperion ? "hyperion" : "classic") +
+                  ",\"movement\":" + std::to_string(m.nMovement) +
+                  ",\"expansion\":" + (m.bExpansion ? "true" : "false") +
                   ",\"mutators\":" + MutatorsJson(m.mut) +
                   // the match's game mode, so every seat rolls the same run (port_mode.h)
                   ",\"mode\":" + PortJsonQuote(m.mode) + ",\"modeSettings\":" + PortJsonQuote(m.modeSettings) +

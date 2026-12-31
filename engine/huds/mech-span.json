@@ -740,7 +740,7 @@
           "h": 316,
           "shape": true,
           "look": "hull",
-          "path": "M 0 60 L 12 48 L 175 48 L 223 0 L 542 0 L 572 30 L 572 316 L 0 316 Z",
+          "path": "M 0 51 L 12 39 L 184 39 L 223 0 L 542 0 L 572 30 L 572 316 L 0 316 Z",
           "pathSize": [
             572,
             316
@@ -752,20 +752,20 @@
           "x": 0,
           "y": 40,
           "w": 572,
-          "h": 65.66,
+          "h": 56.66,
           "shape": true,
           "look": "lip",
-          "path": "M 0 60 L 12 48 L 175 48 L 223 0 L 542 0 L 572 30 L 566.34 35.66 L 538.69 8 L 226.31 8 L 178.31 56 L 15.31 56 L 5.66 65.66 Z",
+          "path": "M 0 51 L 12 39 L 184 39 L 223 0 L 542 0 L 572 30 L 566.34 35.66 L 538.69 8 L 226.31 8 L 187.31 47 L 15.31 47 L 5.66 56.66 Z",
           "pathSize": [
             572,
-            65.66
+            56.66
           ],
           "pathFit": "stretch"
         },
         {
           "id": "hullLipBolt1",
           "x": 6.79,
-          "y": 94.06,
+          "y": 85.06,
           "w": 4.8,
           "h": 4.8,
           "shape": true,
@@ -785,7 +785,7 @@
         {
           "id": "shoulder",
           "x": -6,
-          "y": 82,
+          "y": 73,
           "w": 96,
           "h": 96,
           "shape": true,
@@ -800,7 +800,7 @@
         {
           "id": "shoulderBolt1",
           "x": -1.6,
-          "y": 165.4,
+          "y": 156.4,
           "w": 5.2,
           "h": 5.2,
           "shape": true,
@@ -810,7 +810,7 @@
         {
           "id": "shoulderBolt2",
           "x": 77.4,
-          "y": 86.4,
+          "y": 77.4,
           "w": 5.2,
           "h": 5.2,
           "shape": true,
@@ -820,7 +820,7 @@
         {
           "id": "btnWell1",
           "x": 14,
-          "y": 102,
+          "y": 93,
           "w": 206,
           "h": 36,
           "shape": true,
@@ -836,7 +836,7 @@
         {
           "id": "menuFace",
           "x": 18,
-          "y": 106,
+          "y": 97,
           "w": 198,
           "h": 28,
           "shape": true,
@@ -852,7 +852,7 @@
         {
           "id": "menuLamp1",
           "x": 27,
-          "y": 114.12,
+          "y": 105.12,
           "w": 10.38,
           "h": 11.76,
           "shape": true,
@@ -867,7 +867,7 @@
         {
           "id": "menuLamp2",
           "x": 36,
-          "y": 114.12,
+          "y": 105.12,
           "w": 10.38,
           "h": 11.76,
           "shape": true,
@@ -882,7 +882,7 @@
         {
           "id": "menuLamp3",
           "x": 45,
-          "y": 114.12,
+          "y": 105.12,
           "w": 10.38,
           "h": 11.76,
           "shape": true,
@@ -1146,7 +1146,7 @@
           "id": "menu",
           "slot": "menu",
           "x": 20,
-          "y": 108,
+          "y": 99,
           "w": 192,
           "h": 24,
           "align": "right"
@@ -1234,7 +1234,7 @@
       "id": "info",
       "ay": "bottom",
       "y": 0,
-      "h": 260,
+      "h": 278,
       "between": [
         "minimap",
         "command"
@@ -1249,8 +1249,8 @@
           "id": "grpTab",
           "x": 34,
           "y": 0,
-          "w": 454,
-          "h": 54,
+          "w": 813,
+          "h": 72,
           "shape": true,
           "look": "hull.side",
           "corners": [
@@ -1265,13 +1265,13 @@
           "id": "grpTabTrim",
           "x": 34,
           "y": 0,
-          "w": 454,
+          "w": 813,
           "h": 11.77,
           "shape": true,
           "look": "trim",
-          "path": "M 0 10 L 10 0 L 444 0 L 454 10 L 452.23 11.77 L 442.96 2.5 L 11.04 2.5 L 1.77 11.77 Z",
+          "path": "M 0 10 L 10 0 L 803 0 L 813 10 L 811.23 11.77 L 801.96 2.5 L 11.04 2.5 L 1.77 11.77 Z",
           "pathSize": [
-            454,
+            813,
             11.77
           ],
           "pathFit": "stretch"
@@ -1280,7 +1280,7 @@
           "id": "deck",
           "inset": [
             0,
-            44,
+            62,
             0,
             0
           ],
@@ -1293,7 +1293,7 @@
           "id": "deckLip",
           "inset": [
             0,
-            44,
+            62,
             0,
             209
           ],
@@ -1306,8 +1306,8 @@
           "id": "grpWell",
           "x": 43,
           "y": 3,
-          "w": 436,
-          "h": 42,
+          "w": 795,
+          "h": 60,
           "shape": true,
           "look": "recess",
           "corners": [
@@ -1322,8 +1322,8 @@
           "id": "grp1",
           "x": 48,
           "y": 8,
-          "w": 39,
-          "h": 32,
+          "w": 74,
+          "h": 50,
           "shape": true,
           "look": "cell",
           "corners": [
@@ -1336,10 +1336,10 @@
         },
         {
           "id": "grp2",
-          "x": 91,
+          "x": 127,
           "y": 8,
-          "w": 39,
-          "h": 32,
+          "w": 74,
+          "h": 50,
           "shape": true,
           "look": "cell",
           "corners": [
@@ -1352,10 +1352,10 @@
         },
         {
           "id": "grp3",
-          "x": 134,
+          "x": 206,
           "y": 8,
-          "w": 39,
-          "h": 32,
+          "w": 74,
+          "h": 50,
           "shape": true,
           "look": "cell",
           "corners": [
@@ -1368,10 +1368,10 @@
         },
         {
           "id": "grp4",
-          "x": 177,
+          "x": 285,
           "y": 8,
-          "w": 39,
-          "h": 32,
+          "w": 74,
+          "h": 50,
           "shape": true,
           "look": "cell",
           "corners": [
@@ -1384,10 +1384,10 @@
         },
         {
           "id": "grp5",
-          "x": 220,
+          "x": 364,
           "y": 8,
-          "w": 39,
-          "h": 32,
+          "w": 74,
+          "h": 50,
           "shape": true,
           "look": "cell",
           "corners": [
@@ -1400,10 +1400,10 @@
         },
         {
           "id": "grp6",
-          "x": 263,
+          "x": 443,
           "y": 8,
-          "w": 39,
-          "h": 32,
+          "w": 74,
+          "h": 50,
           "shape": true,
           "look": "cell",
           "corners": [
@@ -1416,10 +1416,10 @@
         },
         {
           "id": "grp7",
-          "x": 306,
+          "x": 522,
           "y": 8,
-          "w": 39,
-          "h": 32,
+          "w": 74,
+          "h": 50,
           "shape": true,
           "look": "cell",
           "corners": [
@@ -1432,10 +1432,10 @@
         },
         {
           "id": "grp8",
-          "x": 349,
+          "x": 601,
           "y": 8,
-          "w": 39,
-          "h": 32,
+          "w": 74,
+          "h": 50,
           "shape": true,
           "look": "cell",
           "corners": [
@@ -1448,10 +1448,10 @@
         },
         {
           "id": "grp9",
-          "x": 392,
+          "x": 680,
           "y": 8,
-          "w": 39,
-          "h": 32,
+          "w": 74,
+          "h": 50,
           "shape": true,
           "look": "cell",
           "corners": [
@@ -1464,10 +1464,10 @@
         },
         {
           "id": "grp0",
-          "x": 435,
+          "x": 759,
           "y": 8,
-          "w": 39,
-          "h": 32,
+          "w": 74,
+          "h": 50,
           "shape": true,
           "look": "cell",
           "corners": [
@@ -1481,8 +1481,8 @@
         {
           "id": "deckLampWell",
           "inset": [
-            502,
-            53,
+            861,
+            71,
             62,
             201.5
           ],
@@ -1494,8 +1494,8 @@
         {
           "id": "deckLamp",
           "inset": [
-            503.5,
-            54.5,
+            862.5,
+            72.5,
             63.5,
             203
           ],
@@ -1508,7 +1508,7 @@
           "id": "deckHazard",
           "inset": [
             null,
-            52,
+            70,
             30,
             201.5
           ],
@@ -1527,7 +1527,7 @@
           "id": "selBezel",
           "inset": [
             30,
-            62,
+            80,
             30,
             12
           ],
@@ -1545,7 +1545,7 @@
           "id": "selGlass",
           "inset": [
             39,
-            71,
+            89,
             39,
             21
           ],
@@ -1557,7 +1557,7 @@
         {
           "id": "selBrL",
           "x": 35,
-          "y": 67,
+          "y": 85,
           "w": 16,
           "h": 176,
           "shape": true,
@@ -1583,7 +1583,7 @@
           "pathFit": "stretch",
           "inset": [
             null,
-            67,
+            85,
             35,
             17
           ]
@@ -1592,7 +1592,7 @@
           "id": "selEdge",
           "inset": [
             38,
-            70,
+            88,
             38,
             20
           ],
@@ -1606,68 +1606,68 @@
           "slot": "groups",
           "x": 48,
           "y": 8,
-          "w": 426,
-          "h": 32,
+          "w": 785,
+          "h": 50,
           "places": [
             [
               0,
               0,
-              39,
-              32
+              74,
+              50
             ],
             [
-              43,
+              79,
               0,
-              39,
-              32
+              74,
+              50
             ],
             [
-              86,
+              158,
               0,
-              39,
-              32
+              74,
+              50
             ],
             [
-              129,
+              237,
               0,
-              39,
-              32
+              74,
+              50
             ],
             [
-              172,
+              316,
               0,
-              39,
-              32
+              74,
+              50
             ],
             [
-              215,
+              395,
               0,
-              39,
-              32
+              74,
+              50
             ],
             [
-              258,
+              474,
               0,
-              39,
-              32
+              74,
+              50
             ],
             [
-              301,
+              553,
               0,
-              39,
-              32
+              74,
+              50
             ],
             [
-              344,
+              632,
               0,
-              39,
-              32
+              74,
+              50
             ],
             [
-              387,
+              711,
               0,
-              39,
-              32
+              74,
+              50
             ]
           ]
         },
@@ -1676,7 +1676,7 @@
           "slot": "selection",
           "inset": [
             41,
-            73,
+            91,
             41,
             23
           ],
@@ -2127,7 +2127,7 @@
           "keys": [
             [
               0,
-              300
+              318
             ],
             [
               560,
@@ -2329,7 +2329,7 @@
           ]
         },
         {
-          "target": "info.deckLamp",
+          "target": "command.menuLamp1",
           "prop": "tint",
           "delay": 1225,
           "keys": [
@@ -2353,7 +2353,7 @@
           ]
         },
         {
-          "target": "command.menuLamp1",
+          "target": "command.menuLamp2",
           "prop": "tint",
           "delay": 1283,
           "keys": [
@@ -2377,7 +2377,7 @@
           ]
         },
         {
-          "target": "command.menuLamp2",
+          "target": "command.menuLamp3",
           "prop": "tint",
           "delay": 1342,
           "keys": [
@@ -2401,7 +2401,7 @@
           ]
         },
         {
-          "target": "command.menuLamp3",
+          "target": "info.deckLamp",
           "prop": "tint",
           "delay": 1400,
           "keys": [
@@ -2821,7 +2821,7 @@
           "keys": [
             [
               0,
-              300
+              318
             ],
             [
               560,
@@ -2837,7 +2837,7 @@
           "keys": [
             [
               0,
-              300
+              318
             ],
             [
               560,
@@ -2849,7 +2849,7 @@
         {
           "target": "fillerLeft.lamp",
           "prop": "tint",
-          "delay": 1225,
+          "delay": 1400,
           "keys": [
             [
               0,
@@ -2873,7 +2873,7 @@
         {
           "target": "fillerRight.lamp",
           "prop": "tint",
-          "delay": 1225,
+          "delay": 1400,
           "keys": [
             [
               0,
@@ -2927,7 +2927,7 @@
           "keys": [
             [
               0,
-              300
+              318
             ],
             [
               560,
@@ -3129,7 +3129,7 @@
           ]
         },
         {
-          "target": "info.deckLamp",
+          "target": "command.menuLamp1",
           "prop": "tint",
           "delay": 1225,
           "keys": [
@@ -3153,7 +3153,7 @@
           ]
         },
         {
-          "target": "command.menuLamp1",
+          "target": "command.menuLamp2",
           "prop": "tint",
           "delay": 1283,
           "keys": [
@@ -3177,7 +3177,7 @@
           ]
         },
         {
-          "target": "command.menuLamp2",
+          "target": "command.menuLamp3",
           "prop": "tint",
           "delay": 1342,
           "keys": [
@@ -3201,7 +3201,7 @@
           ]
         },
         {
-          "target": "command.menuLamp3",
+          "target": "info.deckLamp",
           "prop": "tint",
           "delay": 1400,
           "keys": [
@@ -3621,7 +3621,7 @@
           "keys": [
             [
               0,
-              300
+              318
             ],
             [
               560,
@@ -3637,7 +3637,7 @@
           "keys": [
             [
               0,
-              300
+              318
             ],
             [
               560,
@@ -3649,7 +3649,7 @@
         {
           "target": "fillerLeft.lamp",
           "prop": "tint",
-          "delay": 1225,
+          "delay": 1400,
           "keys": [
             [
               0,
@@ -3673,7 +3673,7 @@
         {
           "target": "fillerRight.lamp",
           "prop": "tint",
-          "delay": 1225,
+          "delay": 1400,
           "keys": [
             [
               0,
@@ -3849,21 +3849,6 @@
           ]
         },
         {
-          "target": "info.deckLamp",
-          "prop": "tint",
-          "keys": [
-            [
-              0,
-              "#ffffff"
-            ],
-            [
-              140,
-              "#161c22",
-              "out"
-            ]
-          ]
-        },
-        {
           "target": "command.menuLamp1",
           "prop": "tint",
           "keys": [
@@ -3909,6 +3894,21 @@
           ]
         },
         {
+          "target": "info.deckLamp",
+          "prop": "tint",
+          "keys": [
+            [
+              0,
+              "#ffffff"
+            ],
+            [
+              140,
+              "#161c22",
+              "out"
+            ]
+          ]
+        },
+        {
           "target": "info",
           "prop": "y",
           "delay": 100,
@@ -3919,7 +3919,7 @@
             ],
             [
               420,
-              300,
+              318,
               "in"
             ]
           ]
@@ -3983,7 +3983,7 @@
             ],
             [
               420,
-              300,
+              318,
               "in"
             ]
           ]
@@ -3999,7 +3999,7 @@
             ],
             [
               420,
-              300,
+              318,
               "in"
             ]
           ]
@@ -6078,7 +6078,7 @@
       "end": "hold",
       "tracks": [
         {
-          "target": "info.deckLamp",
+          "target": "command.menuLamp1",
           "prop": "tint",
           "delay": 0,
           "keys": [
@@ -6094,7 +6094,7 @@
           ]
         },
         {
-          "target": "command.menuLamp1",
+          "target": "command.menuLamp2",
           "prop": "tint",
           "delay": 30,
           "keys": [
@@ -6110,7 +6110,7 @@
           ]
         },
         {
-          "target": "command.menuLamp2",
+          "target": "command.menuLamp3",
           "prop": "tint",
           "delay": 60,
           "keys": [
@@ -6126,7 +6126,7 @@
           ]
         },
         {
-          "target": "command.menuLamp3",
+          "target": "info.deckLamp",
           "prop": "tint",
           "delay": 90,
           "keys": [
@@ -6142,21 +6142,6 @@
           ]
         },
         {
-          "target": "info.deckLamp",
-          "prop": "glow",
-          "keys": [
-            [
-              0,
-              0
-            ],
-            [
-              600,
-              1.1,
-              "out"
-            ]
-          ]
-        },
-        {
           "target": "command.menuLamp1",
           "prop": "glow",
           "keys": [
@@ -6203,11 +6188,16 @@
         },
         {
           "target": "info.deckLamp",
-          "prop": "glowColor",
+          "prop": "glow",
           "keys": [
             [
               0,
-              "$lampGlow"
+              0
+            ],
+            [
+              600,
+              1.1,
+              "out"
             ]
           ]
         },
@@ -6233,6 +6223,16 @@
         },
         {
           "target": "command.menuLamp3",
+          "prop": "glowColor",
+          "keys": [
+            [
+              0,
+              "$lampGlow"
+            ]
+          ]
+        },
+        {
+          "target": "info.deckLamp",
           "prop": "glowColor",
           "keys": [
             [
@@ -6348,7 +6348,7 @@
         {
           "target": "fillerLeft.lamp",
           "prop": "tint",
-          "delay": 0,
+          "delay": 90,
           "keys": [
             [
               0,
@@ -6364,7 +6364,7 @@
         {
           "target": "fillerRight.lamp",
           "prop": "tint",
-          "delay": 0,
+          "delay": 90,
           "keys": [
             [
               0,
@@ -6747,7 +6747,7 @@
           ]
         },
         {
-          "target": "info.deckLamp",
+          "target": "command.menuLamp1",
           "prop": "tint",
           "delay": 270,
           "keys": [
@@ -6767,7 +6767,7 @@
           ]
         },
         {
-          "target": "command.menuLamp1",
+          "target": "command.menuLamp2",
           "prop": "tint",
           "delay": 300,
           "keys": [
@@ -6787,7 +6787,7 @@
           ]
         },
         {
-          "target": "command.menuLamp2",
+          "target": "command.menuLamp3",
           "prop": "tint",
           "delay": 330,
           "keys": [
@@ -6807,7 +6807,7 @@
           ]
         },
         {
-          "target": "command.menuLamp3",
+          "target": "info.deckLamp",
           "prop": "tint",
           "delay": 360,
           "keys": [
@@ -6889,7 +6889,7 @@
         {
           "target": "fillerLeft.lamp",
           "prop": "tint",
-          "delay": 270,
+          "delay": 360,
           "keys": [
             [
               0,
@@ -6909,7 +6909,7 @@
         {
           "target": "fillerRight.lamp",
           "prop": "tint",
-          "delay": 270,
+          "delay": 360,
           "keys": [
             [
               0,

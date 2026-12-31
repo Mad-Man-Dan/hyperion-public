@@ -22,7 +22,7 @@ struct UiPrim
   float4 uv;      // a glyph's or picture's place in its atlas: u0, v0, u1, v1; for a rectangle, a turn:
                   // the angle in radians and the point it turns about
   float4 clip;    // x0, y0, x1, y1; nothing outside it is drawn
-  float4 shape;   // corner radius, border width (a picture: 1 for its pixels as squares; a fill:
+  float4 shape;   // corner radius (below 0: corners cut instead), border width (a picture: 1 for its pixels as squares; a fill:
                   // 1 where it adds its light), kind, gradient (0 none, 1 down, 2 across, 3
                   // across from color2 to color at the middle and back)
 };
@@ -34,6 +34,7 @@ static const float KIND_GLYPH = 2;
 static const float KIND_PLANET = 3;
 static const float KIND_BLUR = 4;
 static const float KIND_PICTURE = 5;
+static const float KIND_WAY = 6;      // color2: the opacity at its far end, the step; uv.w how far into one it begins
 
 [[vk::binding(0, 0)]] StructuredBuffer<UiPrim> gPrims : register(t0, space0);
 
@@ -104,6 +105,34 @@ float RoundBox(float2 p, float2 h, float r)
   return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 
+// The same with the top right and bottom left corners cut off instead, k along each side.
+float CutBox(float2 p, float2 h, float k)
+{
+  float2 q = abs(p) - h;
+  return max(max(q.x, q.y), (abs(p.x - p.y) - (h.x + h.y - k)) * 0.70710678);
+}
+
+// A way on the ground: a strip brighter along its middle, and in each step a pair of arrows with the
+// strip dimmed between them. In parts of a step: how far apart the two are, how thick each is and how
+// far its point is ahead of its ends.
+float WayAlpha(float along, float across, float width, float step)
+{
+  const float PAIR = 0.3, THICK = 0.0775, POINT = 0.1875, FROM = 0.3;
+  float v = saturate(abs(across) / (width * 0.5));
+  float a = lerp(0.42, 0.12, v);
+  float x = along / step;
+  x = x - floor(x) - POINT * (1.0 - v) - FROM;
+  float soft = 1.5 / step;
+  float gap = saturate(x / soft + 0.5) * saturate((PAIR - x) / soft + 0.5);
+  a *= 1.0 - 0.8 * gap;
+  float y = x - PAIR;
+  float l = max(saturate(x / soft + 0.5) * saturate((THICK - x) / soft + 0.5),
+                saturate(y / soft + 0.5) * saturate((THICK - y) / soft + 0.5));
+  // thinner than a pixel, as faint as the part of it they cover
+  a = lerp(a, 1.0, l);
+  return a * saturate(width * 0.5 - abs(across) + 0.5);
+}
+
 float4 PSUi(UiOut i) : SV_Target
 {
   UiPrim p;
@@ -117,6 +146,9 @@ float4 PSUi(UiOut i) : SV_Target
   if (at.x < p.clip.x || at.y < p.clip.y || at.x >= p.clip.z || at.y >= p.clip.w)
     discard;
   float kind = p.shape.z;
+  if (kind == KIND_WAY)
+    return float4(p.color.rgb, lerp(p.color.a, p.color2.x, saturate(i.local.x / max(p.rect.z, 1e-3))) *
+                                   WayAlpha(i.local.x + p.uv.w, i.local.y - p.rect.w * 0.5, p.rect.w - 2.0, p.color2.y));
   float4 c = p.color;
   if (p.shape.w == 1)
     c = lerp(p.color, p.color2, saturate(i.local.y / max(p.rect.w, 1.0)));
@@ -125,7 +157,8 @@ float4 PSUi(UiOut i) : SV_Target
   else if (p.shape.w == 3)
     c = lerp(p.color, p.color2, abs(saturate(i.local.x / max(p.rect.z, 1.0)) * 2.0 - 1.0));
   float2 hs = p.rect.zw * 0.5;
-  float d = RoundBox(i.local - hs, hs, min(p.shape.x, min(hs.x, hs.y)));
+  float d = p.shape.x < 0 ? CutBox(i.local - hs, hs, min(-p.shape.x, min(hs.x, hs.y)))
+                          : RoundBox(i.local - hs, hs, min(p.shape.x, min(hs.x, hs.y)));
   float a = saturate(0.5 - d);
   if (kind == KIND_RING)
     a *= saturate(0.5 + d + p.shape.y);

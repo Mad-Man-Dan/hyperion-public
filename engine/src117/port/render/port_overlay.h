@@ -62,6 +62,7 @@ enum {
   PORT_OVERLAY_INTRO = 700,     // the countdown of a skirmish or a room's match (port_intro.cpp)
   PORT_OVERLAY_HUDSEEK = 740,   // the keys of a HUD design's replay position under the pointer (port_hudinput.cpp)
   PORT_OVERLAY_STATS = 750,     // the players' stats a viewer calls up, where no HUD design places them (port_hudstats.cpp)
+  PORT_OVERLAY_PAD = 800,       // a controller's wheel of orders, light and list (port_padview.cpp)
   PORT_OVERLAY_GAMEMENU = 850,  // the game menu in Hyperion's style (port_front_gamemenu.cpp)
   PORT_OVERLAY_CURSOR = 900,    // the cursor over a HUD design (port_hwcursor.cpp)
 };

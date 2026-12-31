@@ -22,6 +22,8 @@
 #include <SDL3/SDL.h>
 #include "port_front_mutators.h"
 #include "port_frontkit.h"
+#include "port_frontdevice.h"
+#include "../gameplay/port_pad.h"  // PAD_LB and the rest
 #include "port_frontlobby.h"  // MapPicture, MapWalkable, the set-up's pieces
 #include "port_ui.h"
 #include "../../h/Storm.h"    // SFileLoadFile
@@ -29,6 +31,7 @@
 #include "../../h/mutators.h"
 #include "../data/port_stormapi.h"     // SFileUnloadFile, PortBmpDecodePcx
 #include "../gameplay/port_mutators.h"
+#include "../gameplay/port_touch.h"      // PortTouchMouse
 #include "../gameplay/port_richbases.h"  // RichBasesPreview
 #include "../render/port_hwcursor.h"     // PortGrpFrameDecode
 
@@ -78,10 +81,11 @@ const char *const kGists[MUT_COUNT] = {
     PT_("How much of the map each player sees."),
     PT_("How fast everything is built, trained and researched."),
     PT_("Start with everything researched, or play without upgrades or research."),
-    PT_("Some bases away from the starts get gold minerals and violet gas, which bring more each trip."),
+    PT_("Some bases get gold minerals and violet gas, which bring more each trip."),
 };
 
 int g_nSel = MUT_MINERALS;  // the mutator briefed
+int g_nLowZ = 11;           // LowAt's place over the others, past 20 on a screen near square
 
 // ---------------------------------------------------------------------------
 // The art: a sheet of 64-pixel cells in the picture atlas's slot 41 (port_ui.h). The wireframes
@@ -90,12 +94,14 @@ int g_nSel = MUT_MINERALS;  // the mutator briefed
 const int kArtSlot = 41, kFogSlot = 42, kCell = 64, kAcross = UI_PICTURE_SIDE / kCell;
 enum {
   ART_MARINE, ART_SCV, ART_ULTRA, ART_OVERLORD, ART_ZEALOT, ART_CC, ART_DEPOT, ART_HATCH, ART_NEXUS, ART_PYLON,
-  ART_FIELD, ART_GEYSER, ART_WIRES,
+  ART_FIELD, ART_GEYSER, ART_TANK, ART_WRAITH, ART_GOLIATH, ART_VULTURE, ART_MEDIC, ART_WIRES,
   ART_TECH = ART_WIRES,  // six command icons
   ART_RES = ART_TECH + 6,  // the console's minerals, gas and supply
-  ART_COUNT = ART_RES + 3
+  ART_ORDERS = ART_RES + 3,  // Move, Stop, Attack, Patrol and Hold Position
+  ART_COUNT = ART_ORDERS + 5
 };
-const int kWireType[ART_WIRES] = {0, 7, 39, 42, 65, 106, 109, 131, 154, 156, 176, 188};
+const int kWireType[ART_WIRES] = {0, 7, 39, 42, 65, 106, 109, 131, 154, 156, 176, 188, 5, 8, 3, 2, 34};
+const int kOrderIcon[5] = {228, 229, 230, 254, 255};
 // three upgrades and three researches (mutators.js TECH): cmdicons.grp's frames
 const int kTechIcon[6] = {288, 292, 238, 237, 240, 245};
 const int kTechLevels[6] = {3, 3, 1, 0, 0, 0};
@@ -210,6 +216,8 @@ void EnsureArt(void)
   if (bPal && LoadFile("unit\\cmdbtns\\cmdicons.grp", &p, &cb)) {
     for (int i = 0; i < 6; ++i)
       PutFrame(static_cast<const BYTE *>(p), cb, kTechIcon[i], ART_TECH + i, 1, pal, ticon);
+    for (int i = 0; i < 5; ++i)
+      PutFrame(static_cast<const BYTE *>(p), cb, kOrderIcon[i], ART_ORDERS + i, 1, pal, ticon);
     SFileUnloadFile(p);
   }
   if (bPal && LoadFile("game\\icons.grp", &p, &cb)) {
@@ -322,7 +330,7 @@ const std::vector<RichBasePreview> *RichOf(const MapPicture *p, const MutatorSet
     return NULL;
   // what the read takes: where, the mineral fields' share (which makes walls), and for a roll its
   // chance, rules and radius
-  const bool bRolled = m.nRich != MUTATOR_RICH_EVERY;
+  const bool bRolled = MutatorRichRolls(m.nRich);
   const std::string nKey = std::to_string(m.nRich) + "/" + std::to_string(m.nMinerals) + "/" +
                            (bRolled ? std::to_string(m.nRichChance) + "/" + std::to_string(m.nRichRules) + "/" +
                                           std::to_string(m.nRichRadius)
@@ -456,8 +464,12 @@ std::string Effect(const MutatorSet &m, int nMut)
       return PortText("Every base as the map made it.");
     if (m.nRich == MUTATOR_RICH_EVERY)
       // {0} the map's name
-      return PortTextF("Every mineral field and geyser on {0} is rich: a trip brings 11 minerals or 16 gas, Classic 8.",
+      return PortTextF("Every mineral field and geyser on {0} is rich: a trip brings 11 minerals (Classic 8) or 16 gas "
+                       "(Classic 8).",
                        {title});
+    if (m.nRich == MUTATOR_RICH_STARTS)
+      return PortText("The base each player starts at is rich, and no other: a trip brings 11 minerals (Classic 8) or 16 "
+                      "gas (Classic 8).");
     // how far a base must be, with the tiles a share of this map makes
     std::string radius = MutatorRichRadiusName(m);
     if (m.nRichRadius < 0 && g_shown.pMap != NULL && g_shown.pMap->w > 0)
@@ -485,10 +497,10 @@ std::string Effect(const MutatorSet &m, int nMut)
     if (n != 1 && m.nRich == MUTATOR_RICH_NATURALS)
       where = PortText("that are no start\xe2\x80\x99s main or natural");
     // {0} how many bases, {1} which ones, {2} the map's name, {3} the chance in percent
-    return PortTextNF("Up to {0} base {1} on {2} may turn rich, each at {3}%: a trip brings 11 minerals or 16 gas, "
-                      "Classic 8.",
-                      "Up to {0} bases {1} on {2} may turn rich, each at {3}%: a trip brings 11 minerals or 16 gas, "
-                      "Classic 8.",
+    return PortTextNF("Up to {0} base {1} on {2} may turn rich, each at {3}%: a trip brings 11 minerals (Classic 8) or "
+                      "16 gas (Classic 8).",
+                      "Up to {0} bases {1} on {2} may turn rich, each at {3}%: a trip brings 11 minerals (Classic 8) or "
+                      "16 gas (Classic 8).",
                       n, {std::to_string(n), where, title, std::to_string(m.nRichChance)});
   }
   case MUT_START:
@@ -791,7 +803,7 @@ int RichMap(const Paint &p, float mx, float my, float sz, const MutatorSet &m)
                                  {0.5f, 0.88f, 2}};
     for (const auto &b : sketch) {
       const int nKind = static_cast<int>(b[2]);
-      const bool bRich = m.nRich == MUTATOR_RICH_EVERY || (m.nRich == MUTATOR_RICH_FAR && nKind == 3) ||
+      const bool bRich = m.nRich == MUTATOR_RICH_EVERY || (m.nRich == MUTATOR_RICH_STARTS && nKind == 0) || (m.nRich == MUTATOR_RICH_FAR && nKind == 3) ||
                          ((m.nRich == MUTATOR_RICH_NATURALS || m.nRich == MUTATOR_RICH_RADIUS) && nKind >= 2);
       marks.push_back({b[0], b[1], std::min(nKind, 2), m.nRich != MUTATOR_RICH_OFF && bRich});
     }
@@ -832,7 +844,8 @@ void StillRich(const Paint &p, const MutatorSet &m)
     // {0} how many bases may turn rich
     const std::string label = !bRich ? std::string(PortText("Classic"))
                               : !bOn ? std::string(PortText("Rich \xc2\xb7 off"))
-                              : m.nRich == MUTATOR_RICH_EVERY ? std::string(PortText("Rich \xc2\xb7 every base"))
+                              : m.nRich == MUTATOR_RICH_EVERY ? std::string(PortText("Rich \xc2\xb7 everywhere"))
+                              : m.nRich == MUTATOR_RICH_STARTS ? std::string(PortText("Rich \xc2\xb7 starting bases"))
                               : n ? PortTextNF("Rich \xc2\xb7 up to {0} base", "Rich \xc2\xb7 up to {0} bases", n,
                                                {std::to_string(n)})
                                   : std::string(PortText("Rich \xc2\xb7 none far enough"));
@@ -1221,14 +1234,10 @@ void Dashes(float x, float y, float w, float h, UiColor c, float t, bool bLeftOn
 }
 
 // the briefing's well (n: 1 a row pointed at, not chosen: its rim dashed)
-void DrawBrief(float x, float y, float w, float h, void *pCtx)
+void DrawBrief(float x, float y, float w, float h, void *)
 {
-  const int n = static_cast<const ScDraw *>(pCtx)->n;
   UiFill(x, y, w, h, kScWell, Sc(4));
-  if (n & 1)
-    Dashes(x, y, w, h, kLbInnerRim, fmaxf(1.0f, Sc(2)), false);
-  else
-    UiRing(x, y, w, h, kLbInnerRim, Sc(4), fmaxf(1.0f, Sc(2)));
+  UiRing(x, y, w, h, kLbInnerRim, Sc(4), fmaxf(1.0f, Sc(2)));
 }
 
 // a choice (n: 1 chosen, 2 pointed at, 4 Classic's, 8 harder): Classic's has a blue dot in its
@@ -1244,7 +1253,7 @@ void DrawChip(float x, float y, float w, float h, void *pCtx)
   if (bOn)
     UiFill(x + Sc(2), y + h - Sc(4), w - Sc(4), Sc(2), bBase ? kScSelLine2 : bHard ? kHard : kScInkAccept);
   if (bBase || bHard) {
-    const float r = Sc(2.5f);
+    const float r = Sc(g_nLowZ > 20 ? 5.0f : 2.5f);
     UiFill(x + w - Sc(4) - 2 * r, y + Sc(4), 2 * r, 2 * r, bBase ? kClassicInk : kHard, r);
   }
 }
@@ -1417,7 +1426,7 @@ int WrappedLines(UiFace face, float fSize, const std::string &s, float fWidth)
 
 bool RichRolls(const MutatorSet &m)
 {
-  return m.nRich != MUTATOR_RICH_OFF && m.nRich != MUTATOR_RICH_EVERY;
+  return MutatorRichRolls(m.nRich);
 }
 
 // The effect's box as tall as the tallest of the effects of the mutator's choices (and of the
@@ -1515,22 +1524,43 @@ int OnCount(const MutatorSet &m)
 
 }  // namespace
 
+bool MenusArt(int nWhat, int n, float x, float y, float fSide, UiColor c)
+{
+  EnsureArt();
+  int nCell = -1;
+  if (nWhat == MENUS_ART_WIRE)
+    nCell = static_cast<int>(std::find(kWireType, kWireType + ART_WIRES, n) - kWireType);
+  else if (nWhat == MENUS_ART_ICON)
+    nCell = ART_ORDERS + static_cast<int>(std::find(kOrderIcon, kOrderIcon + 5, n) - kOrderIcon);
+  else if (n >= 0 && n < 3)
+    nCell = ART_RES + n;
+  if (nCell < 0 || nCell >= ART_COUNT || (nWhat == MENUS_ART_WIRE && nCell >= ART_WIRES) || g_art.anW[nCell] == 0)
+    return false;
+  const float w = static_cast<float>(g_art.anW[nCell]), h = static_cast<float>(g_art.anH[nCell]), s = fSide / (std::max)(w, h);
+  const float u = static_cast<float>(nCell % kAcross * kCell), v = static_cast<float>(nCell / kAcross * kCell);
+  UiPicturePart(x + (fSide - w * s) / 2, y + (fSide - h * s) / 2, w * s, h * s, kArtSlot, u, v, u + w, v + h, c);
+  return true;
+}
+
 int MutatorsViewTabs(float x, float y, float w, int nView, const MutatorSet &m, const char *pszFirst,
                      const char *pszFirstTip, const char *pszMode, const char *pszModeTag, int nModeChanged)
 {
   const int nOn = OnCount(m), nPreset = MutatorPresetOf(m);
-  // the middle tab is the game mode's, there only while a mod's mode is the game type: it is
-  // named for the mode, with the mark of a mod's own and a count of the settings the player has
+  // the middle tab is the game mode's, there only while a mode is the game type: it is named for
+  // the mode, with a mark when it is a mod's (pszModeTag, NULL for Hyperion's own) and a count of the settings the player has
   // changed
   const bool bMode = pszMode != NULL && pszMode[0] != '\0';
   // three tabs are tighter than two, and a narrow column tighter again, so their sides give way
   // before their names wrap
-  const float fTabPad = !bMode ? 22.0f : w < 800.0f ? 11.0f : 18.0f;
+  const float fTabPad = !bMode ? 22.0f : w < 480.0f ? 7.0f : w < 800.0f ? 11.0f : 18.0f;
   Decl strip = At("skvtabs", x, y, w, 46);
   strip.d.layout.childGap = Gap(Fs(4));
   strip.d.layout.childAlignment.y = CLAY_ALIGN_Y_BOTTOM;
   Open(strip);
   int nClicked = -1;
+  const bool bPads = PadShown() && pszFirst == NULL;  // the benchmark's shoulder buttons go between its two pages
+  if (bPads)
+    PadIcon(PAD_LB, 32, PadFront() == 0);
   // the tabs left to right, each with the view it opens; pszFirst and pszFirstTip come
   // translated from the caller, as does the mode's own name
   const std::string mode = bMode ? Upper(pszMode) : std::string();
@@ -1552,8 +1582,8 @@ int MutatorsViewTabs(float x, float y, float w, int nView, const MutatorSet &m, 
     b.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
     b.d.custom.customData = Custom(DrawViewTab, kScTab, 0.0f, (bOn ? 1 : 0) | (bHot ? 2 : 0));
     Open(b);
-    // the mode's own mark, which says the tab is a mod's
-    if (t == 1) {
+    // the mark that says the tab is a mod's
+    if (t == 1 && pszModeTag != NULL) {
       Decl mark;
       mark.d.layout.sizing.width = Fixed(Sc(9));
       mark.d.layout.sizing.height = Fixed(Sc(9));
@@ -1563,7 +1593,7 @@ int MutatorsViewTabs(float x, float y, float w, int nView, const MutatorSet &m, 
     }
     // the mode's name is its own, so its key is in its tip rather than underlined in it: a name
     // need not hold an M
-    Text(t == 1 ? Keep(mode) : kLabels[t], UI_FACE_WIDE, Fs(15), 0.04f, bOn || bHot ? kScInkHi : kScInkButton,
+    Text(t == 1 ? Keep(mode) : kLabels[t], UI_FACE_WIDE, Fs(w < 480.0f ? 13.5f : 15), w < 480.0f ? 0.02f : 0.04f, bOn || bHot ? kScInkHi : kScInkButton,
          t == 1 ? -1 : KeyWord(kLabels[t], kKeys[t]));
     // the mutators' tab counts them, the mode's the settings off its own
     const int nBadge = t == 1 ? nModeChanged : t == 2 ? nOn : 0;
@@ -1586,7 +1616,8 @@ int MutatorsViewTabs(float x, float y, float w, int nView, const MutatorSet &m, 
     } else if (t == 1) {
       // {0} the mod the mode comes from
       TipOn(b.d.id, Keep(pszMode),
-            Keep(pszModeTag != NULL && pszModeTag[0] != '\0'
+            Keep(pszModeTag == NULL ? std::string(PortText("This game type's presets and every setting it offers. Hotkey: M"))
+                 : pszModeTag[0] != '\0'
                      ? PortTextF("The game type this game is played as, from the {0} mod: its presets and every "
                                  "setting it offers. Hotkey: M",
                                  {pszModeTag})
@@ -1598,6 +1629,8 @@ int MutatorsViewTabs(float x, float y, float w, int nView, const MutatorSet &m, 
                      "the fog, build time and tech. Hotkey: U"));
     }
   }
+  if (bPads)
+    PadIcon(PAD_RB, 32, PadFront() == 0);
   Spacer();
   Decl set;
   set.d.layout.sizing.height = Fixed(Sc(40));
@@ -1618,15 +1651,17 @@ int MutatorsViewTabs(float x, float y, float w, int nView, const MutatorSet &m, 
   float fRoom = 0.0f;
   const Clay_ElementData was = Clay_GetElementData(strip.d.id);
   if (was.found) {
-    fRoom = was.boundingBox.width - Sc(10);
+    fRoom = was.boundingBox.width - Sc(bPads ? 110.0f : 10.0f);
     for (int t = 0; t < 3; ++t) {
       const Clay_ElementData tab = Clay_GetElementData(Id("skvtab", t));
       if (tab.found)
         fRoom -= tab.boundingBox.width + Sc(4);
     }
   }
-  Text(Keep(fRoom > 0.0f ? Elide(line, UI_FACE_TEXT, Fs(15), fRoom) : line), UI_FACE_TEXT, Fs(15), 0.0f,
-       say.empty() ? kScInkOff : kScInkAccept);
+  // with next to no room, nothing: the tabs need it
+  if (w >= 480.0f || fRoom > Sc(90))
+    Text(Keep(fRoom > 0.0f ? Elide(line, UI_FACE_TEXT, Fs(15), fRoom) : line), UI_FACE_TEXT, Fs(15), 0.0f,
+         say.empty() ? kScInkOff : kScInkAccept);
   Close();
   Close();
   return nClicked;
@@ -1638,17 +1673,12 @@ bool MutatorsTab(float x, float y, float w, float h, const MutatorsSetUp &s)
   EnsureFog();
   MutatorSet &m = *s.pSet;
   bool bChanged = false;
-  // the row pointed at is briefed until the pointer leaves the list; a chip pointed at shows its
-  // choice in the picture and the line before it is taken
-  int nHotRow = -1;
-  for (int i = 0; i < MUT_COUNT; ++i)
-    if (Over(Id("skmutrow", i)))
-      nHotRow = i;
-  const int nShown = nHotRow >= 0 ? nHotRow : g_nSel;
-  const bool bPeekRow = nShown != g_nSel;
+  // the mutator chosen in the list is briefed, whatever row is pointed at; a chip pointed at shows
+  // its choice in the picture and the line before it is taken
+  const int nShown = g_nSel;
   MutatorSet shown = m;
   bool bPeekChip = false;
-  if (!bPeekRow && s.bMine) {
+  if (s.bMine) {
     // rich resources' choices are pulldowns, whose items are pointed at as chips are
     const int k = nShown == MUT_RICH ? ChipPointed("skmutwhere_item", 0, MutatorChoices(MUT_RICH))
                                      : ChipPointed("skmutchip", nShown * 16, MutatorChoices(nShown));
@@ -1733,7 +1763,9 @@ bool MutatorsTab(float x, float y, float w, float h, const MutatorsSetUp &s)
   // the list and the briefing
   const float fBodyH = h - 18 - 20 - 26 - 16 - 38 - 18;
   const float fHeads = 22 + 3 * 34.0f;
-  const float fRow = fmaxf(30.0f, fminf(42.0f, (fBodyH - fHeads - MUT_COUNT * 5) / MUT_COUNT));
+  const float fFits = (fBodyH - fHeads - MUT_COUNT * 5) / MUT_COUNT;
+  const bool bScrolls = fFits < 30.0f;  // too low a window for them all: they scroll
+  const float fRow = bScrolls ? 38.0f : fminf(42.0f, fFits);
   Decl body;
   body.d.layout.sizing.width = Grow();
   body.d.layout.sizing.height = Grow();
@@ -1743,6 +1775,11 @@ bool MutatorsTab(float x, float y, float w, float h, const MutatorsSetUp &s)
   list.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
   list.d.layout.sizing.width = Fixed(Sc(300));
   list.d.layout.childGap = Gap(Fs(5));
+  static float s_fList;
+  if (bScrolls) {
+    list.d.layout.sizing.height = Grow();
+    Scrolls(&list, &s_fList);
+  }
   Open(list);
   for (const Group &g : kGroups) {
     Decl gh;
@@ -1757,7 +1794,7 @@ bool MutatorsTab(float x, float y, float w, float h, const MutatorsSetUp &s)
       const bool bOn = MutatorOn(m, i), bHard = bOn && MutatorHard(m, i);
       Decl row = Box("skmutrow", i);
       const bool bHot = Over(row.d.id);
-      if (Clicked(row.d.id))
+      if (RowPicked(row.d.id))
         g_nSel = i;
       row.d.layout.sizing.width = Grow();
       row.d.layout.sizing.height = Fixed(Sc(fRow));
@@ -1788,7 +1825,7 @@ bool MutatorsTab(float x, float y, float w, float h, const MutatorsSetUp &s)
   brief.d.layout.sizing.height = Grow();
   brief.d.layout.padding = Pad(Fs(18), Fs(18), Fs(16), Fs(16));
   brief.d.layout.childGap = Gap(Fs(12));
-  brief.d.custom.customData = Custom(DrawBrief, kScTab, 0.0f, bPeekRow ? 1 : 0);
+  brief.d.custom.customData = Custom(DrawBrief, kScTab);
   Open(brief);
   Decl top;
   top.d.layout.sizing.width = Grow();
@@ -1798,9 +1835,6 @@ bool MutatorsTab(float x, float y, float w, float h, const MutatorsSetUp &s)
   Text(MutatorName(nShown), UI_FACE_BOLD, Fs(24), 0.0f, kLbInkInfo);
   if (nShown == MUT_RICH)
     NewTag();
-  Spacer();
-  if (bPeekRow)
-    Text(PortText("CLICK TO CHOOSE"), UI_FACE_WIDE, Fs(11), 0.06f, kScInkOff);
   Close();
   Decl gist;
   gist.d.layout.sizing.width = Grow();
@@ -1823,7 +1857,7 @@ bool MutatorsTab(float x, float y, float w, float h, const MutatorsSetUp &s)
       hard.push_back(MutatorChoiceHard(nShown, k));
     }
     const int nClicked = Chips("skmutchip", nShown * 16, labels, MutatorChoiceExact(m, nShown),
-                               MutatorChoiceOf(MutatorSet(), nShown), hard, s.bMine && !bPeekRow, fBriefW);
+                               MutatorChoiceOf(MutatorSet(), nShown), hard, s.bMine, fBriefW);
     if (nClicked >= 0 && nClicked != MutatorChoiceExact(m, nShown)) {
       MutatorChoose(&m, nShown, nClicked);
       bChanged = true;
@@ -1834,7 +1868,7 @@ bool MutatorsTab(float x, float y, float w, float h, const MutatorsSetUp &s)
   // greyed while it plays no part, and there all the same (the user, 2026-10-26: in a narrow
   // window the chips left the picture no room)
   if (nShown == MUT_RICH) {
-    const bool bPick = s.bMine && !bPeekRow;
+    const bool bPick = s.bMine;
     // a pulldown of nOf's choices under its name, in play or greyed; the choice made, or -1
     const auto Pick = [&](const char *pszId, const char *pszName, const char *pszTip, float fWidth, int nOf,
                           bool bInPlay, bool bFirstWord) {
@@ -1855,8 +1889,9 @@ bool MutatorsTab(float x, float y, float w, float h, const MutatorsSetUp &s)
     };
     const int nWhere =
         Pick("skmutwhere", PortText("Where"),
-             PortText("Which bases may turn rich: those past each start\xe2\x80\x99s natural, those at least a distance from "
-                      "every start, only the farthest, or every base. Off has none, as Classic."),
+             PortText("Which bases may turn rich: the ones the players start at, those past each start\xe2\x80\x99s natural, "
+                      "those at least a distance from every start, only the farthest, or all of them. Off has none, as "
+                      "Classic."),
              230, MUT_RICH, true, false);
     if (nWhere >= 0 && nWhere != MutatorChoiceExact(m, MUT_RICH)) {
       MutatorChoose(&m, MUT_RICH, nWhere);
@@ -1878,7 +1913,7 @@ bool MutatorsTab(float x, float y, float w, float h, const MutatorsSetUp &s)
     const int nChance =
         Pick("skmutchance", PortText("Chance"),
              PortText("The chance a base far enough from every start turns rich at. Bases that mirror each other are rolled "
-                      "together. Not for Off or Every base, which roll nothing."),
+                      "together. Not for Off, Starting bases or Everywhere, which roll nothing."),
              110, MUT_RICH_CHANCE, RichRolls(shown), true);
     if (nChance >= 0 && nChance != MutatorChoiceExact(m, MUT_RICH_CHANCE)) {
       MutatorChoose(&m, MUT_RICH_CHANCE, nChance);
@@ -1886,7 +1921,7 @@ bool MutatorsTab(float x, float y, float w, float h, const MutatorsSetUp &s)
     }
     Close();
     // whether the game's start says which bases turned rich, the host's to choose
-    const bool bSays = (shown.nRichRules & MUTATOR_RICH_QUIET) == 0, bLive = s.bMine && !bPeekRow && shown.nRich != MUTATOR_RICH_OFF;
+    const bool bSays = (shown.nRichRules & MUTATOR_RICH_QUIET) == 0, bLive = s.bMine && shown.nRich != MUTATOR_RICH_OFF;
     const Clay_ElementId says = Id("skmutannounce");
     const bool bHot = bLive && Over(says);
     Decl line;
@@ -1927,6 +1962,473 @@ bool MutatorsTab(float x, float y, float w, float h, const MutatorsSetUp &s)
   Close();
   if (bChanged)
     g_nSel = nShown;
+  return bChanged;
+}
+
+std::string MutatorsWord(const MutatorSet &m)
+{
+  const int nOn = OnCount(m), nPreset = MutatorPresetOf(m);
+  if (nOn == 0)
+    return PortText("None on");
+  return nPreset >= 0 ? std::string(MutatorPresetName(nPreset)) : PortTextF("{0} on", {std::to_string(nOn)});
+}
+
+namespace {
+
+float g_fLowGap = 7;    // between LowChoices' buttons, and the size of their words
+float g_fLowInk = 25;
+
+Decl LowAt(const char *pszId, int nIndex, float x, float y, float w, float h)
+{
+  Decl d = Floating(pszId, nIndex, Sc(x), Sc(y), g_nLowZ, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  d.d.layout.sizing.width = Fixed(Sc(w));
+  d.d.layout.sizing.height = Fixed(Sc(h));
+  d.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  return d;
+}
+
+// A choice as a button of the second screen, marked as Chips marks one.
+bool LowChoice(const char *pszId, int nIndex, float x, float y, float w, float h, const std::string &label, bool bOn,
+               bool bClassic, bool bHard, bool bLive)
+{
+  Decl b = LowAt(pszId, nIndex, x, y, w, h);
+  const bool bHot = bLive && Over(b.d.id), bClicked = bLive && Clicked(b.d.id);
+  b.d.layout.childAlignment.x = CLAY_ALIGN_X_CENTER;
+  b.d.custom.customData =
+      Custom(DrawChip, kScMini, 0.0f, (bOn ? 1 : 0) | (bHot ? 2 : 0) | (bClassic ? 4 : 0) | (bHard ? 8 : 0));
+  Open(b);
+  FullText(label, UI_FACE_BOLD, g_fLowInk, w - 18,
+           bOn ? (bClassic ? kScInkHi : bHard ? kHard : kScInkAccept) : bHot ? kScInkHi : bLive ? kScInkButton : kScInkOff);
+  Close();
+  return bClicked;
+}
+
+// Choices as a grid of buttons, nAcross a row: the one clicked, or -1. *pfY goes below them.
+int LowChoices(const char *pszId, const MutatorSet &m, int nMut, float x, float *pfY, float w, int nAcross, float h, bool bLive)
+{
+  const float fGap = g_fLowGap, fW = (w - (nAcross - 1) * fGap) / nAcross;
+  const int n = MutatorChoices(nMut), nClassic = nMut < MUT_COUNT ? MutatorChoiceOf(MutatorSet(), nMut) : -1;
+  int nClicked = -1;
+  for (int k = 0; k < n; ++k)
+    if (LowChoice(pszId, nMut * 32 + k, x + (k % nAcross) * (fW + fGap), *pfY + (k / nAcross) * (h + fGap), fW, h,
+                  MutatorChoiceName(nMut, k), k == MutatorChoiceExact(m, nMut), k == nClassic,
+                  nMut < MUT_COUNT && MutatorChoiceHard(nMut, k), bLive))
+      nClicked = k;
+  *pfY += ((n + nAcross - 1) / nAcross) * (h + fGap);
+  return nClicked;
+}
+
+// A choice of many as one line: less, what it is, more. -1 or 1 as it is stepped.
+int LowStepper(const char *pszId, const char *pszName, const std::string &value, float x, float y, float w, float h, bool bLive)
+{
+  Decl name = LowAt(NULL, 0, x, y, w * 0.4f, h);
+  Open(name);
+  FullText(pszName, UI_FACE_BOLD, 26, w * 0.4f - 8, bLive ? kScInkLabel : kScInkOff);
+  Close();
+  const float fX = x + w * 0.4f, fB = 74;
+  int nStep = 0;
+  for (int i = 0; i < 2; ++i) {
+    Decl b = LowAt(pszId, i, i == 0 ? fX : x + w - fB, y, fB, h);
+    const bool bHot = bLive && Over(b.d.id);
+    if (bLive && Clicked(b.d.id))
+      nStep = i == 0 ? -1 : 1;
+    b.d.layout.childAlignment.x = CLAY_ALIGN_X_CENTER;
+    b.d.custom.customData = Custom(DrawScRaised, !bLive ? kScOff : bHot ? kScMiniHi : kScMini);
+    Open(b);
+    Text(i == 0 ? "\xe2\x88\x92" : "+", UI_FACE_BOLD, Fs(34), 0.0f, bLive ? kScInkHi : kScInkOff);
+    Close();
+  }
+  Decl v = LowAt(NULL, 0, fX + fB, y, w * 0.6f - 2 * fB, h);
+  v.d.layout.childAlignment.x = CLAY_ALIGN_X_CENTER;
+  Open(v);
+  FullText(value, UI_FACE_BOLD, 27, w * 0.6f - 2 * fB - 10, bLive ? kScInkAccept : kScInkOff);
+  Close();
+  return nStep;
+}
+
+bool StepChoice(MutatorSet *pm, int nMut, int nStep)
+{
+  const int nAt = MutatorChoiceExact(*pm, nMut), nFrom = nAt >= 0 ? nAt : MutatorChoiceOf(*pm, nMut);
+  const int nTo = SDL_clamp(nFrom + nStep, 0, MutatorChoices(nMut) - 1);
+  if (nStep == 0 || nTo == nAt)
+    return false;
+  MutatorChoose(pm, nMut, nTo);
+  return true;
+}
+
+}  // namespace
+
+bool MutatorsLow(const MutatorsSetUp &s)
+{
+  EnsureArt();
+  EnsureFog();
+  MutatorSet &m = *s.pSet;
+  const float W = LowWidth(), H = LowHeight();
+  bool bChanged = false;
+  g_shown.m = m;
+  g_shown.nMut = g_nSel;
+  g_shown.pMap = s.pMap;
+  g_shown.title = s.pszMapTitle != NULL ? s.pszMapTitle : "";
+  g_shown.speed = s.pszSpeed != NULL ? s.pszSpeed : "Fastest";
+  g_shown.bMapUnits = s.bMapUnits;
+
+  // the word on them all, and the way back to Classic
+  Decl word = Floating(NULL, 0, -Sc(214), Sc(18), 11, CLAY_ATTACH_POINT_RIGHT_TOP, CLAY_ATTACH_POINT_RIGHT_TOP);
+  word.d.layout.sizing.height = Fixed(Sc(54));
+  word.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  Open(word);
+  const bool bAny = OnCount(m) > 0;
+  FullText(MutatorsWord(m), UI_FACE_BOLD, 26, 300, bAny ? kScInkAccept : kScInkOff);
+  Close();
+  const auto Take = [&](const MutatorSet &to) {
+    const int nUnits = m.nUnits;  // Game Options' unit limit, which no set here changes
+    m = to;
+    m.nUnits = nUnits;
+    bChanged = true;
+  };
+  if (FullMini("lowmutclassic", W - 196, 14, 180, 62, PortText("As Classic"), 0, s.bMine && bAny))
+    Take(MutatorSet());
+
+  // the presets; a set that is none of them has the last
+  const int nPresets = MutatorPresets(), nPreset = MutatorPresetOf(m);
+  const float fTab = (W - 32) / (nPresets + 1);
+  for (int i = 0; i <= nPresets; ++i) {
+    Decl b = LowAt("lowmutpreset", i, 16 + i * fTab, 90, fTab, 68);
+    const bool bOn = i == (nPreset >= 0 ? nPreset : nPresets), bLive = s.bMine && i < nPresets;
+    const bool bHot = bLive && Over(b.d.id);
+    if (bLive && Clicked(b.d.id) && !bOn)
+      Take(MutatorPreset(i));
+    b.d.layout.childAlignment.x = CLAY_ALIGN_X_CENTER;
+    b.d.custom.customData = Custom(DrawScRaised, bOn ? kScTabOn : bHot ? kScTabHi : kScTab);
+    Open(b);
+    FullText(i < nPresets ? MutatorPresetName(i) : PortText("Your own"), UI_FACE_BOLD, 24, fTab - 14,
+             bOn || bHot ? kScInkHi : bLive ? kScInkButton : kScInkOff);
+    Close();
+  }
+
+  // the list
+  const float fList = W * 0.375f, fTop = 172, fFoot = 46, fPitch = (H - fTop - fFoot) / MUT_COUNT;
+  for (int j = 0; j < MUT_COUNT; ++j) {
+    const int i = kOrder[j];
+    const bool bOn = MutatorOn(m, i), bHard = bOn && MutatorHard(m, i);
+    Decl row = LowAt("lowmutrow", i, 16, fTop + j * fPitch, fList, fPitch - 5);
+    const bool bHot = Over(row.d.id);
+    if (RowPicked(row.d.id))
+      g_nSel = i;
+    if (i == g_nSel)
+      PadStart(row.d.id);
+    row.d.layout.padding = Pad(Fs(18), Fs(14), 0, 0);
+    row.d.layout.childGap = Gap(Fs(8));
+    row.d.custom.customData =
+        Custom(DrawRow, kScTab, 0.0f, (i == g_nSel ? 1 : 0) | (bHot ? 2 : 0) | (bOn ? 4 : 0) | (bHard ? 8 : 0));
+    Open(row);
+    const std::string value = bOn ? MutatorValueName(m, i) : std::string(PortText("Classic"));
+    const float fValue = fminf(fList * 0.45f, TextWidth(bOn ? UI_FACE_BOLD : UI_FACE_TEXT, 24, value) + 4);
+    FullText(MutatorName(i), UI_FACE_BOLD, 26, fList - 40 - 8 - fValue, kScInkLabel);
+    Spacer();
+    FullText(value, bOn ? UI_FACE_BOLD : UI_FACE_TEXT, 24, fValue, bOn ? (bHard ? kHard : kScInkAccept) : kScInkOff);
+    Close();
+  }
+
+  // the one chosen
+  const int nShown = g_nSel;
+  const float fX = 16 + fList + 14, fW = W - fX - 16, fIn = 16;
+  Decl brief = LowAt("lowmutbrief", 0, fX, fTop, fW, H - fTop - fFoot - 5);
+  brief.d.custom.customData = Custom(DrawBrief, kScTab);
+  Open(brief);
+  Close();
+  const float fL = fX + fIn, fR = fW - 2 * fIn;
+  Decl head = Floating(NULL, 0, Sc(fL), Sc(fTop + 12), 12, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  head.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+  head.d.layout.sizing.width = Fixed(Sc(fR));
+  head.d.layout.childGap = Gap(Fs(4));
+  Open(head);
+  Text(MutatorName(nShown), UI_FACE_BOLD, Fs(31), 0.0f, kLbInkInfo);
+  Text(PortText(kGists[nShown]), UI_FACE_TEXT, Fs(25), 0.0f, kLbInkInfo, -1, 1.22f);
+  Close();
+  // from the foot up: what the choice does, the choices, and the picture has the rest
+  const bool bRich = nShown == MUT_RICH;
+  const float fEffect = bRich ? 150 : 112, fPicTop = fTop + 122;
+  float fChoices = 0;
+  int nAcross = 4;
+  const float fKey = 68;
+  if (bRich) {
+    nAcross = 2;
+    fChoices = ((MutatorChoices(MUT_RICH) + 1) / 2) * (56 + 7) + 2 * (56 + 7);
+  } else {
+    // as many a row as the longest name allows
+    float fLong = 0;
+    for (int k = 0; k < MutatorChoices(nShown); ++k)
+      fLong = fmaxf(fLong, TextWidth(UI_FACE_BOLD, 25, MutatorChoiceName(nShown, k)));
+    nAcross = SDL_clamp(static_cast<int>((fR + 7) / (fLong + 25)), 2, 4);
+    fChoices = ((MutatorChoices(nShown) + nAcross - 1) / nAcross) * (fKey + 7);
+  }
+  const float fEffTop = H - fFoot - 5 - 12 - fEffect;
+  float y = fEffTop - 4 - fChoices;
+  const float fPicH = y - 8 - fPicTop;
+  if (fPicH > 90) {
+    Decl pic = LowAt("lowmutpic", 0, fL, fPicTop, fR, fPicH);
+    pic.d.custom.customData = Custom(DrawPicture, kScTab, 0.0f, nShown);
+    Open(pic);
+    Close();
+  }
+  if (!bRich) {
+    const int k = LowChoices("lowmutchoice", m, nShown, fL, &y, fR, nAcross, fKey, s.bMine);
+    if (k >= 0 && k != MutatorChoiceExact(m, nShown)) {
+      MutatorChoose(&m, nShown, k);
+      bChanged = true;
+    }
+  } else {
+    const int k = LowChoices("lowmutchoice", m, MUT_RICH, fL, &y, fR, nAcross, 56, s.bMine);
+    if (k >= 0 && k != MutatorChoiceExact(m, MUT_RICH)) {
+      MutatorChoose(&m, MUT_RICH, k);
+      bChanged = true;
+    }
+    bChanged |= StepChoice(&m, MUT_RICH_RADIUS,
+                           LowStepper("lowmutradius", PortText("Distance"), MutatorRichRadiusName(m), fL, y, fR, 56,
+                                      s.bMine && m.nRich == MUTATOR_RICH_RADIUS));
+    bChanged |= StepChoice(&m, MUT_RICH_CHANCE,
+                           LowStepper("lowmutchance", PortText("Chance"), std::to_string(m.nRichChance) + "%", fL,
+                                      y + 63, fR, 56, s.bMine && RichRolls(m)));
+  }
+  Decl eff = LowAt("lowmuteff", 0, fL, fEffTop, fR, fEffect);
+  eff.d.layout.padding = Pad(Fs(18), Fs(14), 0, 0);
+  eff.d.custom.customData = Custom(DrawEffect, kScTab, 0.0f, (MutatorOn(m, nShown) ? 1 : 0) | (MutatorHard(m, nShown) ? 2 : 0));
+  Open(eff);
+  const std::string says = Effect(m, nShown);
+  float fSize = 25;
+  while (fSize > 18 && WrappedLines(UI_FACE_TEXT, Fs(fSize), says, Sc(fR - 32)) * fSize * 1.25f > fEffect - 10)
+    fSize -= 1;
+  Text(Keep(says), UI_FACE_TEXT, Fs(fSize), 0.0f, kLbInkInfo, -1, 1.25f);
+  Close();
+
+  // the controller, once it has come down here
+  if (LowFocused()) {
+    if (s.bMine && g_nTabStep != 0) {
+      const int nTo = TabStepped(nPreset >= 0 ? nPreset : g_nTabStep > 0 ? -1 : 0, nPresets);
+      Take(MutatorPreset(nTo));
+    }
+    const int nStep = (PadTake(PAD_RT) ? 1 : 0) - (PadTake(PAD_LT) ? 1 : 0);
+    if (s.bMine && StepChoice(&m, nShown, nStep))
+      bChanged = true;
+    PadSay(PAD_LT, PAD_RT, PortText("Less or more"));
+    PadSay(PAD_LB, PAD_RB, PortText("Preset"));
+    PadSay(PAD_EAST, PAD_NOTHING, PortText("Back up"));
+    if (PadTake(PAD_EAST))
+      LowFocus(false);
+  }
+  return bChanged;
+}
+
+// The mutators on a device's screen near square: a list of the ten down the whole height, and the
+// one chosen beside it, its picture two fifths of the height at most and its choices large. In
+// FullUnits, on a FullPanel w by h.
+bool MutatorsSquare(float w, float h, const MutatorsSetUp &s)
+{
+  EnsureArt();
+  EnsureFog();
+  const float fPull = 74;
+  g_nLowZ = 21;
+  MutatorSet &m = *s.pSet;
+  bool bChanged = false;
+  const int nShown = g_nSel;
+  const bool bRich = nShown == MUT_RICH;
+  // a choice pointed at shows what it does before it is taken
+  MutatorSet shown = m;
+  bool bPeek = false;
+  // (a finger leaves the pointer where it was lifted, which points at nothing)
+  const int nPeek = s.bMine && (PadShown() || !PortTouchMouse()) ? ChipPointed("sqmutchoice", nShown * 32, MutatorChoices(nShown)) : -1;
+  if (nPeek >= 0 && nPeek != MutatorChoiceExact(m, nShown)) {
+    MutatorChoose(&shown, nShown, nPeek);
+    bPeek = true;
+  }
+  g_shown.m = shown;
+  g_shown.nMut = nShown;
+  g_shown.pMap = s.pMap;
+  g_shown.title = s.pszMapTitle != NULL ? s.pszMapTitle : "";
+  g_shown.speed = s.pszSpeed != NULL ? s.pszSpeed : "Fastest";
+  g_shown.bMapUnits = s.bMapUnits;
+
+  // the title, the presets, and how many are on
+  const int nPresets = MutatorPresets(), nPreset = MutatorPresetOf(m), nOn = OnCount(m);
+  const float fTitle = 292, fTag = 96, fTab = (w - 22 - fTitle - 16 - (nOn ? fTag + 16 : 0)) / (nPresets + 1);
+  Decl title = LowAt(NULL, 0, 22, 16, fTitle - 14, 84);
+  Open(title);
+  FullText(PortText("MUTATORS"), UI_FACE_WIDE, 38, fTitle - 14, kScInkHi, 0.02f);
+  Close();
+  for (int i = 0; i <= nPresets; ++i) {
+    Decl b = LowAt("sqmutpreset", i, 22 + fTitle + i * fTab, 16, fTab, 84);
+    const bool bOn = i == (nPreset >= 0 ? nPreset : nPresets), bLive = s.bMine && i < nPresets;
+    const bool bHot = bLive && Over(b.d.id);
+    if (bLive && Clicked(b.d.id) && !bOn) {
+      const int nUnits = m.nUnits;  // Game Options' unit limit, which no preset sets
+      m = MutatorPreset(i);
+      m.nUnits = nUnits;
+      bChanged = true;
+    }
+    b.d.layout.childAlignment.x = CLAY_ALIGN_X_CENTER;
+    b.d.custom.customData = Custom(DrawScRaised, bOn ? kScTabOn : bHot ? kScTabHi : kScTab);
+    Open(b);
+    FullText(i < nPresets ? MutatorPresetName(i) : PortText("Your own"), UI_FACE_BOLD, 29, fTab - 18,
+             bOn || bHot ? kScInkHi : bLive ? kScInkButton : kScInkOff);
+    Close();
+  }
+  if (nOn) {
+    Decl tag = LowAt(NULL, 0, w - 16 - fTag, 32, fTag, 52);
+    tag.d.layout.childAlignment.x = CLAY_ALIGN_X_CENTER;
+    tag.d.border = Border(kLbHyperionRim, 2, 2, 2, 2);
+    Radius(tag, 3);
+    Open(tag);
+    // {0} how many mutators are on
+    FullText(PortTextF("{0} on", {std::to_string(nOn)}), UI_FACE_BOLD, 27, fTag - 12, kScInkAccept);
+    Close();
+  }
+
+  // the list, each group under its name
+  const float fTop = 118, fFoot = 18, fList = 712, fHead = 38, fGap = 9;
+  const int nGroups = static_cast<int>(sizeof kGroups / sizeof kGroups[0]);
+  const float fRow = (h - fTop - fFoot - nGroups * fHead - (nGroups - 1) * 14 - MUT_COUNT * fGap) / MUT_COUNT;
+  float y = fTop;
+  for (const Group &g : kGroups) {
+    Decl gh = LowAt(NULL, 0, 22, y, fList, fHead - 4);
+    Open(gh);
+    FullText(Upper(PortText(g.pszName)), UI_FACE_WIDE, 25, fList - 10, kScInkHead, 0.02f);
+    Close();
+    y += fHead;
+    for (int j = g.nFirst; j < g.nFirst + g.nCount; ++j) {
+      const int i = kOrder[j];
+      const bool bOn = MutatorOn(m, i), bHard = bOn && MutatorHard(m, i);
+      Decl row = LowAt("sqmutrow", i, 22, y, fList, fRow);
+      const bool bHot = Over(row.d.id);
+      if (RowPicked(row.d.id))
+        g_nSel = i;
+      if (i == g_nSel)
+        PadStart(row.d.id);
+      row.d.layout.padding = Pad(Fs(28), Fs(28), 0, 0);
+      row.d.layout.childGap = Gap(Fs(12));
+      row.d.custom.customData =
+          Custom(DrawRow, kScTab, 0.0f, (i == nShown ? 1 : 0) | (bHot ? 2 : 0) | (bOn ? 4 : 0) | (bHard ? 8 : 0));
+      Open(row);
+      const std::string value = bOn ? MutatorValueName(m, i) : std::string(PortText("Classic"));
+      const float fValue = fminf(fList * 0.45f, TextWidth(bOn ? UI_FACE_BOLD : UI_FACE_TEXT, 31, value) + 4);
+      FullText(MutatorName(i), UI_FACE_BOLD, 36, fList - 56 - 12 - fValue, i == nShown ? kScInkHi : kScInkLabel);
+      Spacer();
+      FullText(value, bOn ? UI_FACE_BOLD : UI_FACE_TEXT, 31, fValue, bOn ? (bHard ? kHard : kScInkAccept) : kLbInkDesc);
+      Close();
+      y += fRow + fGap;
+    }
+    y += 14;
+  }
+
+  // the one chosen
+  const float fX = 22 + fList + 20, fW = w - fX - 16, fH = h - fTop - fFoot, fIn = 28;
+  Decl brief = LowAt("sqmutbrief", 0, fX, fTop, fW, fH);
+  brief.d.custom.customData = Custom(DrawBrief, kScTab);
+  Open(brief);
+  Close();
+  g_nLowZ = 22;
+  const float fL = fX + fIn, fR = fW - 2 * fIn;
+  const std::string gist = PortText(kGists[nShown]);
+  const float fGist = WrappedLines(UI_FACE_TEXT, Fs(32), gist, Sc(fR)) * 41.0f;
+  Decl head = Floating(NULL, 0, Sc(fL), Sc(fTop + 20), 22, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  head.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+  head.d.layout.sizing.width = Fixed(Sc(fR));
+  head.d.layout.childGap = Gap(Fs(6));
+  Open(head);
+  Text(MutatorName(nShown), UI_FACE_BOLD, Fs(46), 0.0f, kScInkHi);
+  Text(Keep(gist), UI_FACE_TEXT, Fs(32), 0.0f, kLbInkInfo, -1, 1.28f);
+  Close();
+  y = fTop + 20 + 70 + fGist + 22;
+  // the picture gives way to the choices where the screen is less tall
+  const int nChoices = MutatorChoices(nShown), nAcross = nChoices > 6 ? 4 : nChoices > 4 || bRich ? 3 : 2;
+  const int nDown = (nChoices + nAcross - 1) / nAcross;
+  const float fEffect = 112, fBetween = 16, fTwo = bRich ? fBetween + fPull + 14 + 56 : 0;
+  const float fFree = fTop + fH - 24 - y - 2 * fBetween - fEffect - fTwo;
+  const float fPicH = fminf(fH * 0.4f, fFree - nDown * 98 - (nDown - 1) * 14);
+  const float fKey = SDL_clamp((fFree - fPicH - (nDown - 1) * 14) / nDown, 98.0f, 175.0f);
+  Decl pic = LowAt("sqmutpic", 0, fL, y, fR, fPicH);
+  pic.d.custom.customData = Custom(DrawPicture, kScTab, 0.0f, nShown);
+  Open(pic);
+  Close();
+  y += fPicH + fBetween;
+  // what the choice does, set smaller where it is long
+  Decl eff = LowAt("sqmuteff", 0, fL, y, fR, fEffect);
+  eff.d.layout.padding = Pad(Fs(24), Fs(20), 0, 0);
+  eff.d.custom.customData = Custom(DrawEffect, kScTab, 0.0f,
+                                   (MutatorOn(shown, nShown) ? 1 : 0) | (MutatorHard(shown, nShown) ? 2 : 0) | (bPeek ? 4 : 0));
+  Open(eff);
+  const std::string says = Effect(shown, nShown);
+  float fSize = 31;
+  while (fSize > 20 && WrappedLines(UI_FACE_TEXT, Fs(fSize), says, Sc(fR - 48)) * fSize * 1.28f > fEffect - 12)
+    fSize -= 1;
+  Text(Keep(says), UI_FACE_TEXT, Fs(fSize), 0.0f, kLbInkInfo, -1, 1.28f);
+  Close();
+  y += fEffect + fBetween;
+  g_fLowGap = 14;
+  g_fLowInk = bRich ? 34.0f : 40.0f;
+  const int k = LowChoices("sqmutchoice", m, nShown, fL, &y, fR, nAcross, fKey, s.bMine);
+  g_fLowGap = 7;
+  g_fLowInk = 25;
+  if (k >= 0 && k != MutatorChoiceExact(m, nShown)) {
+    MutatorChoose(&m, nShown, k);
+    bChanged = true;
+  }
+  if (bRich) {
+    y += fBetween - 14;
+    // the distance and the chance, in play or greyed
+    const auto Pick = [&](const char *pszId, const char *pszName, float x, float fName, float fWide, int nOf, bool bInPlay) {
+      Decl n = LowAt(NULL, 0, x, y, fName, fPull);
+      Open(n);
+      FullText(pszName, UI_FACE_BOLD, 31, fName, bInPlay ? kScInkLabel : kScInkOff);
+      Close();
+      std::vector<std::string> labels;
+      for (int i = 0; i < MutatorChoices(nOf); ++i) {
+        const std::string name = MutatorChoiceName(nOf, i);
+        labels.push_back(nOf == MUT_RICH_CHANCE ? name.substr(0, name.find(' ')) : name);
+      }
+      Decl d = LowAt(NULL, 0, x + fName + 14, y, fWide, fPull);
+      Open(d);
+      int nPick;
+      {
+        const float fTimes = 1.8f;
+        const FullUnits units(fTimes);
+        const PullHigh high(fPull / fTimes);
+        nPick = Pulldown(pszId, 0, fWide / fTimes, labels, MutatorChoiceExact(m, nOf), s.bMine && bInPlay ? PD_ON : PD_OFF);
+      }
+      Close();
+      if (nPick >= 0 && nPick != MutatorChoiceExact(m, nOf)) {
+        MutatorChoose(&m, nOf, nPick);
+        bChanged = true;
+      }
+    };
+    Pick("sqmutradius", PortText("Distance"), fL, 140, 372, MUT_RICH_RADIUS, shown.nRich == MUTATOR_RICH_RADIUS);
+    Pick("sqmutchance", PortText("Chance"), fL + 552, 116, 190, MUT_RICH_CHANCE, RichRolls(shown));
+    y += fPull + 14;
+    const bool bSays = (m.nRichRules & MUTATOR_RICH_QUIET) == 0, bLive = s.bMine && shown.nRich != MUTATOR_RICH_OFF;
+    Decl line = LowAt("sqmutannounce", 0, fL, y, 620, 56);
+    const bool bHot = bLive && Over(line.d.id);
+    if (bLive && Clicked(line.d.id)) {
+      m.nRichRules ^= MUTATOR_RICH_QUIET;
+      bChanged = true;
+    }
+    line.d.layout.childGap = Gap(Fs(14));
+    Open(line);
+    Decl box;
+    box.d.layout.sizing.width = Fixed(Sc(46));
+    box.d.layout.sizing.height = Fixed(Sc(44));
+    box.d.custom.customData = Custom(DrawScCheck, kScButton, 0.0f, (bSays ? 1 : 0) | (bHot ? 2 : 0) | (bLive ? 0 : 8));
+    Open(box);
+    Close();
+    FullText(PortText("Announce at the start"), UI_FACE_BOLD, 31, 540, !bLive ? kScInkOff : bHot ? kScInkHi : kScInkLabel);
+    Close();
+  }
+  g_nLowZ = 11;
+  if (s.bMine && g_nTabStep != 0) {
+    const int nUnits = m.nUnits;
+    m = MutatorPreset(TabStepped(nPreset >= 0 ? nPreset : g_nTabStep > 0 ? -1 : 0, nPresets));
+    m.nUnits = nUnits;
+    bChanged = true;
+  }
   return bChanged;
 }
 

@@ -199,18 +199,25 @@ static inline int MsgX(int nX)
   return nX + g_portView.nConsoleX;
 }
 
+// Hyperion: and above the console, which a taller view has lower; the line at the screen's top
+// (slot 11) stays there.
+static inline int MsgY(int nY)
+{
+  return nY + g_portView.nConsoleY;
+}
+
 // Slot 12 is the target line, slot 11 the bottom line, and anything below 11 a
 // ring row whose Y is its distance behind the write cursor.
 void invalidate_slot(int nSlot)
 {
   if (nSlot == 0x0C) {
-    img_area_invalid(MsgX(0x0A), 0x127, MsgX(0x276), sgwYOffset_g + 0x127);
+    img_area_invalid(MsgX(0x0A), MsgY(0x127), MsgX(0x276), sgwYOffset_g + MsgY(0x127));
   } else if (nSlot >= 0x0B) {
     img_area_invalid(MsgX(0x1A4), 0x18, MsgX(0x26C), sgwYOffset_g + 0x18);
   } else {
     int nRow = (nSlot - sgbNextMsg + 0x0B) % 0x0B;
-    img_area_invalid(MsgX(0x0A), sgwYDelta * nRow + 0x70, MsgX(0x276),
-                     sgwYOffset_g + 0x70 + sgwYDelta * nRow);
+    img_area_invalid(MsgX(0x0A), sgwYDelta * nRow + MsgY(0x70), MsgX(0x276),
+                     sgwYOffset_g + MsgY(0x70) + sgwYDelta * nRow);
   }
 }
 
@@ -373,7 +380,7 @@ void map_msg_draw()
   font_set(sgpFonts_g[1]);
 
   int nSlot = sgbNextMsg;
-  WORD nY = 0x70;
+  WORD nY = static_cast<WORD>(MsgY(0x70));
   int i = 0x0B;
   do {
     if (sgszMsgTbl[nSlot][0] != '\0') {
@@ -395,10 +402,10 @@ void map_msg_draw()
     font_set_color_tbl(sgbMsgColorTbl[12]);
     gbFontJust = 0x12;
     gsFontMargins.left = static_cast<short>(MsgX(0x0A));
-    gsFontMargins.top = 0x127;
+    gsFontMargins.top = static_cast<short>(MsgY(0x127));
     gsFontMargins.right = static_cast<short>(MsgX(0x276));
-    gsFontMargins.bottom = sgwYOffset_g + 0x127;
-    font_adjust(MsgX(0x0A), 0x127, sgszMsgTbl[12]);
+    gsFontMargins.bottom = static_cast<short>(sgwYOffset_g + MsgY(0x127));
+    font_adjust(MsgX(0x0A), MsgY(0x127), sgszMsgTbl[12]);
   }
 
   if (sgszMsgTbl[11][0] != '\0') {
@@ -437,7 +444,7 @@ void map_msg_target(const char *pszText)
     SStrCopy(sgszMsgTbl[12], pszText, 0xDA);
     sgbMsgColorTbl[12] = 4;
     sglMsgTimeTbl[12] = GetTickCount() + 0x1B58;
-    img_area_invalid(MsgX(0xA), 0x127, MsgX(0x276), sgwYOffset_g + 0x127);
+    img_area_invalid(MsgX(0xA), MsgY(0x127), MsgX(0x276), sgwYOffset_g + MsgY(0x127));
   }
 }
 

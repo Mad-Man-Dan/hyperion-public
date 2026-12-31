@@ -2,8 +2,8 @@
 
 ## Overview
 
-One source tree builds Hyperion for three targets: Windows x64 (the main one), Linux x64
-and arm64, and the browser as WebAssembly. Every target compiles the same translation units,
+One source tree builds Hyperion for these targets: Windows x64 (the main one), Linux x64
+and arm64, the Mac, Android arm64, and the browser as WebAssembly. Every target compiles the same translation units,
 `src117/tus.txt`: the game's C++ in `src117/lang/` and the port's in `src117/port/`, whose
 files sit in a folder an area; `tools/port_files.py` finds a port file by its name for the
 builds and the tools that read the sources. The Windows build talks to Win32 directly. The
@@ -27,12 +27,29 @@ there as `Hyperion.app` (`tools/package.py --mac`).
 | Windows x64 | `python tools/build_engine_x64.py` | VS 2026 x64 (`vcvarsall.bat` under `C:\Program Files\Microsoft Visual Studio\18\Community`) | `src117/build/x64/Hyperion.exe`, `Hyperion.pdb`, `rt_observer.dll`, and then the design engine and the studio below, unless `--no-studio` |
 | Linux x64 | `python tools/build_engine_linux.py` | clang, lld, CMake, Ninja; on Windows in the `hyperion-linux` Docker image (`tools/linux/Dockerfile`) | `src117/build/linux-x64/Hyperion.x86_64`, `libSDL3.so.0`, `rt_observer.so` |
 | Linux arm64 | `python tools/build_engine_linux.py --arch arm64` | as above, in `hyperion-linux-arm64` under emulation (slow) | `src117/build/linux-arm64/Hyperion.aarch64` |
+| Android arm64 | `python tools/build_engine_android.py`, then `python tools/package_android.py` for the app | the NDK's clang, on this machine and with no Docker; the Android SDK's tools and a JDK's javac for the app, no Gradle | `src117/build/android-arm64/libmain.so` with `libSDL3.so`, the same as a program for adb's shell (`Hyperion.aarch64`), `rt_observer.so`; `testrun/share/android/Hyperion.apk` |
 | Browser | `python tools/build_engine_web.py` | Emscripten in its own image (`emscripten/emsdk`) | `src117/build/web/hyperion.js`, `hyperion.wasm`, loaded by `engine/web/play/` |
 | The design engine, for trying ideas | `python tools/build_design_x64.py`, after the Windows x64 build | its objects, with `src117/design/` and the hooked files compiled with `HX_DESIGN` | `src117/build/design/HyperionDesign.exe`; never packaged (`design.md`) |
 | Hyperion Studio | `python tools/build_studio_x64.py`, after the design engine | the design build's objects but its own identity and panels, with `src117/studio/` | `src117/build/studio/HyperionStudio.exe`; packaged and installed beside Hyperion (`studio.md`) |
 
 All outputs are gitignored. Builds take a few minutes each. The Linux and web builds compile
 SDL3, StormLib and CascLib from source once (`--sdl`, `--libs` rebuild them).
+
+The Android build is the Linux one, `build_engine_linux.py` with `HYPERION_TARGET=android`, for
+Android 10 on. The app (`engine/android/`) is SDL's activity: it loads `libmain.so` and calls its
+`main` on a thread given 16 MB of stack. Its folder is `Android/data/dev.hyperionhq.hyperion/files` on the
+shared storage: `StarCraft/` for the player's files, classic's MPQs or a StarCraft: Remastered
+install, and `Data/`, into which the first start of each build unpacks what Hyperion brings. The activity
+names the folder in `HYPERION_APP_FOLDER`, and `ExePath` (`port_posix.cpp`) gives it as the program's.
+`package_android.py` signs with this machine's debug key: the app is for the user's own devices, holds
+what is not ready for players, and takes `main`'s arguments and environment from the intent that starts
+it (`adb shell am start -n dev.hyperionhq.hyperion/.HyperionActivity --esa args ... --esa env ...`).
+With `--release` it is the app players get: not debuggable, without what is not ready, and signed with the
+release key, which `tools/android_key.py` makes once in `.hyperion-android` in the user's folder. Android
+updates an app only from the same key, so that folder is kept safe and never made again.
+The replay harness plays the program alone on a device over adb as `an64` (`docs/replay-test.md`), with an
+SDL of its own, `shell/libSDL3.so`, since the app's needs an activity. Heap pointer tagging is off in both
+(the manifest, `PlainHeapPointers`): classic's lists mark their ends by a pointer's sign.
 
 The browser build has no threads, because a page served over the LAN's plain http gets
 none. `port_posix.cpp` runs Hyperion's threads as fibers, and the game loop yields to the
@@ -44,7 +61,7 @@ Fetched into the gitignored `third_party/` by scripts in `tools/`:
 
 | Library | Fetch | Use |
 |---|---|---|
-| SDL3 3.4.16 | `fetch_sdl3.py`, then `build_sdl3.py` | window, input, audio, the GPU API. The DLL is built from source with the patches in `tools/sdl3-patches/` (one today: D3D12 descriptor tables sized before writing, the crash of 2026-10-15). |
+| SDL3 3.4.16 | `fetch_sdl3.py`, then `build_sdl3.py` | window, input, audio, the GPU API. The DLL is built from source with the patches in `tools/sdl3-patches/` (D3D12 descriptor tables sized before writing, the crash of 2026-10-15; and no moving of Vulkan's textures to pack their memory, which gave them each other's pictures; and on Android a surface that follows the window's, which was black after a phone was folded). `build_engine_linux.py` applies them too and builds the library again when they change. |
 | StormLib 9.40 | `fetch_stormlib.py` | MPQ reading, PKWARE implode/explode |
 | CascLib 3.0 | `fetch_casclib.py` | StarCraft: Remastered's CASC storage, for HD art |
 | DXC | `fetch_dxc.py` | compiles the GPU presenter's shaders to DXIL and SPIR-V |
@@ -54,12 +71,12 @@ Fetched into the gitignored `third_party/` by scripts in `tools/`:
 | dr_libs (commit `b6a9189`: dr_mp3 0.7.5, dr_flac 0.13.5, dr_wav 0.14.7) | `fetch_drlibs.py`, each file checked against its SHA-256 | a mod's MP3, FLAC and WAV sounds and music (`port_audiodecode.cpp`); public domain or MIT-0 |
 | libvpx 1.17.0, with libwebm | `fetch_libvpx.py` | Remastered's WebM videos (`data.md`, Video): the VP8 and VP9 decoders in plain C, configured once into the committed `tools/libvpx/` (its `sources.txt` lists the files), and the WebM parser libvpx carries; compiled by the build scripts into `webm.lib` / `libwebm.a`. Not in the browser build |
 | dav1d 1.5.4 | `fetch_dav1d.py`, checked against its SHA-256 | a mod's AV1 videos (`data.md`, Video): plain C, no assembly, configured by hand in the committed `tools/dav1d/` (`config.h`), its bit-depth files compiled once for 8 bits and once for 16; into `dav1d.lib` / `libdav1d.a`. BSD. Not in the browser build |
-| Luau 0.742 | `fetch_luau.py`, checked against its SHA-256 | the design engine's effects (`design.md`): its parser, compiler and VM, built by `build_design_x64.py` for the design engine's effects and by `build_engine_x64.py` into `Hyperion.exe` for a mod's scripts (`docs/mod-data.md`, Scripts) |
+| Luau 0.742 | `fetch_luau.py`, checked against its SHA-256 | the design engine's effects (`design.md`): its parser, compiler and VM, built by `build_design_x64.py` for the design engine's effects and by `build_engine_x64.py` into `Hyperion.exe` for a mod's scripts (`docs/mod-data.md`, Scripts). `port_modlua.cpp` turns on Luau's own check of a table's size, without which `table.move` with extreme bounds crashes the program |
 | Dear ImGui 1.93.0-docking | `fetch_imgui.py`, checked against its SHA-256 | the design engine's panels (`design.md`): the library with its SDL3 and SDL_GPU backends, built only by `build_design_x64.py` into `src117/build/design/imgui/imgui.lib`; `Hyperion.exe` has none of it. MIT |
 | libwebp 1.5.0 | `fetch_libwebp.py` | a mod's WebP art (`data.md`, mod data): the decoder alone, into `image.lib` / `libimage.a` with `stb_image` |
 | none: the system's | | H.264, H.265 and AAC (`data.md`, Video), with no code of theirs in Hyperion: Media Foundation on Windows (`mfplat.dll` loaded at run time, `mfuuid.lib` linked for its names), VideoToolbox, CoreMedia, CoreVideo and AudioToolbox on a Mac (linked), the player's FFmpeg on Linux (`libavcodec`, loaded at run time) |
 | Fonts | `fetch_fonts.py` | Saira, Michroma, IBM Plex Mono and Chakra Petch's four cuts, and Noto Sans and Noto Sans JP, KR, SC and TC for the letters those lack (all OFL), linked into the exe as resources; Chakra Petch is the HUD tooltips' (`hud.md`). The Noto faces are cut to their regular weight and to each language's common characters with every character the catalogs use (`fetch_fonts.cut()`, which each build runs and which cuts again when the catalogs need a character the cuts lack; about 6 MB in all). Every package carries the faces' licenses in `docs/licenses/fonts.txt` (`package.py`) |
-| WebRTC stack | `fetch_webrtc.py`, `build_webrtc.py` | libdatachannel, OpenH264, Opus, for the LAN room's streamed seats (`lan.md`) |
+| WebRTC stack | `fetch_webrtc.py`, `build_webrtc.py` | libdatachannel, OpenH264, Opus, for the LAN room's streamed seats (`lan.md`). `tools/webrtc-patches/` holds two of upstream's later fixes, an invalid RTCP packet that hung the media thread and a large datagram that ended a stream on Windows; a build makes the libraries again when the patches change |
 
 ## Generated files
 
@@ -170,6 +187,18 @@ they copy.
 - Windows Defender once quarantined a test copy of `Hyperion.exe`. The test folders are
   excluded. A build that "vanishes" is probably the same thing.
 - From Git Bash, run `.bat` builds through PowerShell: `cmd //c` mangles paths with spaces.
+- `build_engine_x64.py --ltcg` compiles the `lang/` and `port/` files a second time with `/GL`
+  into `src117/build/x64/gl/` and links those with `/LTCG`: `abs_globals.py` reads the plain
+  objects' symbol tables, which `/GL` objects do not have. The `/GL` objects' reads of
+  `__isa_available` are the CRT's own, where the plain ones are renamed to the data block's.
+  `--ltcg-plain a.cpp,b.cpp` links those files from their plain objects, to find by halves one
+  whose optimisation changes what it does. Undefined behaviour does that: the region search's
+  `nStep * 512 / 256` overflowed on a map larger than classic's, which the plain compile made a
+  doubling and `/LTCG` did not, and hung hxsuite's `h64_bgh8x8` until it was written `nStep *= 2`.
+  `--pgo train` links an exe that counts (it needs `pgort140.dll` beside it, writes its counts at
+  exit or to `pgosweep`, and runs the large match about 25 times slower), `--pgo use` links with
+  `Hyperion.pgd` and the counts beside it. Both are off unless asked; the 110,000-unit match ran
+  about 3% faster with `--ltcg` and about 1.5% more with `--pgo use` (`docs/overhaul/progress.md`).
 - The x64 build and the Linux build must agree on layouts. Both use the x64 binding of the
   globals, and the replay suite is what proves they match.
 - `rt_observer.dll` is built with Hyperion and loaded only through `HYPERION_DLLS`. A

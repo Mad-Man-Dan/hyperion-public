@@ -477,7 +477,7 @@ Start Hyperion with `--control`. An editor can then switch the running game to a
 restarting:
 
 - `map_load` loads a saved `.scm`, `.scx` or `.hxm` file.
-- `map_push` sends only the terrain, for maps up to 256 by 256 tiles.
+- `map_push` sends only the terrain, for maps up to 512 by 512 tiles.
 
 Each switch fades out and in, and can play a scripted cutscene on the map.
 

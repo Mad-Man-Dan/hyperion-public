@@ -13,6 +13,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -117,12 +118,11 @@ std::string HistJson(const std::vector<double> &v)
 
 }  // namespace
 
-// Settings, "Game frame timing" ("frameTiming"): 1 even, the default, the game's frames due
-// by the performance counter in whole ms; 0 as 1.17, by GetTickCount, which steps every
-// 15.6 ms. Only when a frame runs changes, never what it does. With DLLs injected
-// (HYPERION_DLLS) it is 1.17's whatever the setting: the replay harness's observer replaces
-// GetTickCount with a clock of its own that runs the game as fast as it can, and logs each
-// frame from inside it (tools/replaytest/rt_observer.cpp).
+// 1, the game's frames due by the performance counter in whole ms; 0 as classic has them, by
+// GetTickCount, which steps every 15.6 ms: HYPERION_FRAME_TIMING=0, for measuring against it. Only
+// when a frame runs changes, never what it does. With DLLs injected (HYPERION_DLLS) it is 0: the
+// replay harness's observer replaces GetTickCount with a clock of its own that runs the game as
+// fast as it can, and logs each frame from inside it (tools/replaytest/rt_observer.cpp).
 static int g_nFrameTiming = -1;
 static int g_nInjected = -1;
 
@@ -133,16 +133,17 @@ int PortFrameTiming(void)
   if (g_nInjected)
     return 0;
   if (g_nFrameTiming < 0) {
-    double d = 1.0;
-    PortSettingNumber("hyperion", "frameTiming", &d);
-    g_nFrameTiming = d == 0.0 ? 0 : 1;
+    char sz[8] = "";
+    GetEnvironmentVariableA("HYPERION_FRAME_TIMING", sz, sizeof sz);
+    g_nFrameTiming = strcmp(sz, "0") == 0 ? 0 : 1;
   }
   return g_nFrameTiming;
 }
 
-void PortFrameTimingSet(int nTiming)
+bool PortClockHarness(void)
 {
-  g_nFrameTiming = nTiming == 0 ? 0 : 1;
+  PortFrameTiming();
+  return g_nInjected != 0;
 }
 
 static ULONG RealTicks(void)
@@ -260,12 +261,21 @@ void PortClockRest(long lGameDueMs)
   static const char *const s_pszMargin = getenv("HYPERION_LOOP_MARGIN_US");
 #ifdef _WIN32
   const double dMargin = s_pszMargin != NULL ? atof(s_pszMargin) / 1e6 : RestMargin();
+#elif defined(__ANDROID__)
+  // On a battery the spinning costs more than the beat gains: a frame waits for the display's
+  // refresh there anyway. Longer slices too, each of which is a wake of the processor.
+  const double dMargin = s_pszMargin != NULL ? atof(s_pszMargin) / 1e6 : 0.0003;
 #else
   const double dMargin = s_pszMargin != NULL ? atof(s_pszMargin) / 1e6 : 0.002;
 #endif
   dRest -= dMargin;
-  if (dRest > 0.001)
-    dRest = 0.001;
+#ifdef __ANDROID__
+  const double dMost = 0.004;
+#else
+  const double dMost = 0.001;
+#endif
+  if (dRest > dMost)
+    dRest = dMost;
   if (dRest <= 0.0)
     return;
 #ifdef _WIN32
@@ -283,9 +293,12 @@ void PortClockRest(long lGameDueMs)
     RestLate(static_cast<double>(SDL_GetPerformanceCounter() - nFrom) / static_cast<double>(SDL_GetPerformanceFrequency()) -
              dRest);  // the timer's wake, not a message's
 #else
+#if !defined(__ANDROID__)
+  // Not on Android, where SDL's wait rounds what is left under 1 ms to nothing and spins
   if (dRest >= 0.001)
     SDL_WaitEventTimeout(NULL, 1);  // ended by an event
   else
+#endif
     SDL_DelayNS(static_cast<Uint64>(dRest * 1e9));  // a sleep: DelayPrecise spins its end
 #endif
 #else

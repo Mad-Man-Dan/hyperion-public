@@ -2271,11 +2271,12 @@ int __fastcall TrigOrderUnit(CUnit *pUnit, void *pCtx)
 
 // Hyperion: one unit given act_order's order toward x, y, as TrigOrderUnit gives each unit
 // the action sweeps, for the live channel and the cutscenes (port_trigrun.cpp): any unit type,
-// its own player as the group, every elevation.
+// its own player as the group (a slot past 11 tagged, as 13 to 26 are classic's group codes),
+// every elevation.
 int PortTrigOrderOne(CUnit *pUnit, int x, int y, int nOrder)
 {
   TrigOrderCtx ctx;
-  ctx.dwGroup = pUnit->bPlayer;
+  ctx.dwGroup = TrigSlotTag(pUnit->bPlayer);
   ctx.nUnitType = UNITCODE_AnyUnit;
   ctx.nHeightMask = 0;
   ctx.x = x;

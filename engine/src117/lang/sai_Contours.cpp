@@ -12,7 +12,9 @@
 #include "../h/CUnitBounds.h"       // pos_sort_ent_t, SearchFinder
 #include "../h/CUnitPathUtil.h"     // IsIntersectable
 #include "../gen/globals117.h"
+#include "../h/finderidx.h"  // Hyperion: FinderIdx, the finder's indices
 #include <vector>  // Hyperion: ContourEntries
+#include <algorithm>  // Hyperion: std::equal
 #include "../h/sai_ContoursCreate.h"  // Hyperion: g_nContourLists
 
 // Globals this TU reaches, dual-spelled, with one #ifdef per name rather than
@@ -44,10 +46,10 @@ extern pos_sort_ent_t g_pos_sort_y[POOL_FINDER_STORE];
 
 // CUnit +0x13C/+0x140 index g_pos_sort_x and +0x144/+0x148 index
 // g_pos_sort_y; still inside CUnit.h's `_unmapped_138`.
-#define BOUND_LEFT(u)   (*reinterpret_cast<int *>(&(u)->_unmapped_138[0x04]))
-#define BOUND_RIGHT(u)  (*reinterpret_cast<int *>(&(u)->_unmapped_138[0x08]))
-#define BOUND_TOP(u)    (*reinterpret_cast<int *>(&(u)->_unmapped_138[0x0C]))
-#define BOUND_BOTTOM(u) (*reinterpret_cast<int *>(&(u)->_unmapped_138[0x10]))
+#define BOUND_LEFT(u)   FinderIdx(u, 0)  // Hyperion: finderidx.h
+#define BOUND_RIGHT(u)  FinderIdx(u, 1)  // Hyperion: finderidx.h
+#define BOUND_TOP(u)    FinderIdx(u, 2)  // Hyperion: finderidx.h
+#define BOUND_BOTTOM(u) FinderIdx(u, 3)  // Hyperion: finderidx.h
 
 // The bodies, in oracle VA order.
 
@@ -254,7 +256,7 @@ struct contour_rows_t {
   std::vector<unsigned long long> cells;
   std::vector<int> endMax;    // the furthest nEnd of the contours of its row up to each
 };
-contour_rows_t s_contourRows[4];
+thread_local contour_rows_t s_contourRows[4];  // Hyperion: a thread's own, as searches run on several
 }
 
 static const int CONTOUR_CELL_SHIFT = 5;  // cells of 32 pixels
@@ -359,7 +361,7 @@ static bool ContourRowsWalk(contour_workspace_t *pWs, int k, int nFrom, int nLim
   // the span every kept contour's own meets, in cells
   const int nSpanLo = nEndMin < nStartMax ? nEndMin : nStartMax;
   const int nSpanHi = nEndMin < nStartMax ? nStartMax : nEndMin;
-  static std::vector<const contour_t *> s_rows, s_walk;
+  static thread_local std::vector<const contour_t *> s_rows, s_walk;
   s_rows.clear();
   const int r0 = ContourRowsAt(r, nFrom);
   const int nAbove = ContourRowsAt(r, nLim + 1);
@@ -525,7 +527,7 @@ static void ContourEntries(const short *pnOrigin, const short *pnEdge, int bY, i
   const bool bGrid = FinderMostAbs() + nOrigin + 2 <= (g_posShift == 16 ? 0x7FFF : 0x3FFFFFFF);
   out.clear();
   // the grid's answer, into a store kept from call to call: a unit has two entries
-  static std::vector<int> s_found;
+  static thread_local std::vector<int> s_found;
   if (s_found.size() < static_cast<size_t>(CUnit__nSorted))
     s_found.resize(CUnit__nSorted + 1024);
   if (bGrid && !g_bFinderSideCheck) {
@@ -566,6 +568,39 @@ static void ContourEntries(const short *pnOrigin, const short *pnEdge, int bY, i
     FinderSideDiffer("a contour walk's grid", static_cast<int>(out.size()));
 }
 
+// Hyperion: the four walks' entries of sub_488910 from one pass over the grid (FinderGridEdgesSet),
+// the same as ContourEntries gives each, when the grid serves and the check is off; false
+// otherwise, and each walk then calls ContourEntries. With the check on, the answers are
+// compared with FinderGridEdges' one query at a time, and the walks then check theirs.
+static bool ContourEntriesSet(const short *pnOrigin, const finder_edges_t *pQuery, std::vector<int> *pSet,
+                              int *pnSet)
+{
+  int nOrigin = 0;
+  for (int k = 0; k < 4; ++k)
+    nOrigin = (pnOrigin[k] < 0 ? -pnOrigin[k] : pnOrigin[k]) > nOrigin ? (pnOrigin[k] < 0 ? -pnOrigin[k] : pnOrigin[k]) : nOrigin;
+  if (FinderMostAbs() + nOrigin + 2 > (g_posShift == 16 ? 0x7FFF : 0x3FFFFFFF))
+    return false;
+  int *apOut[4];
+  for (int k = 0; k < 4; ++k) {
+    if (pSet[k].size() < static_cast<size_t>(CUnit__nSorted))
+      pSet[k].resize(CUnit__nSorted + 1024);
+    apOut[k] = pSet[k].data();
+  }
+  FinderGridEdgesSet(pQuery, 4, apOut, pnSet);
+  if (!g_bFinderSideCheck)
+    return true;
+  static thread_local std::vector<int> s_one;
+  if (s_one.size() < pSet[0].size())
+    s_one.resize(pSet[0].size());
+  for (int k = 0; k < 4; ++k) {
+    const finder_edges_t &e = pQuery[k];
+    const int n = FinderGridEdges(e.bY, e.bHigh, e.nFrom, e.nTo, e.nOtherLo, e.nOtherHi, s_one.data());
+    if (n != pnSet[k] || !std::equal(s_one.begin(), s_one.begin() + n, pSet[k].begin()))
+      FinderSideDiffer("a contour scan's grid set", n);
+  }
+  return false;
+}
+
 // Gather the units whose collision boxes border the scan box into the four
 // stores as one-contour edges, walking each bounds ordering outward from the
 // target. The unit being pathed is always kept; any other must intersect.
@@ -578,14 +613,32 @@ void contour_workspace_t::sub_488910()
   spos_t nLim;  // Hyperion: positions
   CUnit *pUnit;
   spos_t nSpan;
-  static std::vector<int> s_entries;
+  static thread_local std::vector<int> s_entries;
+  // the four walks' entries found at once where the grid gives them (ContourEntriesSet)
+  static thread_local std::vector<int> s_set[4];
+  int anSet[4] = {};
+  const spos_t anLim[4] = {static_cast<spos_t>(nTargetY - nOrigin[0]), static_cast<spos_t>(nEdge[2] - nOrigin[1] + 1),
+                           static_cast<spos_t>(nEdge[3] - nOrigin[2] + 1), static_cast<spos_t>(nTargetX - nOrigin[3])};
+  const finder_edges_t aQuery[4] = {
+      {1, 1, nEdge[1] - nOrigin[0] - 1, anLim[0] - 1, nEdge[0] - nOrigin[3], nEdge[2] - nOrigin[1]},
+      {0, 0, nTargetX - nOrigin[1], anLim[1], nEdge[1] - nOrigin[0], nEdge[3] - nOrigin[2]},
+      {1, 0, nTargetY - nOrigin[2], anLim[2], nEdge[0] - nOrigin[3], nEdge[2] - nOrigin[1]},
+      {0, 1, nEdge[0] - nOrigin[3] - 1, anLim[3] - 1, nEdge[1] - nOrigin[0], nEdge[3] - nOrigin[2]}};
+  const bool bSet = ContourEntriesSet(nOrigin, aQuery, s_set, anSet);
 
   nLim = nTargetY - nOrigin[0];
   pEnd = store0 + nStore[0];
-  ContourEntries(nOrigin, nEdge, 1, 1, nEdge[1] - nOrigin[0] - 1, nLim, false, nEdge[0] - nOrigin[3],
+  const int *pEntries = s_set[0].data();
+  int nEntries = anSet[0];
+  if (!bSet) {
+    ContourEntries(nOrigin, nEdge, 1, 1, nEdge[1] - nOrigin[0] - 1, nLim, false, nEdge[0] - nOrigin[3],
                  nEdge[2] - nOrigin[1], 1, 2, 3, 0, s_entries);
-  for (int i : s_entries)
+    pEntries = s_entries.data();
+    nEntries = static_cast<int>(s_entries.size());
+  }
+  for (int t = 0; t < nEntries; ++t)
   {
+    const int i = pEntries[t];
     const finder_side_t &side = FinderSideY(i);
     pUnit = bound_unit(g_pos_sort_y[i].dwUnitId);
     c.pt.x = PosS(g_pos_sort_y[i].nCoord);
@@ -609,10 +662,17 @@ void contour_workspace_t::sub_488910()
 
   nLim = nEdge[2] - nOrigin[1] + 1;
   pEnd = store1 + nStore[1];
-  ContourEntries(nOrigin, nEdge, 0, 0, nTargetX - nOrigin[1], nLim, true, nEdge[1] - nOrigin[0],
+  pEntries = s_set[1].data();
+  nEntries = anSet[1];
+  if (!bSet) {
+    ContourEntries(nOrigin, nEdge, 0, 0, nTargetX - nOrigin[1], nLim, true, nEdge[1] - nOrigin[0],
                  nEdge[3] - nOrigin[2], 2, 3, 0, 1, s_entries);
-  for (int i : s_entries)
+    pEntries = s_entries.data();
+    nEntries = static_cast<int>(s_entries.size());
+  }
+  for (int t = 0; t < nEntries; ++t)
   {
+    const int i = pEntries[t];
     const finder_side_t &side = FinderSideX(i);
     pUnit = bound_unit(g_pos_sort_x[i].dwUnitId);
     c.pt.x = PosS(g_pos_sort_x[i].nCoord);
@@ -636,10 +696,17 @@ void contour_workspace_t::sub_488910()
 
   nLim = nEdge[3] - nOrigin[2] + 1;
   pEnd = store2 + nStore[2];
-  ContourEntries(nOrigin, nEdge, 1, 0, nTargetY - nOrigin[2], nLim, true, nEdge[0] - nOrigin[3],
+  pEntries = s_set[2].data();
+  nEntries = anSet[2];
+  if (!bSet) {
+    ContourEntries(nOrigin, nEdge, 1, 0, nTargetY - nOrigin[2], nLim, true, nEdge[0] - nOrigin[3],
                  nEdge[2] - nOrigin[1], 1, 2, 3, 0, s_entries);
-  for (int i : s_entries)
+    pEntries = s_entries.data();
+    nEntries = static_cast<int>(s_entries.size());
+  }
+  for (int t = 0; t < nEntries; ++t)
   {
+    const int i = pEntries[t];
     const finder_side_t &side = FinderSideY(i);
     pUnit = bound_unit(g_pos_sort_y[i].dwUnitId);
     c.pt.x = PosS(g_pos_sort_y[i].nCoord);
@@ -663,10 +730,17 @@ void contour_workspace_t::sub_488910()
 
   nLim = nTargetX - nOrigin[3];
   pEnd = store3 + nStore[3];
-  ContourEntries(nOrigin, nEdge, 0, 1, nEdge[0] - nOrigin[3] - 1, nLim, false, nEdge[1] - nOrigin[0],
+  pEntries = s_set[3].data();
+  nEntries = anSet[3];
+  if (!bSet) {
+    ContourEntries(nOrigin, nEdge, 0, 1, nEdge[0] - nOrigin[3] - 1, nLim, false, nEdge[1] - nOrigin[0],
                  nEdge[3] - nOrigin[2], 2, 3, 0, 1, s_entries);
-  for (int i : s_entries)
+    pEntries = s_entries.data();
+    nEntries = static_cast<int>(s_entries.size());
+  }
+  for (int t = 0; t < nEntries; ++t)
   {
+    const int i = pEntries[t];
     const finder_side_t &side = FinderSideX(i);
     pUnit = bound_unit(g_pos_sort_x[i].dwUnitId);
     c.pt.x = PosS(g_pos_sort_x[i].nCoord);

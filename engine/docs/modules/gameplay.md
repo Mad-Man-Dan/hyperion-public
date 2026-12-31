@@ -55,8 +55,17 @@ a replay carry (`src117/h/hxsim.h`).
 | `../../src117/port/gameplay/port_cutscene.cpp`, `port_cutscene.h` | cutscenes scripted over the live channel: steps run in turn on the motion's clock, moving the camera, the zoom, the picture and units (through `port_trigrun.cpp`); the player's input is held while one plays, and Escape ends it | `PortCutscenePlay`, `PortCutsceneTick`, `PortCutsceneAim`, `PortCutsceneStop` |
 | `../../src117/port/gameplay/port_trainer.cpp`, `port_trainer.h` | a session's lines, the playhead, the seeks, the figures a game second, the marks, the state checks and the saved `.hxtrain` | `PortTrainerGameStart`, `PortTrainerFeed`, `PortTrainerCommand`, `PortTrainerFrameEnd`, `PortTrainerRetry`, `PortTrainerBranch`, `PortTrainerScrub`, `PortTrainerGoOn`, `PortTrainerLeave`, `PortTrainerFromMenus` |
 | `../../src117/port/gameplay/port_trainerview.cpp` | the trainer's screen: the playing strip, the Tape, the sheet and the lane figures | `PortTrainerViewShown`, `PortTrainerViewKeyAs`, `PortTrainerViewTape`; a layer over the game (`render.md`) |
-| `../../src117/port/gameplay/port_hotkeys.cpp` | the profile's `hotkeys.json`: the command card's keys, the accelerator commands, the control group keys | `PortHotkeysLoad`, `PortCardKey`, `PortCardTooltip`, `PortCardLayout`, `PortAccelRemap`, `PortKeyGroup` |
-| `../../src117/port/gameplay/port_keys.cpp` | Hyperion's own function keys (art, view, zoom, follow, replay TV, the debug overlay) | `PortHotkey`, `PortHotkeySet`, `PortHotkeyFree`, `PortHotkeyPressed`, `PortHotkeyName` |
+| `../../src117/port/gameplay/port_groupattack.cpp`, `port_groupattack.h` | the group attack: its command, the lists of targets, each unit's choice from its list, the save and the hash | `send_net_cmd_GroupAttack`, `recv_net_cmd_GroupAttack`, `GroupAttackFrame`, `GroupAttackCommand`, `GroupAttackHolds` |
+| `../../src117/port/gameplay/port_controls.cpp` | the player's scheme: every action's keys, the ready-made schemes, the profile's `hotkeys.json`, the keys in a game, the command buttons' keys over every card | `PortControls`, `PortControlsReady`, `PortControlsSet`, `PortControlsMsg`, `PortControlsScroll`, `PortCardKeys`, `PortCards` |
+| `../../src117/port/gameplay/port_pad.cpp`, `port_pad.h` | a controller: the player's scheme and its file, the ready-made ones, the buttons' rules, the sticks, what each press does | `PortPadScheme`, `PortPadReady`, `PortPadSet`, `PortPadStep`, `PortPadMsg`, `PortPadPan` |
+| `../../src117/port/gameplay/port_padview.cpp` | what a controller shows over a game: the wheel of orders, the lit command button, the sweep's ring, the list of the buttons | a layer over the game (`render.md`) |
+| `../../src117/port/gameplay/port_touch.cpp`, `port_touch.h` | fingers on the main screen: what is a tap, a drag or two fingers, and the tiles' presses | `PortTouchEvent`, `PortTouchStep`, `Tap`, `Press`, `Lay` |
+| `../../src117/port/gameplay/port_touchset.cpp`, `port_touchset.h` | the four ways to play, what each touch does, the feel, the saved setups and their codes, `touch.json` | `PortTouchNow`, `PortTouchSave`, `PortTouchLayoutNow`, `PortTouchCode`, `PortTouchFromCode` |
+| `../../src117/port/gameplay/port_touchlay.cpp`, `port_touchlay.h` | the touch HUD's layout: its parts, their places and sizes, the ready-made ones, and the HUD design made from it | `PortTouchReady`, `PortTouchPlate`, `PortTouchCell`, `PortTouchCovers`, `PortTouchHudText` |
+| `../../src117/port/gameplay/port_ways.cpp`, `port_ways.h` | the lines of rally points and patrols (`render.md`, "Rally points and patrols") | `PortWaysDraw`, `PortWaysOnMinimap` |
+| `../../src117/port/gameplay/port_touchdraw.cpp`, `port_touchdraw.h` | what is on its plates, in a game and in Settings' picture | `PortTouchPaint` |
+| `../../src117/port/gameplay/port_hotkeys.cpp` | the command card's keys and classic's accelerators as the scheme has them | `PortHotkeysLoad`, `PortCardKey`, `PortCardTooltip`, `PortAccelRemap` |
+| `../../src117/port/gameplay/port_keys.cpp` | the keys of Hyperion's own functions, read from the scheme | `PortHotkey`, `PortHotkeyHeld`, `PortHotkeyName` |
 | `../../src117/port/loop/port_pools.cpp`, `../../src117/h/poollimits.h` | the pool sizes and the position width for the game being played | `PoolsForGame`, `PoolsWideIds`, `g_pools`, `g_posShift` |
 
 Three files sit beside these but belong elsewhere: `port_veclen.cpp`, the simulation's integer
@@ -234,6 +243,132 @@ A game with any level but Classic plays by Hyperion's rules with the option
 (`HXAI`) through `AiProfilesSave`, so the game plays back and loads as it was played.
 `hyperion_ai.log` names the levels each game ran with.
 
+### Hyperion AI's command seats
+
+Hyperion AI is a level of its own (`AI_LEVEL_HYPERION`, the letter `h`), and a slot at it is a
+command seat (`h/hxseat.h`): a computer's slot with none of classic's AI, played by commands
+as a person's is. `PlayerTypeClassicAi` is false for it where a new unit is given its AI record
+(`CUnitInit.cpp`, `register_unit_for_ai`), where a unit's guard order chooses the computer's
+(`DispatchGuard`) and where a unit changes hands (`GiveToPlayer`); `AiMeleeScript` starts no
+script for it and `AiModeKeeps` keeps the computer's sweeps off its units. So its units stand
+and answer as a person's do. A game with a seat plays by Hyperion's rules with the option
+`HX_OPT_SEATS`, and `AiForGame` fills `g_hxSeat` from the levels, which the replay and the save
+already hold.
+
+The seat's thinking is `port/ai/port_hxai.cpp`. After a game frame `HxAiFrameEnd` makes an
+observation for each seat due, every 8 frames with the seats staggered by slot: a copy, made on
+the game's thread, of its units, its minerals, gas and supply, and the mineral fields it sees.
+One think job a seat is posted to the worker pool, and a job reads its seat's observation and
+memory and nothing of the game; it works in whole numbers and is bounded by counts, never by
+the clock. Four frames later `HxAiFeed`, beside the trainer's feed, joins the jobs and gives
+each seat's commands in slot order through `net_process_game_turn` with the seat's slot the
+active player, as a replay's turn is given. What a job reads is fixed at one frame and its
+answer is given at a fixed frame in a fixed order, so the game is the same on any number of
+threads.
+
+The commands are recorded under the source byte `0x80 | slot` (`SeatSource`), which the
+replay's turn loop and the trainer's feed map back to the slot (`SeatOfSource`), so a seat
+past slot 7 records and plays back. Such a seat selects in a row of its own (`SelectionRows`,
+`g_ppSeatSelected` in `port_selwide.cpp`); the rows exist in a game with the wide selection
+and the option, a seat past slot 7 can do nothing in a game without them, and it has no
+groups. A replay of a game a person played plays the seats from their commands and none of
+their thinking runs. A benchmark's or a watched game's replay is played back as it is made and
+holds no commands, so there the seats think.
+
+The seat's mind is `port/ai/port_hxai_think.cpp`, its world and observations
+`port_hxai_world.cpp` and its commands `port_hxai_cmd.h`. As the first frame ends `WorldMake`
+copies what every thought reads: each type's costs, supply, life, damage a second, range, size
+and requirements (`TTRequirements`), and the map's bases, each group of minerals and geysers
+with a place for its depot. An observation holds the seat's own units, without turrets, nukes,
+interceptors and scarabs, which a person does not select; the other players' units its sight
+shows, an ally's buildings alone, a burrowed one only when detected and a cloaked one
+undetected marked so; the resources
+it sees; the tiles in its sight, read from the fog as the player's screen shows it
+(`VisionHxTileSeen`'s test, on the fog itself, whose stamps the game's thread makes before
+the observations); each player's relation to it; its tech and upgrades; and the allied
+seats' posts. The seats due at a frame are observed together on the threads: each player's
+units walked once for all of them (`ObserveSeen`), then each seat's resources and its sight in
+bands of rows (`ObservePart`). The world also holds the game's area number of each 4 by 4 tile cell, so a
+thought knows which bases are on ground its army cannot walk to. A thought asks for a
+building's place and the game's thread answers before the next thought (`AnswerPlaces`,
+through `mtx_query_place_bldg`), since the query writes the game's scratch; a type with no
+place is asked again a second later.
+
+A thought surveys, then chooses its strategy, defends, works the economy, produces, builds,
+moves its army, controls units and scouts. A style (`hxai::Style`, `AiStyle` from
+`AI_STYLE_BALANCED`) sets the worker targets, when it expands and how far, the army's size by
+the minute, when it attacks and falls back, the defences a base, its highest tier, its share of
+air, raids, all-in and waves. Adaptive chooses from what it has scouted and keeps a style two
+minutes at least; a Rush that has not ended the game by ten minutes plays on as Balanced. An
+expansion due keeps its money from the army until it is placed; it goes to the nearest free
+base on the main's ground, and a base with no place for its depot is left for three minutes.
+Buildings go beside the main
+until it has no room, then beside the other bases in turn; a zerg's nearer its hatchery, on
+the creep, and a protoss's by its pylons, the next pylon when one has no room and a pylon more
+after four misses. Pylons stand apart with room between them, and builders of add-ons keep the
+add-on's tiles free. In a StarCraft game each unit of the expansion's in a mix is replaced by one
+of the original's (`WithoutExpansion`). Defences go by its base nearest the enemy, a zerg's by a finished
+hatchery. A zerg adds a hatchery while minerals pile up with no larva, at a free base after
+fourteen minutes. Refineries go on the geysers of the
+bases it holds, which the world remembers out of sight. Gas workers leave a refinery when
+nothing the seat makes or has still to reach costs gas, or while it holds for the first waves
+with gas piling up, and minerals piling up beside a mix it
+cannot pay for go to the race's unit that costs none. The army is up to three squads: the
+main one, a second front split from a main one of 24 or more, and raiders at the workers. A
+squad gathers, advances together by the game's paths with those far ahead waiting for the rest,
+forms a concave near the target (melee in front, ranged behind, siege and support last, in
+groups of six), engages, falls back when the fight turns, and defends. A main squad of 20 or
+more setting out for a known enemy on the same ground makes a pincer: a third of it goes round
+by a flank point sixteen or eleven tiles to a side of the target, and the rest hold their line
+short of the target until the flank is there or a minute has passed. While the main squad is
+out, new units wait at the rally and join it as a group. Waves grow two supply a minute. Allied
+seats post where they attack and where they need help on a
+board each reads at its next thought. Unit control sieges and unsieges tanks, burrows lurkers,
+stims, builds interceptors and scarabs and joins templar into archons. A terran puts four of
+its infantry nearby in each bunker that is done and has two workers repair a hurt one while the
+enemy is at its bases. A threat at home worth under a quarter of an army that is out is met by
+the new units, and the army goes on. An order goes only to the units not already on it to
+about the same place nor fighting on the way, and a gathering army's to those not yet standing
+in the space its size takes at the rally: the order again would only have the game find their
+paths anew.
+
+The memory keeps the enemy's buildings until their place is in sight and they are not there,
+and when each base and each cell was last seen; the hunt for the last buildings goes to the
+bases and cells unseen longest and gives up a place it cannot reach for three minutes. An army
+three times what it guesses the enemy has sweeps instead, in groups of twelve sent to as many of
+those places twelve tiles apart, and a hunt turns to a building as soon as it knows of one. On a
+map with bases on other ground the seat keeps a few flyers that hit the ground from ten
+minutes on, and more once it knows of a building there, and the rest of its army stops at 176
+supply to leave them room, unless gas has been short for two minutes. It guesses the enemy's army from the most it has seen and what a
+player of its race adds a minute, and puts the army before workers and raises defences when
+the guess is the stronger. From four to fourteen minutes, while the guess two minutes on
+outweighs twice its army, it holds: no expansion while its bases have minerals but its second
+once the first is full of workers, and no research or new tech but with 200 gas or more banked.
+Adaptive's Raider, for an army ahead, is judged against the guess. With no enemy building known an army goes to the nearest start not
+yet looked at, and a start where it sees an ally's depot counts as looked at. A thought finds
+its units by id, and the enemy's worth near a place, through indexes it makes once, so its
+work grows with its army and not with the army's square.
+
+Every command costs an action, a selection too, from a bucket filled at the seat's actions a
+minute: 600, or `HYPERION_HXAI_APM`. The selection carries over between thoughts as a person's
+does, and only own units a person could click are selected. `--ai-levels h:<style>` gives a
+seat a style (`adaptive`, `balanced`, `rush`, `turtle`, `boom`, `tech`, `air`, `swarm`,
+`raider`) or an extreme of one: `fortress` (Turtle's, eight defences a base and out only near
+a full supply), `horde` (Swarm's, its first units only, attacking from eight supply), `greed`
+(Boom's, a base from ten supply and ten bases) and `armada` (Air's, all flyers). An extreme
+takes its family's openings, mix and timings (`Family`). The seats' work on the game's thread
+counts in the benchmark's `ai` part.
+
+The menus do not offer it (`LevelNames` stops before it); `--ai-levels` reaches it.
+`hyperion_hxai.log` names each game's seats and has a line a seat each minute: its style and
+tier, money, supply, workers, bases, its army's size and worth beside the enemy's it has seen,
+the threat at its bases, its squads, attacks, pincers and lost fights, actions a minute, what
+it waits for, the army it ordered and why the first of its mix was not made, its placements,
+its buildings and its thoughts' time. For the lab it also has each
+player's units left at fifty minutes, each seat's view of the bases, and the placement test's
+answers by type at fifteen and fifty minutes. `ai/tools/seatlab.py` plays seats against the
+classic levels in the lab and writes the tally to the private `ai/reports/`.
+
 ### Handicaps
 
 Handicaps bring StarCraft II's lobby option: a player
@@ -314,7 +449,7 @@ the set-up's Mutators tab (`front-end.md`, "The Mutators tab").
 | Fog of war | Normal, Explored, None | Normal | the map's tiles as the map loads (`MutatorsMapLoaded`) and after each refresh of the players' sight (`MutatorsVisionRefresh`, `gameloop.cpp`) |
 | Build time | ×0.25, ×0.5, ×0.75, ×1 | ×1 | the units' and buildings', upgrades' and techs' time tables as the map loads (`MutatorsMapLoaded`) |
 | Tech and upgrades | Normal, Researched, No upgrades, No research | Normal | Researched: the players' tech and upgrades as the map loads; the other two: `UpgradeAllowed` and `ResearchAllowed` (`Allowed.cpp`): `MutatorUpgradesForbidden`, `MutatorResearchForbidden` |
-| Rich resources | Off, Past the naturals, Outside a radius, Farthest only, Every base; a distance of 32, 48, 64 or 80 tiles or a quarter, third or half of the map; a chance of 25, 50, 75 or 100% | Off | the read and roll as the map loads (`RichBasesMapLoaded`, below); a harvest (`CUnit::GetHarvest`): `MutatorTrip`; a load taken (`SetHarvestInventory`): `MutatorCarry`; a unit's name (`CUnit::GetName`): `MutatorRichName` |
+| Rich resources | Off, Starting bases, Past the naturals, Outside a radius, Farthest only, Everywhere; a distance of 32, 48, 64 or 80 tiles or a quarter, third or half of the map; a chance of 25, 50, 75 or 100% | Off | the read and roll as the map loads (`RichBasesMapLoaded`, below); a harvest (`CUnit::GetHarvest`): `MutatorTrip`; a load taken (`SetHarvestInventory`): `MutatorCarry`; a unit's name (`CUnit::GetName`): `MutatorRichName` |
 
 The unit limit is held with the mutators (`MutatorSet::nUnits`, the record's sixteenth value).
 The set-up does not ask for it (the user, 2026-11-09: "leave to max", "remove that question as it
@@ -368,7 +503,7 @@ start.
 
 The presets are the design's (`lobby.js`'s `PRESETS`): Standard, Plenty (fields and geysers
 ×2; called Rich before rich bases, and `--mutators rich` still names it), Gold Rush (×4, 1,000 /
-500 to start, and every base rich), Infinite (both endless) and Quick Start (1,000 / 500 and a
+500 to start, and rich everywhere), Infinite (both endless) and Quick Start (1,000 / 500 and a
 cap of 400); Custom is any other set. `MutatorsChoose` keeps the set in the session's
 `mut`, from the skirmish set-up (`PortLaunchSkirmishChoices`) and `--mutators`
 (`MutatorsChooseList`, a preset's name or values by name). A room's match carries the host's in
@@ -411,7 +546,8 @@ maths so every machine reads the same:
    the computer's scratch.
 4. Each start's natural is its nearest other base with a line within 60 tiles on foot that is
    nearer it than any other start (by air from an island start). Every base that is no main
-   and no natural is a candidate; mains and naturals turn rich only with Every base.
+   and no natural is a candidate; mains and naturals turn rich only with Everywhere, and the
+   mains of the starts played with Starting bases.
 
 Which candidates may turn rich is the choice: Past the naturals, every one; Outside a radius,
 those at least the distance from every start in a straight line (32, 48, 64 or 80 tiles, or a
@@ -430,7 +566,8 @@ every start, should be fair game; 0.6.22 and before left such a base plain). Wit
 (the default) the set farthest out turns rich when the roll gave none. The roll is a hash of the game's seed
 (`net_get_fixed_seed`, which every seat of a room shares) and the set, never the game's own
 random numbers; Same every game (`richseed=map`) hashes the map's resources in its place.
-Every base marks every field and geyser rich with no read. The game's first frame says what
+Everywhere marks every field and geyser rich with no read. Starting bases (`rich=starts`) marks every
+played start's own, with no roll; an empty start stays plain. The game's first frame says what
 came of it on the message line, "Rich resources: 2 bases turned rich." or why none did ("No base is
 48 tiles or more from every start."), unless the set's Announce at the start is off
 (`MUTATOR_RICH_QUIET`, `announce=off`; the user, 2026-10-26, "so the user or host has option to
@@ -541,26 +678,146 @@ Ctrl+T takes over a watched line. Paused, the Tape is up and the keys take no mo
 
 ### Hotkeys and keys
 
-`port_hotkeys.cpp` reads the profile's `hotkeys.json` as a game starts (`PortHotkeysLoad`,
-from the game loop), in three parts. K1 is the command card: a button's key is the profile's
-own for that `stat_txt` string, or with the Grid layout the key of the button's place on the
-card (`Q W E / A S D / Z X C`), or 1.17's first character; `PortCardTooltip` moves the
-highlight when the key is not the string's own. K2 is the accelerator commands by name:
-`accel_apply_profile` in `event_Win.cpp` rebuilds 1.17's three tables through
-`PortAccelRemap`, keeping 1.17's entries for every command the profile does not bind. K3 is
-the keys 1.17 compares in its own code, so far the ten control group keys through
-`PortKeyGroup`.
+What each key does in a game is the player's scheme, `PortControls` in `port_controls.cpp`: one list of
+actions (`PORT_ACT_*`, `kActs`), each with any number of keys (Settings shows two), the command buttons'
+layout, and the commands given a key of their own. There are three ready-made ones
+(`PortControlsReady`): Classic, the default, whose keys are classic's; Grid, with the command buttons
+on `Q W E / A S D / Z X C`; and Map on W A S D, with the command buttons on `R T Y / F G H / V B N`, the
+idle worker on Q, the army on E, everything on screen on Ctrl+A and Shift to scroll faster.
+Hyperion's own keys (art, view, zoom, following, replay TV, the debug overlay, and those of its
+selection, `hud.md`) are actions in the same list.
 
-`port_keys.cpp` is separate: Hyperion's own function keys, kept as numbers in the `hyperion`
-section of `settings.json` with `PORT_KEY_CTRL`, `_SHIFT` and `_ALT` folded in above the
-virtual key. Only the keys 1.17 leaves free can be taken, which `PortHotkeyFree` holds to F5 to
-F9, F11, F12 and Tab (not Alt+Tab). Four of them belong to Hyperion's selection
-(`hud.md`) and are rows of Settings' Hotkeys tab with the source "Hyperion": the next subgroup
-(Tab, with Shift the one before), the minimap's terrain (Ctrl+Tab), the idle worker (Shift+F11)
-and the army (Shift+F12). `event_Win.cpp` takes them before 1.17's keys, not while a message is
-typed and not again while a key is held. The subgroup key acts only under Hyperion's selection;
-there 1.17's own Tab toggle of the terrain is off, and in a classic game Tab toggles the terrain
-as in 1.17.
+- **A key in a game.** `WndProc` hands every key to `PortControlsMsg`. A key that does what it does in
+  classic goes on to classic's own code. Any other is done there, with the character it types taken too.
+  A key of classic's whose action has others now does nothing. While a dialog or the chat line is open,
+  letters type, and only keys that make no character are taken.
+- **Scrolling.** `scroll_get_shift` adds `PortControlsScroll`, the keys held, to classic's arrows, and
+  `PortControlsFast` doubles the step while Shift is held.
+- **Command buttons.** `PortCardKeys::Key` gives a button's key: the player's own for that command, else
+  its place's, else classic's letter. A command whose letter moves the map gets another, worked out over
+  every card in the game (`PortCardsRead`, `PortCardFreeKey`) so that no card has a letter twice; Attack
+  is placed first. The Grid's buttons go to `R T Y / F G H / V B N` while W A S D moves the map. A replay's buttons
+  keep their letters. `PortCardTooltip` names the key when it is not the string's own.
+- **Classic's accelerators.** `accel_apply_profile` in `event_Win.cpp` builds classic's three tables again
+  without the entries the player changed (`PortAccelRemap`).
+- **The file.** `PortControlsSet` writes the profile's `hotkeys.json` whole: the scheme, and the actions
+  that differ from it. A file from before `binds` is read as it was meant, and so are the keys
+  `settings.json` once held.
+
+`port_hotkeys.cpp` and `port_keys.cpp` are views of the scheme for the code that asks for a button's key
+or for the key of one of Hyperion's functions. The tab that edits it is `port_front_controls.cpp`
+(`front-end.md`). The subgroup key acts only under Hyperion's selection; there classic's own Tab toggle
+of the terrain is off, and in a classic game Tab toggles the terrain.
+
+### Controllers
+
+`port_pad.cpp` plays with a controller, SDL's gamepads. It moves the window's own pointer and presses the
+mouse's buttons, and does the rest by the keyboard's actions (`PortControlsDo`) and the command card's
+buttons (`PortHudPress`), so the menus, the dialogs and every HUD work with it and a game records the
+commands it always did. Plugging one in is enough; there is no setting to turn it on.
+
+- **A step.** `Pump` (`port_winmsg.cpp`) calls `PortPadStep` each time it takes the window's input, which
+  may be while a game frame runs on another thread. So a step reads the buttons and moves the pointer,
+  and what a press does is posted as `PORT_PAD_MSG` and done by `PortPadMsg` with the window's other
+  messages, in their order. Only a step at rest (`bRest`) looks at the units.
+- **The rules.** `PortPadScheme::rules`: a button, pressed, held or pressed twice, alone or while another
+  is held, and an action (`PAD_ACT_*`, `kActs`). A press acts at once unless the button also has a job
+  held or is held for others; then it acts on the release, or, when its job is a drag such as a box, as soon
+  as the pointer or the map moves (`DragBegins`), from where the pointer was at the press. Start held for a second always opens the menu.
+  Hyperion's own menus take the buttons first (`PortFrontPadButton`; `front-end.md`, "A controller in the
+  menus"). Elsewhere outside a game's keys (`EventKeysFree`: a dialog, the chat line) they are fixed: the
+  bottom one is the left button, the right one and Start are Escape, the d-pad the arrow keys, the right
+  stick the wheel.
+- **The sticks.** The pointer goes slowly and then fast once its stick has been right out for 0.4 s, slows
+  over a unit and goes to one it is let go near (`PortHudUnitNear`: only units the player sees). A stick
+  that moves the map moves it as far as it is pushed, at any zoom: `PortPadPan`, asked by
+  `scroll_update` and, while a frame is on another thread, by `PortViewTickScrollStep`.
+- **Orders.** "Send them" is the right button, or the left while an order waits for its place, since the
+  right would drop it. The wheel (`PortPadRing`) has the card's buttons round the pointer by their places;
+  the order picked is given where the wheel was opened, and a builder's page keeps it open. While its button
+  is held the button that selects (`GiveButton`, its picture on the order picked) gives the order and the
+  wheel stays for more; letting go then only closes it. A building to place moves the wheel aside until it
+  stands or is dropped. An order that asks for its place leaves the card only Cancel for a moment, so the
+  wheel goes on showing the card from before it (`RingKept`). A button of the
+  card acts a frame or more after its press, so the place an order takes is given once it asks (`g_fAimUntil`).
+- **The ready-made schemes.** One job a button, the default; Order panel, with a light on the card that the
+  d-pad moves; Like a mouse. The profile's `controller.json` keeps the scheme, the sticks, the feel, and
+  the buttons when any differ. `port_front_pad.cpp` edits it (`front-end.md`).
+- **Letters and places.** SDL names a controller's buttons by their places, but on Android by the letters
+  on them, so the Thor's A, at the right, is `PAD_SOUTH`. With Nintendo's names chosen `PortPadPlace` gives a
+  button's place, for its name and the drawn controller; the menus go by the letter on every controller.
+- **Tests.** The live channel's `pad` sets a controller's state (`tools.md`); a background window takes it
+  with `HYPERION_TEST_MOUSE=1`, and a hidden one.
+- **The menus' buttons** (`PortPadMenus`, `menus` in `controller.json`) are the player's to set: which button
+  presses, goes back, is the gold button and so on. `PortPadMenuButton` gives the button that does the work of
+  the one a menu asks for, and the icons follow it. Off, the pointer, A and B are left.
+
+### Touch
+
+A finger that comes down on the map, clear of the HUD, or on one of the touch HUD's tiles is the game's own
+(`port_touch.cpp`); on another HUD, in a dialog and in the menus it stays the mouse SDL makes of it.
+
+**The ways to play** (`port_touchset.h`, `PortTouchSet`) are four, and each touch of one can be set to do something
+else (`PortTouchChoices`):
+
+| Way | A drag | Press and hold |
+|---|---|---|
+| `map`, what a player starts with | moves the map | then a drag draws a box |
+| `box` | draws a box | then a drag moves the map |
+| `wheel` | moves the map | the order wheel round the finger (`PortPadRingTouch`) |
+| `tools` | what the tool chosen does | then a drag moves the map |
+
+- **A tap** on the player's own unit or building selects it, found within 3 mm (`PortHudTouched`) and selected
+  itself, not by a click where it stands, which may find what is drawn over it; a second tap takes all of its
+  type on the screen. Anywhere else it sends what is selected, as the right button does; with nothing of the
+  player's selected it selects what is there. While an order is aimed the tap is the place.
+  Workers tapping a gas building are sent into it, and units tapping a bunker or a transport with room for one of
+  them (`PortHudTarget::bInto`): it is then found before the units round it. With no room it is selected.
+- **Moving the map**: the map point under the fingers is held there (`PortViewGrip`, `PortViewGripMove`, the
+  wheel's anchor); two fingers zoom it too.
+- **Placing a building**: it goes with the finger, its middle under it, and stays where that lifts, until Yes, which
+  stands under it with Cancel; with "Ask before a building is placed" off it is put down as the finger lifts. While the
+  finger is down a box above it, or beside it near the top edge, shows the ground it covers and says whether the
+  building fits (`PortTouchLensAt`, `PortTouchPaintLens`, `PortPresentLens`). A finger may also pull a building off its
+  button onto the map. `placebox.cpp`'s `PlaceboxNow` gives the building's box and `PlaceboxTake` builds it.
+- **The tools** Choose, Move, Attack and Look are buttons, one lit at a time.
+- **The feel** (`kPortTouchFeels`): how long a hold and a second tap may take, how far the map goes, a tap's reach, the
+  slip before a drag, and how far above the finger it aims, which a ring shows.
+
+**The touch HUD.** On a device, while fingers play, the game wears the player's own layout in place of the HUD
+design (`PortTouchHudOn`, `port_touchlay.cpp`): the minimap, orders, chosen units, portrait, control groups,
+resources, clock, prompt and action buttons, each a plate that can be moved, sized, shaped and left out. A place is
+in millimetres from the nearest edge, so it keeps its size on any screen, and a layout is kept for a wide screen and
+another for one near square. The plates are a generated HUD design (`PortTouchHudText`, written to `cache\` in the
+data folder, two names in turn so a change is another file); what is on them is drawn by `PortTouchPaint`
+(`port_touchdraw.cpp`), which Settings' picture shares. Three layouts are ready-made (`PortTouchReady`: Standard, Pods,
+Few parts), packed for the screen and the frames when they are worn. A controller's or a mouse's button brings the HUD
+design back, and a lower screen in use keeps it. Beside another HUD, as on a PC with a touchscreen, the same tiles are
+four buttons at the lower left and five groups at the upper right (`LayBeside`), and give way to its panels.
+
+- **An order's price** stands under its icon, minerals and gas or a spell's energy, what the player is short of in red
+  (`PortHudPrices`; `StatcmdCosts` reads it, which the tooltip shares). The lower screen's orders show the same.
+- **A tile** is a part's button: an order, a kind of the chosen units (once for its orders, twice for it alone), a
+  group (a hold makes it), the key that turns groups 1 to 5 to 6 to 0, Clear or Cancel, Yes.
+- **Attack Box**, one of the ready-made layouts' four buttons, is the PC's group attack: the next drag draws its red
+  box, whatever the `groupAttack` setting, which is the mouse's (`GroupAttackPress`). In a game by the classic rules
+  they go to the box's middle and fight there. A box that selects is a hold and a drag, or a button set to Draw a box.
+- **A grey order** pressed shows its name and what it needs, in classic's words (`PortHudNeeds`,
+  `PortTouchPaintNeeds`), while the finger is on it and 2.5 seconds after, and orders nothing. The lower screen does the same.
+- **Rally and Patrol** can be pulled off their buttons onto the map, as a building can: the line follows the finger
+  (`PortTouchCarries`) and the order is given where it is let go, or called off over the HUD. With a building chosen a
+  tap on the map only selects (`PortHudCanGo`): by touch a rally point is set by its own button alone.
+- **A button** does any action a controller's can. One that needs a place takes the next touch on the map; it works
+  once, while it is held, or until it is tapped again (`TOUCH_WORKS_*`). Queue holds Shift.
+- While fingers play (`PortTouchOn`) no pointer is drawn and the screen's edge does not scroll. A finger lifted from
+  the HUD leaves the pointer at the map's middle, so no tooltip stays.
+- The events are kept as they come and gone through at rest, as the window is also pumped while a game frame runs
+  on another thread.
+
+`touch.json` in the profile keeps the controls, the two layouts, the screens they were seen on and the saved setups.
+A setup's code is `HYT1-` and its text in base64 (`PortTouchCode`); one read is checked and made anew
+(`PortTouchFromCode`), so a code can hold nothing but a setup. The live channel's `touch` puts a test's fingers on a
+hidden window (`tools.md`); `HYPERION_TOUCH_MM` gives a computer's window its pixels a millimetre.
 
 ### The score
 
@@ -625,6 +882,161 @@ replay and the save:
   where every slot is at 100% records neither and plays 1.17's maximums.
 - Mutators: the option `HX_OPT_MUTATORS`, with the game's set recorded. A game with
   1.17's values records neither.
+- Formations: the option `HX_OPT_FORMATIONS` (`port_formations.cpp`).
+  Every new game of more than 8 players takes it; a smaller game takes it when the set-up's
+  Movement chose it (Formations, or Pathing and formations; a room's is the host's, sent to every
+  seat as the match's and the launch's `movement`, bit 2, `FormationsChooseNet`), or for a
+  launch with no set-up, `--formations on`, `HYPERION_FORMATIONS=1` or the `formations`
+  setting, which is also where the Movement pulldown starts.
+  A group's move, attack on the ground, attack-move or patrol to a point then gives each unit a
+  slot of a block at the point, in place of classic's one point for a group wider than 192
+  pixels. The ground block is laid out on the ground its units can reach, so a cliff or a wall
+  reshapes it; the flyers' block is clipped to the map (`CUnit::sub_49C5A0`). Each faster unit
+  of a block is held to its slowest unit's top speed while its order is still the command's
+  (`g_unitPace`, applied in `CFlingy::SetSpeed`; hashed, kept by snapshots and saved in HXST),
+  so the group arrives together; one whose way to its slot trails the slowest unit's by more
+  than 48 pixels takes its own speed until it is back (`g_unitPaceRec`, kept likewise). Units
+  keep classic's paths, except in a game that also has Hyperion's pathing (below).
+- A formed group's one route: the option `HX_OPT_FORMATION_WAY`, which a new game with formations
+  and Hyperion's pathing takes. A formed command to a point that is not queued searches the
+  regions once, from the ground block's middle unit to the point, and from the point to each
+  slot's region off that chain (`FormationsRoute`); while a unit's order is the command's and its
+  move target its slot, its own region search from a region on the route, or beside one, is
+  answered by the route to its slot's region (`FormationsAreaChain`, in `sub_491300`), so the
+  block walks one way and searches about a quarter as often. The routes (`g_wayRing`) and each
+  unit's (`g_unitWay`) are hashed, kept by snapshots and saved in HXST.
+- The movement walk in cells: the option `HX_OPT_CELLS` (`port_cells.cpp`, `h/cells.h`,
+  `docs/overhaul/cells.md`). A new single-player game with Hyperion's pathing takes it when it
+  is past classic's limits, more than eight players or a map past 256 tiles a side, which is
+  where one thread's walk falls behind (`CellsChosenThisGame`). `HYPERION_CELLS=1` or `0` says
+  so for any game, then `--pathing cells` (`hyperion` for none), then the `cells` setting; a
+  run under the replay harness has cells only when asked. The map is cut
+  into cells of 512 pixels, four colours, and `CellsWalk` (from `CUnit::EntityUpdate`) steps
+  the units a colour at a time, the cells of one colour on the worker threads, then does what
+  the steps put off (the finder's orderings, draw rows, animations, path nodes, sight) and
+  steps the tail: the units too large or too fast for a cell, and those whose step came to a
+  state a cell does not walk or a search past the cell's reach. A re-path is asked from the
+  cell (the region search has a workspace a thread, `sai_PathFindArea.cpp`) and joins the path
+  batch at the walk's end. The order is the game's whatever the threads, so a replay recorded
+  on 16 plays the same on one (an hxsuite entry's `"workers"`). After the movement the quiet
+  part of each unit's order step, what changes nothing but the unit and its sprite (timers, an
+  order that counts down, the images' scripts as far as an opcode that reaches further), is
+  made ahead on the threads (`CellsQuietSteps`, `CUnit::UpdatePrimaryQuiet`), and the orders'
+  walk does the rest of each step (`UpdatePrimaryFrom`). What is quiet is told from the game's
+  state alone: the view's part of a step (a selected unit's bars, a circle's flash, the
+  circles' and bars' images) is done in the orders' walk, or a game and its replay would step
+  differently. The circle walk between the two is decided on the threads
+  (`VisionHxCirclesOwed`): it steps only the units whose sprite's seen slots have changed and
+  the cloaked ones, the same game as stepping every unit.
+  While a thread walks a cell, the step's working globals are that thread's (`h/cellglobals.h`,
+  included after the globals' declarations by each file that names them: a file that names one
+  without it reads the game's own, which is how the flyers' drift once raced), a draw of a
+  random number is the unit's own (`CellRand`: the generator's state as the walk began, the
+  frame, the unit's slot, the draw's count), and finder queries come from the grid in the
+  orderings' order (`FinderCell*`, `CUnitBounds.cpp`). `HYPERION_CELLS_LOG=1` writes
+  `hyperion_cells.log` (units in cells and in the tail, where steps joined the tail, each
+  part's time); `HYPERION_CELLS_CHECK=1` tests every unit a cell's query returns against the
+  cell's reach, and each sight's stamp and detection search the threads made against the
+  walk's own. After the quiet steps the threads also make the attack-target searches of
+  the units whose order is to run (`CellsSearchTake`, `CUnit::FindAttackTarget`), which the
+  orders' walk takes while the target would still be filed, and a turret's step is quiet
+  with its unit's (`CellsQuietTurret`). On the 71,000-unit stress game the units' part of a
+  frame went from 62.5 to 25.0 ms and the game's work to 37.2 ms, under a frame at Fastest
+  (`docs/overhaul/progress.md`).
+- Lanes: the option `HX_OPT_LANES` (`port_pathing.cpp`). A new game that walks in cells
+  unasked takes it; `--pathing lanes` asks for cells with lanes and `--pathing cells` for cells
+  alone, and `HYPERION_LANES=1` or `0` says so for any game of Hyperion's pathing
+  (`PathingLanesChosenThisGame`). Classic walks a ground unit to the middle of the region two
+  on along its way, then two further, until its target is three regions off
+  (`LocalPathAdvance`). Over open ground the regions are a grid and a way across it is steps
+  straight and steps diagonal in any order; each unit's search orders them its own way, so of
+  two units side by side one walks down while the other walks across it, and each stops for
+  the other. With lanes a unit whose target lies in a straight line over the ground of its
+  own area (`PathingLaneClear`: every 16 pixels of the line's first 2,048 with 12 pixels to
+  either side, every 32 of the rest) walks the line: its own walk's way is the regions the
+  line crosses (`LaneChain`, in `sub_491210`; the computers' searches of the map keep the
+  regions' own ways) and its waypoint a point 1,536 pixels on (`PathingLaneWay`), not the
+  target itself, since a unit stopped on its way to its target takes that as having arrived.
+  Where the line is not clear, or the target nearer than that, the unit walks as classic
+  does. The line is read from the map's regions alone, so the walk is the same on any number
+  of threads, and the answers are kept in a table by the line's two points
+  (`PathingLaneClear`, 32,768 entries, an entry held while read or written): a path's request
+  asks of the same line four times, for its regions and its waypoint as the request is made
+  on a cell's thread and both again when its unit moves with the answer, and a unit that
+  stands asks again the next frame. The table is the map's for as long as its regions are not
+  written again (`g_dwRegionsWritten`). On a map of 1,024 tiles an army of 1,250 marched at 55 to 70% of its units'
+  speed with a sixth of them standing, and with lanes at 81 to 94%
+  (`docs/overhaul/progress.md`).
+- Group attack: the option `HX_OPT_GROUP_ATTACK` (`port_groupattack.cpp`), which every new game by Hyperion's rules records. The command 0x8E
+  names up to 255 enemies, in chunks as a selection's 0x8C is; every selected unit that can hit
+  one of them holds the list, and `GroupAttackFrame`, before the units' frame, gives each its next
+  target when its own is dead or gone. The choice (`Pick`) counts the pixels to walk, what the
+  weapon loses on the target's size and the units already enough to kill it, with what can fight
+  back before workers and the unarmed, and those before buildings that cannot. `CUnit::sub_420770`
+  leaves an order whose target died alone while its unit holds a list (`GroupAttackHolds`, which
+  only reads, as the walk may be on several threads). A selected unit with nothing it can hit
+  attack-moves to the box's middle, and workers are left out unless only workers are selected. A
+  queued box waits its turn in the unit's queue, and any other order given without shift ends it. The
+  lists and records are hashed, kept by snapshots and saved in HXST. The box itself is
+  `usel.cpp`'s (`usel_attack_start`, from the right button's press on the map): it draws and
+  gathers, and a box with no enemy in it is an attack-move to its middle. The setting
+  `groupAttack` decides whether the player's right button makes a box, and makes a new
+  single-player game one by Hyperion's rules.
+- Crowds: the option `HX_OPT_CROWDS` (`port_pathing.cpp`, `CUnit::PathCheckIllegal`). A new
+  game that walks in cells takes it, and `HYPERION_CROWDS=1` or `0` says so for any game of
+  Hyperion's pathing (`PathingCrowdsChosenThisGame`). A unit that finds itself standing on
+  another (a lurker surfaced under it, a unit made where one stands) looks for a free place
+  beside the other and steps there (path states 0xC and 0xD). When the other is itself moving
+  off, or no place is free, it stays, and classic then starts its walk to its target again: a
+  search over the regions and one round the units by it, for a path the next frame's step
+  drops, since the unit still stands on another. In an army packed solid each such unit sets
+  off those it steps onto, and with lurkers among 90,000 units 11,000 were in those two states
+  every frame, each searching for a path none of them walked: the units' part of a frame rose
+  from 47 ms to 120 ms while the armies fell from 82,000 to 37,000. With crowds the unit that
+  stays waits in state 0xC and looks again the next frame, without the path, and the two
+  states are walked in the cells: what they read lies by the unit, the one-step path to the
+  free place is made at the walk's end in the walk's order (`CellPathStep`), and a step that
+  would reach further joins the tail (the search round a unit wider than a cell's own, a new
+  move target that asks the computer's transports or lets go of a unit followed). The same
+  battle then keeps the units' part at 36 to 44 ms, with the tail at 1 ms a frame.
+- Pathing: the option `HX_OPT_PATHING` (`port_pathing.cpp`, `docs/overhaul/README.md`,
+  "Paths"). A new game takes it when the set-up's Movement chose it (Hyperion pathing, or
+  Pathing and formations; a room's by the host, bit 1 of `movement`, `PathingChooseNet`), or
+  for a launch with no set-up, `--pathing hyperion`, `HYPERION_PATHING=1` or the `pathing`
+  setting. A unit's search for a way round a collision
+  (path states 0x13, 0x17 and 0x18) then has 100 entries and a queue of 60 in place of the
+  map's budget (`PathingLocalNodes`, read by `LocalPathSearch`); it ends on its best step, and the
+  next waypoint searches again. About 45% more game frames a second in the 50,000-unit
+  stress game (`docs/overhaul/README.md`, "Paths"). Under Hyperion's pathing every local
+  search a handler's `PathFollow` would make in the movement walk is answered with the others
+  after it (`port_pathbatch.cpp`): a unit at that point, its turret then moving with it when it
+  moves again (`PathBatchStood`; the re-path handlers,
+  `PathFollowPath`, `PathStartPath` and path state 0x16) makes its request as `PathFollow`
+  and `sai_path_waypoint` would without changing anything and stands; after the walk the requests are searched on the worker threads against the units
+  as the walk left them, each thread in a storage of its own (`port_pathwork.h`), and the
+  units that stood move again in the walk's order, each handler taking its answer where its
+  search runs (a request that no longer matches searches there). Each moves again with the
+  resolver's unit (`sgpResolveCollisionUnit_g`) as it found it when it stood: a unit with no
+  path searches with the one an earlier unit of the walk left there. Nothing waits past the
+  frame, and the answers do not depend on the threads: a game recorded on 16 threads plays
+  back the same on one. `HYPERION_PATH_BATCH_LOG=1` counts where the searches went. The
+  region searches (`sub_491300`) a request made as it was taken are kept, and the same
+  searches as its unit moves again take their answers instead of searching again: the
+  search reads only its two points and regions and the map's fixed regions.
+  In any pathing each unit's last two region searches are kept by its slot too
+  (`PathAreaLast`, cleared by `game_init`), and a search with the same points and regions takes
+  the answer: on the 75,000-unit game half a frame's searches repeat one their unit made before.
+  Not while the AI's choke search (`choke.cpp`) has taken regions out of their neighbours' path
+  lists, from `TAreaFixup::CreateNodes` to `realize_fixups` (`g_bAreaFixupsOpen`): the map's
+  regions are fixed only outside it.
+  `HYPERION_PATH_AREA_CHECK=1` searches anyway and compares.
+  The path's scout predicts each unit near a mover 30 steps ahead (`PredictMovement`), and a
+  unit moved by its script runs its walk script dry at each step. Run dry, a script reads only
+  its bytes, its cursor, whether its image is its sprite's main one and the unit's speed
+  modifier at each move, so the move bytes it gives and the cursor it ends at are kept by the
+  cursor it starts from (`PathStepsSlot`, cleared by `game_init`) and shared by every unit
+  starting there; a run that draws a random number (`randcondjmp`) is not kept.
+  `HYPERION_STEPS_CHECK=1` runs the script as well and compares.
 - EUD maps: the option `HX_OPT_EUD`, revision 16. A new game on a map whose triggers reach
   memory takes it; every death count then goes through the address map.
 
@@ -637,8 +1049,8 @@ Presentation only, and compatible with vanilla replays:
 
 - Player colours: 1.17's twelve, the ramps past them and full RGB colours (`HXRG`, `COLR`
   version 2, `PlayersChooseColourRgb`).
-- The hotkeys of all three kinds, since a key picks a button or a command and the command is
-  what the replay records; and Hyperion's own function keys for art, view width, zoom,
+- The controls, since a key picks a button or a command and the command is what the replay
+  records; and Hyperion's own function keys for art, view width, zoom,
   following a unit, replay TV and the debug overlay.
 - The whole trainer. A line is a command stream, so each line is a game Hyperion plays
   ordinarily; the snapshots are raw copies of state put back into the same game, and the
@@ -652,11 +1064,16 @@ Presentation only, and compatible with vanilla replays:
 | Name | Where | What |
 |---|---|---|
 | `rules` | `settings.json`, `hyperion` | `classic` (or `1.17`) makes new games play by 1.17's rules; anything else, or none, Hyperion's, the default since 2026-10-22. `--rules` overrides it; a game past 1.17's limits plays by Hyperion's whatever it says, and a game over the network by the rules its room's launch names (`src117/h/hxrules.h`) |
-| `keyArt`, `keyView`, `keyZoomOut`, `keyZoomIn`, `keyZoomReset`, `keyZoomFit`, `keyFollow`, `keyTv`, `keyDebugView` | `settings.json`, `hyperion` | Hyperion's own function keys, as numbers; the defaults are F5, Ctrl+F5, F7, F8, F9, Shift+F9, F11, F12 and F6 (`port_keys.cpp`) |
-| `layout`, `card`, `accel`, `keys` | `profiles\<name>\hotkeys.json` | the command card's layout (`classic` or `grid`) and per-button keys, the accelerator commands' keys by name, and the control group keys (`port_hotkeys.cpp`) |
+| `keyArt`, `keyView`, `keyZoomOut`, `keyZoomIn`, `keyZoomReset`, `keyZoomFit`, `keyFollow`, `keyTv`, `keyDebugView` | `settings.json`, `hyperion` | where Hyperion's own keys were kept before; read only while the profile's `hotkeys.json` has no `binds` |
+| `scheme`, `layout`, `fast`, `card`, `binds` | `profiles\<name>\hotkeys.json` | the scheme (`classic`, `grid` or `wasd`), the command buttons' layout (`classic`, `grid` or `right`), Shift to scroll faster, commands' own keys by `stat_txt` id, and the keys of each action that differ from the scheme's; `accel` and `keys` of older files are still read (`port_controls.cpp`) |
+| `scheme`, `names`, `sticks`, `feel`, `buttons` | `profiles\<name>\controller.json` | a controller's scheme (`onejob`, `panel` or `mouse`), the names its buttons go by (`auto`, `xbox`, `nintendo`, `playstation`), what each stick does (`pointer`, `map`, `aim`, `none`), the times, speeds, dead zone and pull, and the buttons' rules when they differ from the scheme's (`port_pad.cpp`) |
 | `HYPERION_TRAINERTEST=<period>,<back>` | environment | the trainer's self-test: at every period'th frame first reached, go back that many frames and watch the line again; every frame played twice must hash alike (`trainertest.txt`) |
 | `HYPERION_TRAINER_SEAT=<slot>` | environment | with `--trainer --replay`, the recorded seat the player takes over |
 | `HYPERION_EUD=continue`, `trace`, `map`, `dat` | environment | in an EUD game: go on past an access no item serves, dropping it (`continue`), also log each trigger node run (`trace`), log each item of the address map and any bytes of it Hyperion's data does not cover (`map`), or read every .dat field as the map would as its triggers first run and log those that differ from their files (`dat`: a map's unit settings, 1.17's own rewrites such as units.dat's target range, the sound and portrait tables 1.17 turns into pointers; a column of ids Hyperion keeps in 16 bits reads as its low byte); `hyperion_eud.log` |
+| `formations` | `settings.json`, `hyperion` | `on` starts the set-up's Movement with formations, and gives a launch with no set-up of 8 or fewer players formations; `--formations on\|off` and `HYPERION_FORMATIONS=1\|0` override it. A game of more than 8 always has them |
+| `pathing` | `settings.json`, `hyperion` | `hyperion` starts the set-up's Movement with Hyperion's pathing, and gives a launch with no set-up Hyperion's pathfinder. Without it a game has classic's, but for one past classic's limits (`HxLimits`: more than 8 players, or a map past 256 tiles a side), which has Hyperion's unless its Movement says Classic; `--pathing classic\|hyperion` and `HYPERION_PATHING=1\|0` override it |
+| `groupAttack` | `settings.json`, `hyperion` | 1 makes a right-button drag a group attack (Settings, Gameplay features), and a new single-player game one by Hyperion's rules; off by default |
+| `cells` | `settings.json`, `hyperion` | `on` or `off`: whether a new single-player game of Hyperion's pathing walks its movement in cells on every core; without it, a game past classic's limits does. `HYPERION_CELLS=1\|0` and `--pathing cells\|hyperion` go before it |
 | `HYPERION_PATH_BUDGET=117` | environment | keeps 1.17's search budgets on a map past 256 tiles, for `pathbench`'s comparison; recorded as `HX_OPT_PATH_BUDGET_117` |
 
 Trainer sessions are written to `Trainer\Sessions` in the data folder; the logs are
@@ -721,6 +1138,15 @@ an EUD game, `hyperion_eud.log`.
   one needs the other. `AiAttackAllowed` measures the first-attack delay in
   `g_dwElapsedTime` ticks, which are 16 frames, converted with the Fastest frame time, so at
   another speed the delay is the same number of game frames, not the same minutes.
+- A sprite's sight is in two parts, the byte of the slots 0 to 7 (`bVisibilityFlags`) and the
+  set of the slots past 7 (`VisionHxSpriteSet`), and `CSprite::SetMask(0)` empties the set
+  with the byte. The three that work a sprite's sight out (`CThingy::CalcVisibility`,
+  `UpdateVisibility`, `sub_417C10`) put the set back after a `SetMask(0)`: without that a
+  sprite the first eight slots had just lost sight of was seen by no slot until its next
+  step, and at each refresh of the sight (every 100 frames, `sub_46C180`) some hundreds of a
+  large game's units were not drawn for one frame. The sets are part of the state a replay
+  is checked by, so this is the option `HX_OPT_SPRITE_SIGHT` (`hxrules.h`), which every new
+  game records; a replay or save without it empties the set as it was recorded.
 - A trainer seek drops what the player ordered while it runs (`PortNetKeepSyncs` keeps only
   the sync bytes), and `PortTrainerCommand` ignores commands during a seek. Code that assumes
   every local order reaches the game must check `PortTrainerSeeking`.

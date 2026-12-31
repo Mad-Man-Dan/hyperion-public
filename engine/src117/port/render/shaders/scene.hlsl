@@ -136,6 +136,7 @@ static const uint PRIM_FADE = 4u;
 static const uint PRIM_UNCLOAKED = 5u;
 static const uint PRIM_WARP = 6u;
 static const uint PRIM_SPAN = 7u;
+static const uint PRIM_DISTORT = 8u;
 static const uint PRIM_STAR = 9u;
 static const uint PRIM_FOG = 10u;
 static const uint PRIM_GLYPH = 11u;
@@ -337,6 +338,47 @@ uint2 RankSet(uint2 rank, uint i, Prim p)
   return i < 2u ? uint2(w, rank.y) : uint2(rank.x, w);
 }
 
+uint DistortFrom(Prim p, uint gx, uint gy, uint nShift);
+bool DistortAt(Prim p, int x, int gy, out uint gx, out uint nShift);
+
+// A distortion drawn in the scene's own pass: the squares hold a distortion only then, and the
+// pass draws every primitive from the terrain up. Its pixel takes the layer's pixel nSrc as the
+// primitives before it leave that one, which is worked out here from the terrain again; an
+// earlier distortion over nSrc is passed over, so one that reads another's pixel takes what is
+// under the other's shimmer.
+uint MapBefore(uint nSrc, uint nBefore)
+{
+  uint lx = nSrc % gWidth;
+  uint ly = nSrc / gWidth;
+  uint gx = lx * gStep + (gStep >> 1);
+  uint gy = ly * gStep + (gStep >> 1);
+  uint nStale = 0;
+  uint v = Terrain(gScrollX + gx, gScrollY + gy, nStale);
+  uint bin = (ly / 32u) * gBinsX + lx / 32u;
+  uint nEnd = gBinListAt + FrameWord(bin + 1u);
+  for (uint k = gBinListAt + FrameWord(bin); k < nEnd; ++k) {
+    uint n = FrameWord(k);
+    if (n >= nBefore)
+      break;
+    Prim p = gPrims[n];
+    if ((p.kind & 0xFFu) != PRIM_DISTORT)
+      v = Apply(p, int(gx), int(gy), gy * gViewW + gx, v);
+  }
+  return v;
+}
+
+// Where distortion p, in the squares, takes the layer's pixel x, y (the game's gx, gy) from;
+// false where its frame is clear there or the place is off the layer.
+bool DistortInPass(Prim p, uint x, uint gx, uint gy, out uint nSrc)
+{
+  nSrc = 0u;
+  uint dgx, nShift;
+  if (int(gy) < p.y || int(gy) - p.y >= int(p.clip1 >> 16) || !DistortAt(p, int(x), int(gy), dgx, nShift))
+    return false;
+  nSrc = DistortFrom(p, gx, gy, nShift);
+  return nSrc < gWidth * gRows;
+}
+
 [numthreads(8, 8, 1)]
 void CSScene(uint3 id : SV_DispatchThreadID)
 {
@@ -369,6 +411,14 @@ void CSScene(uint3 id : SV_DispatchThreadID)
       if (n >= gLast)
         break;
       Prim p = gPrims[n];
+      if ((p.kind & 0xFFu) == PRIM_DISTORT) {
+        uint nSrc;
+        if (DistortInPass(p, x0 + i, gx, gy, nSrc)) {
+          v = MapBefore(nSrc, n);
+          t |= 1u;
+        }
+        continue;
+      }
       uint before = v;
       v = Apply(p, int(gx), int(gy), gy * gViewW + gx, v);
       // a star leaves the pixel the terrain's, under the HD frames: the HD terrain draws its
@@ -1314,7 +1364,9 @@ float3 MarkPrim(Prim p, int x, int y, float3 c)
   return lerp(c, col, paint);
 }
 
-float3 ApplyColour(Prim p, uint n, int x, int y, uint nAt, uint v, uint vAfter, float3 c, inout uint sprite)
+// bPlain is known as the shader is compiled: a frame with no looks and no marks, whose shader
+// leaves their code out (CSSceneFullPlain).
+float3 ApplyColour(Prim p, uint n, int x, int y, uint nAt, uint v, uint vAfter, float3 c, inout uint sprite, bool bPlain)
 {
   uint kind = p.kind & 0xFFu;
   if (kind == PRIM_FOG)
@@ -1332,10 +1384,12 @@ float3 ApplyColour(Prim p, uint n, int x, int y, uint nAt, uint v, uint vAfter, 
   int dy = y - p.y;
   if (dx < 0 || dy < 0 || dx >= cw || dy >= ch)
     return c;
-  if (kind == PRIM_LOOK)
-    return LookPrim(p, x, y, c, sprite);
-  if (kind == PRIM_MARK)
-    return sprite != 0u ? c : MarkPrim(p, x, y, c);
+  if (!bPlain) {
+    if (kind == PRIM_LOOK)
+      return LookPrim(p, x, y, c, sprite);
+    if (kind == PRIM_MARK)
+      return sprite != 0u ? c : MarkPrim(p, x, y, c);
+  }
   if (kind == PRIM_STAR)
     return v == 0u ? Pal(vAfter) : c;
   if (kind == PRIM_BLIT) {
@@ -1350,12 +1404,16 @@ float3 ApplyColour(Prim p, uint n, int x, int y, uint nAt, uint v, uint vAfter, 
   s &= 0xFFu;
   if (kind == PRIM_NORMAL) {
     // a looked image, and 1.17's puffs where the look's plume replaces them
-    uint look = gLooksAt != 0u ? ExtraWord(n, 1u) : 0u;
-    if ((look & 0x100u) != 0u)
-      return c;
+    if (!bPlain) {
+      uint look = gLooksAt != 0u ? ExtraWord(n, 1u) : 0u;
+      if ((look & 0x100u) != 0u)
+        return c;
+      if (look != 0u) {
+        sprite = 1u;
+        return LookColour(p, look, s, dx, dy, c, Remapped(n, s, vAfter));
+      }
+    }
     sprite = 1u;
-    if (look != 0u)
-      return LookColour(p, look, s, dx, dy, c, Remapped(n, s, vAfter));
     return Remapped(n, s, vAfter);
   }
   if (kind == PRIM_SHADOW || kind == PRIM_FADE)
@@ -1382,8 +1440,34 @@ float3 ApplyColour(Prim p, uint n, int x, int y, uint nAt, uint v, uint vAfter, 
   return c;
 }
 
-[numthreads(8, 8, 1)]
-void CSSceneFull(uint3 id : SV_DispatchThreadID)
+// MapBefore in full colour: the pixel's index, and its colour in c.
+uint MapBeforeFull(uint nSrc, uint nBefore, out float3 c)
+{
+  uint lx = nSrc % gWidth;
+  uint ly = nSrc / gWidth;
+  uint gx = lx * gStep + (gStep >> 1);
+  uint gy = ly * gStep + (gStep >> 1);
+  uint nStale = 0;
+  uint v = Terrain(gScrollX + gx, gScrollY + gy, nStale);
+  uint sprite = 0u;
+  c = Pal(v);
+  uint bin = (ly / 32u) * gBinsX + lx / 32u;
+  uint nEnd = gBinListAt + FrameWord(bin + 1u);
+  for (uint k = gBinListAt + FrameWord(bin); k < nEnd; ++k) {
+    uint n = FrameWord(k);
+    if (n >= nBefore)
+      break;
+    Prim p = gPrims[n];
+    if ((p.kind & 0xFFu) == PRIM_DISTORT)
+      continue;
+    uint before = v;
+    v = Apply(p, int(gx), int(gy), gy * gViewW + gx, v);
+    c = ApplyColour(p, n, int(gx), int(gy), gy * gViewW + gx, before, v, c, sprite, false);
+  }
+  return v;
+}
+
+void SceneFull(uint3 id, bool bPlain)
 {
   uint x0 = id.x * 4u + (gOrigin & 0xFFFFu);
   uint y = id.y + (gOrigin >> 16);
@@ -1414,9 +1498,20 @@ void CSSceneFull(uint3 id : SV_DispatchThreadID)
       if (n >= gLast)
         break;
       Prim p = gPrims[n];
+      if ((p.kind & 0xFFu) == PRIM_DISTORT) {
+        if (!bPlain) {
+          uint nSrc;
+          if (DistortInPass(p, x0 + i, gx, gy, nSrc)) {
+            v = MapBeforeFull(nSrc, n, c);
+            sprite = 1u;
+            t |= 1u;
+          }
+        }
+        continue;
+      }
       uint before = v;
       v = Apply(p, int(gx), int(gy), gy * gViewW + gx, v);
-      c = ApplyColour(p, n, int(gx), int(gy), gy * gViewW + gx, before, v, c, sprite);
+      c = ApplyColour(p, n, int(gx), int(gy), gy * gViewW + gx, before, v, c, sprite, bPlain);
       if (v == before || (p.kind & 0xFFu) == PRIM_FOG || (p.kind & 0xFFu) == PRIM_STAR)
         continue;
       if (RankKind(p))
@@ -1435,6 +1530,20 @@ void CSSceneFull(uint3 id : SV_DispatchThreadID)
     uint nOld;
     gStats.InterlockedAdd(0, nStale, nOld);
   }
+}
+
+[numthreads(8, 8, 1)]
+void CSSceneFull(uint3 id : SV_DispatchThreadID)
+{
+  SceneFull(id, false);
+}
+
+// The same for a frame without looks, marks or a distortion in its squares, which is nearly every
+// frame. A phone's GPU runs a small shader much faster, even where the rest is never reached.
+[numthreads(8, 8, 1)]
+void CSSceneFullPlain(uint3 id : SV_DispatchThreadID)
+{
+  SceneFull(id, true);
 }
 
 // A distortion in full colour: as CSDistort, the colour from the same pixel of the map's

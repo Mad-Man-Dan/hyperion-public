@@ -1064,6 +1064,7 @@ int sub_490D80(int nArg0, int nArg1, DWORD *pTiles) {
 
   PathStatsBuildBegin();  // Hyperion
   PathSetMapLimits();  // Hyperion
+  FinderRegionTagsForget();  // Hyperion
   epGlob = SMemAlloc(sizeof(ep_glob_t), "sai_PathCreate.cpp", 0xD2, 0);
   memset(epGlob, 0, sizeof(ep_glob_t));
   pGlob = (ep_glob_t *)epGlob;
@@ -1214,6 +1215,7 @@ void sai_glob_free() {
 // 0x4911E0. Allocates the pathing glob and zeroes it.
 void sai_glob_alloc() {
   PathSetMapLimits();  // Hyperion
+  FinderRegionTagsForget();  // Hyperion
   epGlob = SMemAlloc(sizeof(ep_glob_t), "sai_PathCreate.cpp", 0xD2, 0);
   memset(epGlob, 0, sizeof(ep_glob_t));
 }

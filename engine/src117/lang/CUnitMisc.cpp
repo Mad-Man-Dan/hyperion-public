@@ -35,6 +35,7 @@
 
 #include "../gen/globals117.h"
 #include "../port/data/port_modrules.h"  // Hyperion: a mod's race's building rules and advisor
+#include "../h/hxseat.h"  // Hyperion: a command seat is not classic's AI
 
 // The dual spelling, for the unit-type rows this TU reads that are not recorded in
 // re/globals117.json. OC_DLL_MODE only switches spellings inside src117/gen/globals117.h,
@@ -576,7 +577,7 @@ void CUnit::DispatchJunkYardDog()
     bOrderState = 1;
     bUnion57 = 0xFF;
   }
-  CUnit *pAttacker = reinterpret_cast<CUnit *>(dwUnion7C);
+  CUnit *pAttacker = reinterpret_cast<CUnit *>(dwUnion7C.v);
   if (pAttacker) {
     BYTE bSelf = bPlayer;
     BYTE bOwner = pAttacker->bPlayer;
@@ -1027,7 +1028,8 @@ void CUnit::GiveToPlayer(int nPlayer)
   if ((gulUnitTypeFlags[wType] & 0x800) || wType == 0x49 || wType == 0x55 ||
       wType == 0x0E || (dwFlags & 0x40))
     return;
-  switch (gPlayerData[bNewPlayer].nType) {
+  // Hyperion: a command seat's unit idles as a person's (hxseat.h)
+  switch (PlayerIsSeat(bNewPlayer) ? 2 : gPlayerData[bNewPlayer].nType) {
   case 1:
     SetOrder(gubUnitOrderAI[wType]);
     break;

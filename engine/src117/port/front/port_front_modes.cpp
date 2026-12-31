@@ -21,8 +21,10 @@
 #include <SDL3/SDL.h>
 #include "port_front_modes.h"
 #include "port_frontkit.h"
+#include "port_frontdevice.h"
 #include "port_frontlobby.h"  // the set-up's pieces
 #include "port_ui.h"
+#include "../data/port_modlang.h"  // ModLangLanguage
 #include "../platform/port_json.h"
 #include "../platform/port_settings.h"
 
@@ -298,7 +300,7 @@ const std::vector<char> &ShownAll(const PortModeDecl &m, const std::string &whol
 }
 
 struct Said {
-  std::string mode, of, map;
+  std::string mode, of, map, language;
   std::vector<std::string> eff, read;  // one a setting
 };
 Said g_said;
@@ -308,11 +310,13 @@ Said g_said;
 const Said &SaidAll(const PortModeDecl &m, const std::string &whole, const char *pszMap)
 {
   const std::string map = pszMap != NULL ? pszMap : "";
-  if (g_said.mode != m.id || g_said.of != whole || g_said.map != map ||
+  const std::string language = ModLangLanguage();
+  if (g_said.mode != m.id || g_said.of != whole || g_said.map != map || g_said.language != language ||
       g_said.eff.size() != m.settings.size()) {
     g_said.mode = m.id;
     g_said.of = whole;
     g_said.map = map;
+    g_said.language = language;
     g_said.eff.assign(m.settings.size(), std::string());
     g_said.read.assign(m.settings.size(), std::string());
     for (size_t i = 0; i < m.settings.size(); ++i) {
@@ -507,6 +511,8 @@ double Slider(const char *pszId, const PortModeSetting &s, double dCur, bool bMi
   if (bMine && g_bPressed && Over(id))
     g_nDrag = nWhich;
   double dTo = dCur;
+  if (const int nTurn = bMine ? PadTurn(id) : 0)
+    dTo = fmax(s.min, fmin(s.max, dCur + nTurn * dStep));
   if (bMine && g_nDrag == nWhich) {
     const Clay_ElementData e = Clay_GetElementData(id);
     if (e.found && e.boundingBox.width > Sc(18) && nSteps > 1) {
@@ -698,6 +704,7 @@ std::vector<ModeType> ModesTypes(void)
     one.line = m.line;
     one.about = m.about;
     one.plays = m.typePlays;
+    one.bOwn = m.bOwn;
     out.push_back(one);
   }
   return out;
@@ -775,6 +782,8 @@ const int kStepsMost = 48;
 // The word on a pulldown's row for the mode's own value, so a player can always see which it is.
 const char *OwnWord(void) { return PortText("the mode\xe2\x80\x99s"); }
 
+float g_fControl = 188;  // how wide a control is
+
 // A setting's control, at the right of its row as Game Options puts its own: a choice and a
 // number as pulldowns, with the mode's own value marked; a list as a pulldown that opens its
 // things under the row (the row itself holds the check box of a toggle, which its click turns
@@ -796,7 +805,7 @@ bool Control(const PortModeDecl &m, int i, const PortModeSetting &one, const std
       r.tip = items[k].line;
       rows.push_back(r);
     }
-    const int nPick = PulldownRows("skmodepick", i, 188, rows, ItemAt(items, pVal->s), nState, 300);
+    const int nPick = PulldownRows("skmodepick", i, g_fControl, rows, ItemAt(items, pVal->s), nState, 300);
     if (nPick >= 0 && items[nPick].id != pVal->s) {
       pVal->s = items[nPick].id;
       bChanged = true;
@@ -826,7 +835,7 @@ bool Control(const PortModeDecl &m, int i, const PortModeSetting &one, const std
         if (fabs(d - pVal->d) < dStep * 0.5)
           nCur = k;
       }
-      const int nPick = PulldownRows("skmodepick", i, 188, rows, nCur, nState, 220);
+      const int nPick = PulldownRows("skmodepick", i, g_fControl, rows, nCur, nState, 220);
       if (nPick >= 0) {
         const double dTo = one.min + nPick * dStep;
         if (dTo != pVal->d) {
@@ -840,7 +849,7 @@ bool Control(const PortModeDecl &m, int i, const PortModeSetting &one, const std
     const std::vector<std::string> what = {
         // {0} how many things the setting has
         PortTextF("All {0}", {std::to_string(items.size())}), PortText("Choose\xe2\x80\xa6")};
-    const int nPick = Pulldown("skmodepick", i, 188, what, -1, nState, NULL, Keep(Shows(one, *pVal, items)), 200);
+    const int nPick = Pulldown("skmodepick", i, g_fControl, what, -1, nState, NULL, Keep(Shows(one, *pVal, items)), 200);
     if (nPick == 0) {
       if (!pVal->off.empty()) {
         pVal->off.clear();
@@ -857,10 +866,16 @@ bool Control(const PortModeDecl &m, int i, const PortModeSetting &one, const std
       g_seed = pVal->s;
     }
     Decl edit = Box("skmodeseed", i);
-    edit.d.layout.sizing.width = Fixed(Sc(188));
-    edit.d.layout.sizing.height = Fixed(Sc(34));
+    edit.d.layout.sizing.width = Fixed(Sc(g_fControl));
+    edit.d.layout.sizing.height = Fixed(Sc(g_fPullHigh));
+    // on a device the box takes the typing, and so brings up the keyboard, once it is pressed
+    static bool s_bTyping;
+    if (Clicked(edit.d.id))
+      s_bTyping = true;
+    else if (g_bPressed && !Over(edit.d.id))
+      s_bTyping = false;
     if (bPick) {
-      ScEdit(edit, &g_seed, 9, PortText("Drawn at start"));
+      ScEdit(edit, &g_seed, 9, PortText("Drawn at start"), !FullMenus() || s_bTyping);
       // a run is a number, so only its digits are kept
       std::string digits;
       for (char ch : g_seed)
@@ -943,11 +958,11 @@ void Head(const PortModeDecl &m, bool bShort, int nPlayers)
   top.d.layout.childGap = Gap(Fs(8));
   top.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
   Open(top);
-  Text(Keep(bShort || m.version.empty() ? TypeNameOf(m) : TypeNameOf(m) + " " + m.version), UI_FACE_BOLD,
+  Text(Keep(bShort || m.bOwn || m.version.empty() ? TypeNameOf(m) : TypeNameOf(m) + " " + m.version), UI_FACE_BOLD,
        Fs(bShort ? 16 : 17), 0.0f, kScInkAccept);
   Spacer();
   // the mod it comes from, unless that is the name already above it: a mode that declares no
-  // game_type takes its mod's name for both, and "Survival, from Survival mod" says nothing
+  // game_type takes its mod's name for both, and "Holdout, from Holdout mod" says nothing
   // twice. The Game type list keeps the tag either way, where it is what marks a mod's entry
   // out from the classic types.
   if (!m.typeTag.empty() && m.typeTag != TypeNameOf(m))
@@ -1067,7 +1082,7 @@ bool ModesTab(float x, float y, float w, float h, const ModeSetUp &s)
   clip.d.layout.sizing.width = Grow();
   clip.d.layout.sizing.height = Grow();
   clip.d.clip.vertical = true;
-  g_fRows += WheelPixels(Over(clip.d.id), Sc(90));
+  g_fRows += WheelPixels(clip.d.id, Sc(90));
   g_fRows = SDL_clamp(g_fRows, 0.0f, g_fRowsMax);
   clip.d.clip.childOffset.y = -g_fRows;
   Open(clip);
@@ -1196,6 +1211,221 @@ bool ModesTab(float x, float y, float w, float h, const ModeSetUp &s)
   return bChanged;
 }
 
+bool ModesDefaults(PortModeChoice *pc, bool bAsk)
+{
+  const bool bAny = !pc->settings.empty() || pc->seed != 0;
+  if (bAny && !bAsk) {
+    pc->settings.clear();
+    pc->seed = 0;
+    g_seed.clear();
+    g_seedOf.clear();
+  }
+  return bAny;
+}
+
+bool ModesFull(const ModeSetUp &s)
+{
+  PortModeChoice &c = *s.pChoice;
+  const PortModeDecl *pMode = Find(c.id);
+  if (pMode == NULL)
+    return false;
+  bool bChanged = false;
+  if (!g_bDown)
+    g_nDrag = -1;
+  Values v = Work(*pMode, c);
+  Clamp(*pMode);
+  const std::string whole = Whole(*pMode, v, s.nPlayers);
+  const std::vector<char> shown = ShownAll(*pMode, whole);
+  const std::vector<Group> groups = Groups(*pMode, &shown);
+  const Said &said = SaidAll(*pMode, whole, s.pszMapFile);
+  const float W = FullWidth(), H = FullPanelHeight();
+
+  // the mode, its line, and whether it is as its maker set it
+  Decl head = Floating(NULL, 0, Sc(30), Sc(14), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  head.d.layout.sizing.height = Fixed(Sc(56));
+  head.d.layout.childGap = Gap(Fs(24));
+  head.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  Open(head);
+  TextGlow(Keep(Upper(TypeNameOf(*pMode).c_str())), UI_FACE_WIDE, Fs(34), 0.04f, kScInkHi);
+  const int nOff = ChangedCount(*pMode, v, &shown), nPreset = PresetRow(*pMode, v);
+  const std::string why = WhyNot(*pMode, s.nPlayers);
+  FullText(why.empty() ? pMode->line : why, UI_FACE_TEXT, 25, W - 900, why.empty() ? kLbInkDesc : kLbWarn);
+  Close();
+  Decl word = Floating(NULL, 0, -Sc(30), Sc(14), 21, CLAY_ATTACH_POINT_RIGHT_TOP, CLAY_ATTACH_POINT_RIGHT_TOP);
+  word.d.layout.sizing.height = Fixed(Sc(56));
+  word.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  Open(word);
+  // {0} how many settings are off the mode's own
+  FullText(nOff == 0 ? std::string(PortText("As the mode sets it")) : PortTextF("{0} changed", {std::to_string(nOff)}),
+           UI_FACE_BOLD, 25, 420, nOff == 0 ? kScInkOff : kScInkAccept);
+  Close();
+
+  // the groups down two columns, as high as the room and the rows allow
+  const float fTop = 84, fRoom = H - fTop - 100;
+  const bool bPresets = !pMode->presets.empty();
+  std::vector<float> high;
+  float fAll = bPresets ? 1.0f : 0.0f;
+  for (const Group &g : groups) {
+    float f = g.name.empty() ? 0.0f : 0.6f;
+    for (int i : g.items)
+      f += 1.0f + (pMode->settings[i].kind == "list" && g_nList == i ? ItemsOf(pMode->settings[i]).size() * 0.55f + 0.6f : 0.0f);
+    high.push_back(f);
+    fAll += f;
+  }
+  // cut where the longer column is shortest
+  std::vector<int> column(groups.size(), 0);
+  float fMost = fAll, fAt = bPresets ? 1.0f : 0.0f;
+  size_t nCut = groups.size();
+  for (size_t g = 0; g + 1 < groups.size(); ++g) {
+    fAt += high[g];
+    if (fmaxf(fAt, fAll - fAt) < fMost) {
+      fMost = fmaxf(fAt, fAll - fAt);
+      nCut = g + 1;
+    }
+  }
+  for (size_t g = nCut; g < groups.size(); ++g)
+    column[g] = 1;
+  const float fPitch = SDL_clamp(fRoom / fmaxf(fMost, 1.0f), 56.0f, 92.0f), fRow = fminf(76.0f, fPitch - 8);
+  const float fX[2] = {30, W / 2 + 30}, fW = W / 2 - 60, fPick = 376;
+  float fY[2] = {fTop, fTop};
+  // a control at the right of its row, in the pulldowns' own units
+  const auto Holder = [&](float x, float y) {
+    Decl d = Floating(NULL, 0, Sc(x + fW - fPick), Sc(y), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+    d.d.layout.sizing.width = Fixed(Sc(fPick));
+    d.d.layout.sizing.height = Fixed(Sc(fRow));
+    d.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+    Open(d);
+  };
+  const float fTimes = 1.8f;
+  if (bPresets) {
+    FullName(PortText("Preset"), fX[0] + 10, fY[0], fW - fPick - 20, fRow);
+    Holder(fX[0], fY[0]);
+    {
+      const FullUnits units(fTimes);
+      const PullHigh high(fRow / fTimes);
+      std::vector<PulldownRow> rows;
+      PulldownRow own;
+      own.text = own.title = PortText("Standard");
+      own.note = OwnWord();
+      own.tip = PortText("The mode as its maker set it.");
+      rows.push_back(own);
+      for (const PortModePreset &p : pMode->presets) {
+        PulldownRow r;
+        r.text = r.title = p.name;
+        r.tip = p.line;
+        rows.push_back(r);
+      }
+      const int nPick = PulldownRows("skmodepreset", 0, fPick / fTimes, rows, nPreset, s.bMine ? PD_ON : PD_LOCKED, 260);
+      if (nPick >= 0 && nPick != nPreset) {
+        const Values want = nPick == 0 ? Defaults(*pMode) : PresetValues(*pMode, pMode->presets[nPick - 1]);
+        for (const PortModeSetting &one : pMode->settings)
+          if (!IsSeed(one))
+            v[one.id] = want.find(one.id)->second;
+        bChanged = true;
+      }
+    }
+    Close();
+    fY[0] += fPitch;
+  }
+  int nAt = -1;
+  for (size_t g = 0; g < groups.size(); ++g) {
+    const int q = column[g];
+    if (!groups[g].name.empty()) {
+      Decl gh = Floating(NULL, 0, Sc(fX[q]), Sc(fY[q]), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+      gh.d.layout.sizing.width = Fixed(Sc(fW));
+      gh.d.layout.sizing.height = Fixed(Sc(fPitch * 0.6f - 8));
+      gh.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+      gh.d.border = Border(kLbDivider, 0, 0, 0, 1);
+      Open(gh);
+      FullText(Upper(groups[g].name.c_str()), UI_FACE_WIDE, 24, fW - 10, kScInkHead, 0.04f);
+      Close();
+      fY[q] += fPitch * 0.6f;
+    }
+    for (int i : groups[g].items) {
+      const PortModeSetting &one = pMode->settings[i];
+      const std::vector<Item> items = ItemsOf(one);
+      Value &val = v[one.id];
+      const bool bOn = !Same(one.kind, val, BaseOf(one)), bHard = Harder(one, val, items);
+      const UiColor ink = bHard ? kHard : bOn ? kScInkAccept : kScInkLabel;
+      if (Over(Id("skmoderow", i)) || Over(Id("skmodepick", i)) || Over(Id("skmodeseed", i)) || Over(Id("skmodeslider", i)))
+        nAt = i;
+      if (one.kind == "toggle") {
+        Decl row = Floating("skmoderow", i, Sc(fX[q]), Sc(fY[q]), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+        const bool bHot = s.bMine && Over(row.d.id);
+        if (s.bMine && Clicked(row.d.id)) {
+          val.b = !val.b;
+          bChanged = true;
+        }
+        PadSee(row.d.id, val.b ? PortText("Turn off") : PortText("Turn on"));
+        row.d.layout.sizing.width = Fixed(Sc(fW));
+        row.d.layout.sizing.height = Fixed(Sc(fRow));
+        row.d.layout.padding = Pad(Fs(10), 0, 0, 0);
+        row.d.layout.childGap = Gap(Fs(16));
+        row.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+        Open(row);
+        Decl cb;
+        cb.d.layout.sizing.width = Fixed(Sc(46));
+        cb.d.layout.sizing.height = Fixed(Sc(46));
+        cb.d.custom.customData =
+            Custom(DrawScCheck, kScButton, 0.0f, (val.b ? 1 : 0) | (bHot ? 2 : 0) | (s.bMine ? 0 : 8));
+        Open(cb);
+        Close();
+        FullText(one.name, UI_FACE_BOLD, 30, fW - 80, bHot ? kScInkHi : ink);
+        Close();
+      } else {
+        FullName(Keep(one.name), fX[q] + 10, fY[q], fW - fPick - 20, fRow, 30, ink);
+        Holder(fX[q], fY[q]);
+        {
+          const FullUnits units(fTimes);
+          const PullHigh high(fRow / fTimes);
+          g_fControl = fPick / fTimes;
+          if (Control(*pMode, i, one, items, &val, s.bMine))
+            bChanged = true;
+          g_fControl = 188;
+        }
+        Close();
+      }
+      fY[q] += fPitch;
+      if (one.kind == "list" && g_nList == i) {
+        Decl under = Floating(NULL, 0, Sc(fX[q]), Sc(fY[q]), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+        under.d.layout.sizing.width = Fixed(Sc(fW));
+        Open(under);
+        {
+          const FullUnits units(fPitch * 0.55f / 26.0f);
+          if (ListUnder(i, items, &val, s.bMine))
+            bChanged = true;
+        }
+        Close();
+        fY[q] += fPitch * (items.size() * 0.55f + 0.6f);
+      }
+    }
+  }
+
+  // what the one pointed at does, on this map where the mode works that out
+  std::string says = bPresets && nPreset == 0 ? PortText("The mode as its maker set it.") : pMode->about;
+  if (nAt >= 0) {
+    const size_t k = static_cast<size_t>(nAt);
+    says = k < said.eff.size() && !said.eff[k].empty() ? said.eff[k] : pMode->settings[k].gist;
+    if (k < said.read.size() && !said.read[k].empty())
+      says += " " + PortTextF("On this map: {0}", {said.read[k]});
+  }
+  Decl tip = Floating(NULL, 0, Sc(30), Sc(H - 92), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  tip.d.layout.sizing.width = Fixed(Sc(W - 60));
+  tip.d.layout.sizing.height = Fixed(Sc(80));
+  tip.d.layout.padding = Pad(Fs(20), Fs(16), 0, 0);
+  tip.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  tip.d.custom.customData = Custom(DrawEffect, kScTab, 0.0f, 0);
+  Open(tip);
+  Text(Keep(says), UI_FACE_TEXT, Fs(says.size() > 200 ? 21.0f : 25.0f), 0.0f, kLbInkInfo, -1, 1.2f);
+  Close();
+  if (bChanged) {
+    c.settings = SettingsOf(*pMode, v);
+    c.seed = SeedOf(*pMode, v);
+  }
+  Settle(bChanged, c);
+  return bChanged;
+}
+
 void ModesTabBox(float x, float y, float w, float h, const ModeSetUp &s)
 {
   const PortModeDecl *pMode = Find(s.pChoice->id);
@@ -1219,11 +1449,13 @@ void ModesTabBox(float x, float y, float w, float h, const ModeSetUp &s)
   box.d.layout.padding = Pad(Fs(11), Fs(11), Fs(10), Fs(10));
   box.d.layout.childGap = Gap(Fs(3));
   InnerBox(box);
+  static float s_fScroll;
+  Scrolls(&box, &s_fScroll);
   Open(box);
   // the map the game is played on, as Game Options' own box shows it, with what the mode makes
   // of it drawn over it where the mode has a preview to give
   const std::vector<MapShape> shapes = Shapes(*pMode, whole, s.pszMapFile);
-  const float fPic = fminf(w - 26, 150);
+  const float fPic = fminf(w - 26, h < 600 ? 110.0f : 150.0f);
   MapPreview("skmodepic", s.pMap, s.nTileset, s.pszMapTitle, s.nMapW, s.nMapH, fPic, fPic, 30, false, false, NULL,
              shapes.empty() ? NULL : &shapes);
   Decl gap;

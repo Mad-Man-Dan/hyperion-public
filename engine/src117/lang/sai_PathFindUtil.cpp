@@ -8,6 +8,7 @@
 #include "../h/sai_PathCreate.h"    // ep_glob_t, for the tile map's offset
 #include "../gen/globals117.h"
 #include "../h/CUnitBounds.h"    // Hyperion: g_bFinderSideCheck, FinderSideDiffer
+#include "../port/gameplay/port_pathwork.h"  // Hyperion: PathBinsOwnUse
 
 #include <string.h>              // memmove, memcpy
 
@@ -104,8 +105,51 @@ extern bin_t gBins[128] OC_UNALIGNED;
 // rect starting at or past the last edge, whose walk 1.17 takes past the table's end. A point
 // at or past the last edge is walked as 1.17 walks it. HYPERION_FINDER_CHECK=1 walks as well
 // and compares.
+#if !defined(OC_DLL_MODE) && !defined(_M_IX86)
+// Hyperion: the table through a pointer per thread, 1.17's on the game's thread
+// (PathBinsOwnUse), with the two above
+struct bins_store_t {
+  int *pEdges;
+  int *pNum;
+  int *pIX;
+  bin_t *pBins;
+  bool bInOrder;
+  int nLast;  // the strip the last point was in
+};
+struct bins_own_t {
+  int edges[129];
+  int nNum;
+  int ix[130];
+  bin_t bins[128];
+};
+static constexpr bins_store_t s_binsGame = {dword_69EC08, &gNumBins, gBinIX, gBins, false, 0};
+static thread_local bins_store_t t_bins = s_binsGame;
+
+void *PathBinsOwnNew()
+{
+  return new bins_own_t();
+}
+
+void PathBinsOwnUse(void *pv)
+{
+  if (pv == NULL) {
+    t_bins = s_binsGame;
+    return;
+  }
+  bins_own_t *p = static_cast<bins_own_t *>(pv);
+  t_bins = {p->edges, &p->nNum, p->ix, p->bins, false, 0};
+}
+
+#define dword_69EC08 (t_bins.pEdges)
+#define gNumBins (*t_bins.pNum)
+#define gBinIX (t_bins.pIX)
+#define gBins (t_bins.pBins)
+#define s_bBinsInOrder (t_bins.bInOrder)
+#define s_nBinsLast (t_bins.nLast)
+#else
 static bool s_bBinsInOrder = false;
 static int s_nBinsLast;  // the strip the last point was in
+#endif
 
 static int *BinsEdge(int x)
 {

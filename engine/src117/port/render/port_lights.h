@@ -34,12 +34,18 @@ int PortLightsFrame(PortLightGpu *pOut, int nMax);
 std::string PortLightsJson(void);
 bool PortLightSet(const PortJson &j, std::string *pError);
 bool PortLightsSave(std::string *pPath);
+// The widest light's radius, in game pixels; 0 with no lights. And an image's light's, 0
+// when it gives none.
+int PortLightsReach(void);
+int PortLightImageReach(unsigned int nImage);
 
 // The 2D lights (port_lights.cpp): CSprite::DrawAll begins and ends each
 // map pass's lights, and CSprite::Draw tells of each image it draws, by its images.dat
 // place and its map position. Reading only.
 void PortLightsBegin(void);
 void PortLightImage(unsigned int nImage, int nMapX, int nMapY);
+// Whether PortLightImage takes an image's light, after PortLightsBegin; reads only.
+bool PortLightImageGives(unsigned int nImage);
 void PortLightsEnd(void);
 
 #endif

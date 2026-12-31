@@ -18,8 +18,8 @@ replays and saves check against.
 ## Status
 
 Shipped in v0.3.6-beta (2026-10-18): replays and saves of Hyperion games, the rule record,
-snapshots and Replay TV. The simulation revision is `HX_SIM_REVISION` 16
-(`src117/h/hxsim.h`); the state hash is version 9 (`h/port_synchash.h`). A classic game's replay
+snapshots and Replay TV. The simulation revision is `HX_SIM_REVISION` 24
+(`src117/h/hxsim.h`); the state hash is version 10 (`h/port_synchash.h`). A classic game's replay
 stays 1.17's byte for byte, which the replay suite holds to.
 
 ## Formats
@@ -116,7 +116,7 @@ takes only for a map of that size (`lang/sai_LoadSave.cpp`).
   `checkModFingerprint` is 0; where the mods under it differ, the refusal names both lists).
 - The **hash version** is not a gate. `SYNC` is read only when the section's version equals
   `SYNC_HASH_VERSION`, so a Hyperion replay recorded with an earlier hash plays normally but
-  unchecked, and a save loaded is logged "not compared": since version 9 (2026-10-18)
+  unchecked, and a save loaded is logged "not compared": since version 10 (2026-11-09)
   that is every file written before that date. The harness's Hyperion set was recorded again with
   version 9; the version 8 references are kept in `testrun\hash_v8_refs\`.
 
@@ -169,6 +169,12 @@ parser of commands take (`NetCmdWideSize`), and its save keeps every human's sel
 groups in `HXST`. A replay or save without it selects 12. `HX_OPT_ORDER_QUEUE` is StarCraft:
 Remastered's order fixes, which every new game records; it is an option rather than a
 revision so that the replays and saves of revision 16 made before it still play, without them.
+`HX_OPT_SPRITE_SIGHT` is one for the same reason: with it a sprite keeps the set of the slots
+past 7 that see it when the slots 0 to 7 lose sight of it (`gameplay.md`), and every new game
+records it. `HX_OPT_CROWDS` is the waiting of a unit that stands on another (`gameplay.md`,
+"Crowds"), which a new game that walks in cells records. `HX_OPT_GROUP_ATTACK` is the group attack
+(`gameplay.md`), which every new game by Hyperion's rules records: its command is 0x8E, sent in
+chunks as 0x8C is, and its save keeps the units' target lists in `HXST`.
 In `CUnit::SetOrder_Target_type_interrupt` an order the game gives a unit is dropped when the
 unit's queue holds 8 or the order pool is at 90%, as a player's queued command is, unless the
 unit's order is UndoTransparentWorker (0x97); and an SCV putting up a building (0x21) with a full
@@ -235,7 +241,12 @@ state; the order of the free and used lists of units, sprites, images, thingies 
 a load would otherwise rebuild in slot order; the counters between the game's passes (the trigger
 pass and clock, the leaderboard, the victory check, the fog and power update, the order slots, the
 creep, the AI's); the AI's demands, whose pointers are saved as the pool or captain table they
-point into and an offset; the player tables' extra entries and the vision of the slots past 7; the
+point into and an offset (a nation's captains are a heap block of the map's areas, and a
+pointer is that nation's only within the block's own length: taken as `captains_alloc`'s 2,500
+long, a block reached over the next nations', a pointer was saved as an offset past the end of
+an earlier nation's and loaded right only where the heap laid the blocks out as the saving run's
+had, so a loaded game's AI hash differed from run to run; such an offset in an older save is
+the captain it lands on in this run's blocks, or none); the player tables' extra entries and the vision of the slots past 7; the
 cargo lists of a game with wide unit ids; and in a game with rich bases, the resources that turned
 rich and each unit's rich byte (`RichBasesSave`, `RichBasesLoad`), after the rest, which `HXMU`,
 read first, says is there.

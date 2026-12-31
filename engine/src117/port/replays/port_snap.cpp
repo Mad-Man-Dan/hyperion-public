@@ -27,6 +27,7 @@
 #include "../lan/port_stormnet.h"  // PortNetSnapSave, PortNetSnapRestore
 #include "../render/port_scene.h"  // PortSceneStateRestored
 #include "../../h/CUnitBounds.h"  // FinderSideRebuild
+#include "../../h/unitlist.h"  // UnitListDirty
 #include "../../h/pos.h"          // mpoint_t, for TAI_Captain.h
 #include "../../h/TAI_Captain.h"  // CaptainSlotsForget
 #include "../../h/oc_data.h"
@@ -426,6 +427,7 @@ size_t RegionPageBytes(const Region &r, size_t nPage)
 
 void Take(int nLine, unsigned nFrame)
 {
+  FinderIdxSync();  // the finder indices into the units
   const auto t0 = std::chrono::steady_clock::now();
   Regions();
   // the line's last snapshot before this frame, whose pages may be shared
@@ -498,6 +500,7 @@ void Put(const Snap &s, bool bFeed)
   ReplayHxRewound(s.nFrame);
   PortSceneStateRestored();
   FinderSideRebuild();  // the orderings' sides
+  UnitListDirty();  // the unit lists' table
   CaptainSlotsForget();  // the captains' unit slots
   g_msRestore = MsSince(t0);
 }

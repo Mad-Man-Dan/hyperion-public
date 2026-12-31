@@ -8,8 +8,10 @@
 #include <string.h>
 #include <SDL3/SDL.h>
 #include "port_frontkit.h"
+#include "port_frontdevice.h"
 #include "port_frontscreens.h"  // FrontLog
 #include "../platform/port_settings.h"    // the theme's settings
+#include "../platform/port_winmsg.h"      // WinMsgTextWanted
 
 namespace FrontKit {
 
@@ -92,6 +94,12 @@ ScLook kScDropHi = {KitRgb(0x010305), KitRgb(0x09223c), KitRgb(0x9ed7ff), KitRgb
                           {0.0f, 0.0f, 0.0f, 1.0f}, 5};
 ScLook kScOff = {KitRgb(0x010910), KitRgb(0x010910), KitRgb(0x39506d), KitRgb(0x010910),
                        {0.0f, 0.0f, 0.0f, 0.0f}, 6};
+UiColor kPadFace = KitRgb(0x052a4d);
+UiColor kPadFaceGold = KitRgb(0x3a1603);
+UiColor kPadInkGold = KitRgb(0xfff3c8);
+UiColor kPadRing = KitRgb(0xd9f4ff);
+UiColor kPadHint = KitRgb(0xc9e6fb);
+UiColor kPadDark = KitRgb(0x03162a);
 UiColor kScInkNav = KitRgb(0x9aebff);
 UiColor kScInkTipHead = KitRgb(0xc1ffff);
 UiColor kScInkClock = KitRgb(0x538393);
@@ -267,8 +275,11 @@ void LayoutCheckEnd(const char *pszWhere)
 void Open(const Decl &x)
 {
   ++g_nDepth;
+  Clay_ElementDeclaration d = x.d;
+  d.userData = UiZoomMark();
+  PadOpen(d.id.id, d.clip.vertical);
   Clay__OpenElement();
-  Clay__ConfigureOpenElement(x.d);
+  Clay__ConfigureOpenElement(d);
 }
 
 __declspec(noinline) void Close(void)
@@ -286,6 +297,7 @@ __declspec(noinline) void Close(void)
     return;
   }
   --g_nDepth;
+  PadClose();
   Clay__CloseElement();
 }
 
@@ -297,6 +309,8 @@ void TextWith(const char *psz, UiFace face, float fSize, float fSpacingEm, UiCol
 {
   Clay_TextElementConfig k;
   SDL_zero(k);
+  if (PadShown())
+    nUnderline = -1;  // the letters are a keyboard's
   k.userData = reinterpret_cast<void *>(static_cast<intptr_t>((nUnderline + 1) | nFlags));
   k.textColor = Col(c);
   k.fontId = static_cast<uint16_t>(face);
@@ -389,12 +403,21 @@ const char *GameTypeName(int n)
 // The pointer is over the element (as the last frame laid it out).
 bool Over(Clay_ElementId id)
 {
-  return Clay_PointerOver(id);
+  if (TouchScrolls())
+    return false;  // nothing is lit as it goes by under the finger
+  if (LowNow())
+    return PadSelected(id) || LowOver(id);
+  return PadSelected(id) || Clay_PointerOver(id);
 }
 
 // The element was clicked: the button went down and came up on it.
 bool Clicked(Clay_ElementId id)
 {
+  PadSee(id, PortText("Choose"));
+  if (LowNow())
+    return PadClicked(id) || LowClicked(id);
+  if (PadParked())
+    return PadClicked(id);
   if (g_bPressed && Over(id))
     g_nPressedOn = id.id;
   return g_bReleased && g_nPressedOn == id.id && Over(id);
@@ -404,6 +427,11 @@ bool DoubleClicked(Clay_ElementId id)
 {
   static uint32_t s_nLast;  // the element clicked last; 0 none, after a double click
   static Uint64 s_nAt;
+  // A does at once what a second click does, and coming to a row is no click
+  if (PadClicked(id))
+    return true;
+  if (PadLanded(id))
+    return false;
   const Uint64 nNow = SDL_GetTicks();
   const bool bDouble = s_nLast == id.id && nNow - s_nAt < 450;
   s_nLast = bDouble ? 0 : id.id;
@@ -420,6 +448,114 @@ bool Key(int nVk)
 }
 
 int g_nWheel;  // the frame's wheel turns, 120 a notch, up positive
+int g_nTabStep;
+static unsigned g_nKitFrame = 1, g_nDialogFrame;  // the kit's count of frames, and a dialog's last
+
+float MenuZoom(void)
+{
+  static const char *const s_pszFixed = getenv("HYPERION_MENU_ZOOM");
+  if (s_pszFixed != NULL)
+    return static_cast<float>(SDL_clamp(atof(s_pszFixed), 1.0, 2.0));
+#if defined(__ANDROID__)
+  // a unit of the design as Android measures sizes, in 160ths of an inch: 0.65 makes the
+  // menus' text the size its apps' small text has. 1.3 is as large as the screens have room for.
+  const float fDensity = SDL_GetWindowDisplayScale(WinMsgSdlWindow());
+  // against the stage's own scale, the same whatever zoom is being drawn at
+  if (fDensity > 0.0f)
+    return SDL_clamp(0.65f * fDensity * UiZoomNow() / UiScale(), 1.0f, 1.3f);
+#endif
+  return 1.0f;
+}
+
+ZoomIn::ZoomIn(float w) : fWas(UiZoomNow())
+{
+  if (fWas > 1.0f)
+    UiZoom(fWas * SDL_clamp(UiWidth() / Sc(1) * 0.95f / w, 1.0f, 1.25f));
+}
+
+ZoomIn::~ZoomIn()
+{
+  UiZoom(fWas);
+}
+
+ZoomNone::ZoomNone() : fWas(UiZoom(1.0f)), fTop(132 * fWas), fFoot(74 * fWas)
+{
+}
+
+ZoomNone::~ZoomNone()
+{
+  UiZoom(fWas);
+}
+
+int TabStepped(int nAt, int n)
+{
+  return (nAt + g_nTabStep + n) % n;
+}
+
+void Scrolls(Decl *pBox, float *pfAt)
+{
+  const Clay_ScrollContainerData s = Clay_GetScrollContainerData(pBox->d.id);
+  const float fMost = s.found ? fmaxf(0.0f, s.contentDimensions.height - s.scrollContainerDimensions.height) : 0.0f;
+  *pfAt = SDL_clamp(*pfAt + WheelPixels(pBox->d.id, Sc(80)), 0.0f, fMost);
+  pBox->d.clip.vertical = true;
+  pBox->d.clip.childOffset.y = -*pfAt;
+}
+
+// A column that scrolls with the wheel once its rows are taller than it is: ScrollOpen, the rows,
+// ScrollClose. The bar at its right edge says where it is; the column stands at its parent's foot.
+void ScrollOpen(const char *pszId, const char *pszRows, float fWidth, float &fScroll, float fMax, float fGap)
+{
+  Decl clip;
+  clip.d.id = Id(pszId);
+  clip.d.layout.sizing.width = Fixed(fWidth);
+  clip.d.layout.sizing.height = Grow();
+  clip.d.clip.vertical = true;
+  fScroll = SDL_clamp(fScroll + WheelPixels(clip.d.id, Sc(90)), 0.0f, fMax);
+  clip.d.clip.childOffset.y = -fScroll;
+  Open(clip);
+  Decl rows;
+  rows.d.id = Id(pszRows);
+  rows.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+  rows.d.layout.sizing.width = Grow();
+  rows.d.layout.childGap = Gap(Fs(fGap));
+  Open(rows);
+}
+
+void ScrollClose(void)
+{
+  Close();
+  Close();
+}
+
+void ScrollBar(const char *pszId, const char *pszRows, float fScroll, float &fMax, int nZ)
+{
+  const Clay_ElementData in = Clay_GetElementData(Id(pszRows)), out = Clay_GetElementData(Id(pszId));
+  fMax = in.found && out.found && in.boundingBox.height > out.boundingBox.height + 1.0f
+             ? in.boundingBox.height - out.boundingBox.height
+             : 0.0f;
+  if (fMax <= 0.0f)
+    return;
+  const float fShare = out.boundingBox.height / in.boundingBox.height;
+  Decl bar = Floating(NULL, 0, Sc(14), -out.boundingBox.height * (1.0f - fShare) + fScroll * fShare, nZ,
+                      CLAY_ATTACH_POINT_RIGHT_BOTTOM, CLAY_ATTACH_POINT_RIGHT_BOTTOM);
+  bar.d.layout.sizing.width = Fixed(Sc(5));
+  bar.d.layout.sizing.height = Fixed(out.boundingBox.height * fShare);
+  bar.d.backgroundColor = Col(kScKnob);
+  bar.d.floating.pointerCaptureMode = CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH;
+  Open(bar);
+  Close();
+}
+
+void DialogIsUp(void)
+{
+  PadLayer();
+  g_nDialogFrame = g_nKitFrame;
+}
+
+bool DialogWasUp(void)
+{
+  return g_nDialogFrame + 1 >= g_nKitFrame;
+}
 std::deque<ScDraw> g_draws;  // Custom's
 std::deque<UiCustom> g_customs;
 
@@ -482,6 +618,26 @@ int WheelRows(bool bOver, int nPerNotch)
 float WheelPixels(bool bOver, float fPerNotch)
 {
   return bOver ? -g_nWheel / 120.0f * fPerNotch : 0.0f;
+}
+
+int WheelRows(Clay_ElementId list, int nPerNotch)
+{
+  float fPixels;
+  int nRows;
+  const bool bOver = PadScroll(list, true, &fPixels, &nRows);
+  if (g_nWheel == TOUCH_WHEEL)
+    return bOver ? TouchRows(list.id) : 0;
+  return WheelRows(bOver, nPerNotch) + nRows;
+}
+
+float WheelPixels(Clay_ElementId list, float fPerNotch)
+{
+  float fPixels;
+  int nRows;
+  const bool bOver = PadScroll(list, false, &fPixels, &nRows);
+  if (g_nWheel == TOUCH_WHEEL)
+    return bOver ? TouchPixels() : 0.0f;
+  return WheelPixels(bOver, fPerNotch) + fPixels;
 }
 
 std::vector<std::string> Words(const char *psz)
@@ -671,15 +827,35 @@ float FitSize(const Decl &b, const char *psz, UiFace face, float fSize, float fS
   } else {
     // a button that grows: its width at the last frame
     const Clay_ElementData e = Clay_GetElementData(b.d.id);
-    if (!e.found)
-      return fSize;
+    if (!e.found || e.boundingBox.width <= 0.0f)
+      return fSize;  // not laid out before
     fWidth = e.boundingBox.width;
   }
   const float fRoom = fWidth - 2.0f * UiPx(fPad) - fBeside;
   const float fLeast = fSize * 0.6f;
-  while (fSize > fLeast && UiTextWidth(face, roundf(UiPx(fSize)), roundf(UiPx(fSize * fSpacingEm)), psz) > fRoom)
+  // two pixels to spare: a button as wide as its label rounds to a hair less than it needs, and
+  // would shrink a little more each frame
+  while (fSize > fLeast && UiTextWidth(face, roundf(UiPx(fSize)), roundf(UiPx(fSize * fSpacingEm)), psz) > fRoom + 2.0f)
     fSize *= 0.95f;
   return fSize;
+}
+
+// A raised button with the controller's button that presses it: at its left, or for WEARS_RIGHT at
+// its right, smaller on a mini button.
+enum { WEARS_GOLD = 0x100, WEARS_RIGHT = 0x200, WEARS_MINI = 0x400 };
+
+void DrawScWears(float x, float y, float w, float h, void *pCtx)
+{
+  const ScDraw &d = *static_cast<const ScDraw *>(pCtx);
+  ScDraw face = d;
+  face.n = 0;
+  DrawScRaised(x, y, w, h, &face);
+  const bool bMini = (d.n & WEARS_MINI) != 0;
+  const bool bTall = h >= Sc(66);
+  const float fHigh = fminf(Sc(bMini ? 26.0f : bTall ? 38.0f : 30.0f), h - Sc(4)), fIn = Sc(bMini ? 8.0f : bTall ? 14.0f : 9.0f);
+  const int nIcon = PortPadMenuButton(d.n & 0xFF);
+  PadIconDraw(nIcon, (d.n & WEARS_RIGHT) != 0 ? x + w - fIn - fHigh * PadIconWidth(nIcon) : x + fIn, y + (h - fHigh) / 2,
+              fHigh, (d.n & WEARS_GOLD) != 0, d.f);
 }
 
 // A large button (SC2's BattlenetStandardButton, or the gold BattlenetAlternateButton), its
@@ -688,24 +864,37 @@ bool ScButton(Decl b, const char *pszLabel, char cKey, bool bGold, bool bEnabled
 {
   const bool bHot = bEnabled && Over(b.d.id);
   const bool bClicked = bEnabled && Clicked(b.d.id);
+  bool bPressed = false;
+  if (bEnabled)
+    PadSee(b.d.id, PortText("Press"));
+  const int nWears = PadWears(b, bGold, bEnabled, &bPressed);
+  const Clay_SizingAxis &high = b.d.layout.sizing.height;
+  const bool bTall = high.type == CLAY__SIZING_TYPE_FIXED && high.size.minMax.min >= Sc(66);  // a small screen's
+  const float fPad = nWears < 0 ? 24.0f : bTall ? 62.0f : 46.0f;  // the same at each side, so the label stays in the middle
   b.d.layout.childAlignment.x = CLAY_ALIGN_X_CENTER;
   b.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
-  b.d.layout.padding = Pad(Fs(24), Fs(24), 0, 0);
-  b.d.custom.customData =
-      Custom(DrawScRaised, !bEnabled ? kScOff : bGold ? (bHot ? kScAcceptHi : kScAccept) : bHot ? kScButtonHi : kScButton);
+  b.d.layout.padding = Pad(Fs(fPad), Fs(fPad), 0, 0);
+  const ScLook &look = !bEnabled ? kScOff : bGold ? (bHot ? kScAcceptHi : kScAccept) : bHot ? kScButtonHi : kScButton;
+  b.d.custom.customData = nWears >= 0 ? Custom(DrawScWears, look, bEnabled ? 1.0f : 0.4f, nWears | (bGold && bEnabled ? WEARS_GOLD : 0))
+                                      : Custom(DrawScRaised, look);
   Open(b);
   const std::string label = Upper(pszLabel);
   const UiColor c = !bEnabled ? kScInkOff : bHot ? kScInkHi : bGold ? kScInkAccept : kScInkButton;
-  Text(Keep(label), UI_FACE_WIDE, FitSize(b, label.c_str(), UI_FACE_WIDE, Fs(17), 0.04f, Fs(24)), 0.04f, c,
+  // a button as wide as its label keeps the label's size as the icon comes and goes
+  const bool bFits = b.d.layout.sizing.width.type == CLAY__SIZING_TYPE_FIT;
+  const float fSize = Fs(bTall ? 26.0f : 17.0f);
+  Text(Keep(label), UI_FACE_WIDE, bFits ? fSize : FitSize(b, label.c_str(), UI_FACE_WIDE, fSize, 0.04f, Fs(fPad), Sc(4)), 0.04f, c,
        bEnabled && cKey ? KeyAt(label.c_str(), cKey) : -1);
   Close();
-  return bClicked;
+  return bClicked || bPressed;
 }
 
 bool ScCheck(Decl b, const char *pszLabel, char cKey, bool bOn, bool bEnabled)
 {
   const bool bClicked = bEnabled && Clicked(b.d.id);
   const bool bHot = bEnabled && Over(b.d.id);
+  if (bEnabled)
+    PadSee(b.d.id, bOn ? PortText("Turn off") : PortText("Turn on"));
   b.d.layout.sizing.height = Fixed(Sc(40));
   b.d.layout.childGap = Gap(Fs(12));
   b.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
@@ -732,9 +921,32 @@ void DrawScEdit(float x, float y, float w, float h, void *pCtx)
   UiRing(x, y, w, h, bFocus ? kScTabHi.rim : kScDdRim, Sc(4), Sc(2));
 }
 
+// The foot of the box being typed in, as laid out; below zero with none.
+static float g_fEditFoot = -1.0f;
+
+void KitFrameEnd(void)
+{
+  ++g_nKitFrame;
+  g_nTabStep = 0;
+  LowFrameEnd();
+  // the menus rise until the box being typed in is above the screen's keyboard
+  const float fSeen = static_cast<float>(UiHeight() - WinMsgKeyboardCovers());
+  const float fTo = g_fEditFoot >= 0.0f && WinMsgKeyboardCovers() > 0 ? fmaxf(0.0f, g_fEditFoot + Sc(20) - fSeen) : 0.0f;
+  g_fMenuLift += (fTo - g_fMenuLift) * 0.3f;
+  if (fabsf(fTo - g_fMenuLift) < 1.0f)
+    g_fMenuLift = fTo;
+  UiLayoutLift(g_fMenuLift);
+  g_fEditFoot = -1.0f;
+}
+
 void ScEdit(Decl b, std::string *pText, size_t nMax, const char *pszPlaceholder, bool bFocus)
 {
   if (bFocus) {
+    WinMsgTextWanted(Clicked(b.d.id), DialogWasUp());
+    PadSee(b.d.id, PortText("Type"));
+    const Clay_ElementData at = Clay_GetElementData(b.d.id);
+    if (at.found)
+      g_fEditFoot = at.boundingBox.y + at.boundingBox.height;
     // the typing is this box's: taken, so no other box drawn after it has it too; a character
     // of several bytes goes in whole or not at all, and Backspace takes it whole
     for (size_t i = 0; i < g_typed.size();) {
@@ -758,7 +970,20 @@ void ScEdit(Decl b, std::string *pText, size_t nMax, const char *pszPlaceholder,
   b.d.custom.customData = Custom(DrawScEdit, kScButton, 0.0f, bFocus ? 1 : 0);
   Open(b);
   if (pText->empty()) {
-    Text(pszPlaceholder != NULL ? pszPlaceholder : "", UI_FACE_TEXT, Fs(18), 0.0f, kScInkOff);
+    // on one line in a box of a set width: a longer language's words are set smaller, then cut
+    std::string hint = pszPlaceholder != NULL ? pszPlaceholder : "";
+    float fSize = 18;
+    const Clay_ElementData was = Clay_GetElementData(b.d.id);
+    const float fWide = b.d.layout.sizing.width.type == CLAY__SIZING_TYPE_FIXED ? b.d.layout.sizing.width.size.minMax.min
+                        : was.found                                              ? was.boundingBox.width
+                                                                                 : 0.0f;
+    if (fWide > 0.0f) {
+      const float fRoom = fWide - Sc(34);
+      while (fSize > 13 && UiTextWidth(UI_FACE_TEXT, roundf(UiPx(Fs(fSize))), 0.0f, hint.c_str()) > fRoom)
+        fSize -= 1;
+      hint = Elide(hint, UI_FACE_TEXT, Fs(fSize), fRoom);
+    }
+    Text(Keep(hint), UI_FACE_TEXT, Fs(fSize), 0.0f, kScInkOff);
   } else {
     Text(Keep(*pText), UI_FACE_TEXT, Fs(18), 0.0f, kScInkHi);
   }
@@ -779,15 +1004,29 @@ bool ScMini(Decl b, const char *pszLabel, char cKey, bool bEnabled)
 {
   const bool bHot = bEnabled && Over(b.d.id);
   const bool bClicked = bEnabled && Clicked(b.d.id);
+  bool bPressed = false;
+  if (bEnabled)
+    PadSee(b.d.id, PortText("Press"));
+  const int nWears = PadWears(b, false, bEnabled, &bPressed);
+  // the right trigger is at the right, as the way it goes is
+  const bool bRight = nWears == PAD_RT;
+  const float fLeft = nWears < 0 ? 22.0f : bRight ? 16.0f : 42.0f, fRight = nWears < 0 ? 22.0f : bRight ? 46.0f : 16.0f;
   b.d.layout.childAlignment.x = CLAY_ALIGN_X_CENTER;
   b.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
-  b.d.layout.padding = Pad(Fs(22), Fs(22), 0, 0);
-  b.d.custom.customData = Custom(DrawScRaised, !bEnabled ? kScOff : bHot ? kScMiniHi : kScMini);
+  b.d.layout.padding = Pad(Fs(fLeft), Fs(fRight), 0, 0);
+  const ScLook &look = !bEnabled ? kScOff : bHot ? kScMiniHi : kScMini;
+  b.d.custom.customData =
+      nWears >= 0 ? Custom(DrawScWears, look, bEnabled ? 1.0f : 0.4f, nWears | WEARS_MINI | (bRight ? WEARS_RIGHT : 0))
+                  : Custom(DrawScRaised, look);
   Open(b);
-  Text(pszLabel, UI_FACE_TEXT, FitSize(b, pszLabel, UI_FACE_TEXT, Fs(16), 0.0f, Fs(22)), 0.0f,
+  // on a button as high as a small screen's, larger words
+  const Clay_SizingAxis &high = b.d.layout.sizing.height;
+  const bool bTall = high.type == CLAY__SIZING_TYPE_FIXED && high.size.minMax.min >= Sc(50);
+  Text(pszLabel, bTall ? UI_FACE_BOLD : UI_FACE_TEXT,
+       FitSize(b, pszLabel, bTall ? UI_FACE_BOLD : UI_FACE_TEXT, Fs(bTall ? 21 : 16), 0.0f, Fs((fLeft + fRight) / 2)), 0.0f,
        !bEnabled ? kScInkOff : bHot ? kScInkHi : kScInkMini, bEnabled && cKey ? KeyAt(pszLabel, cKey) : -1);
   Close();
-  return bClicked;
+  return bClicked || bPressed;
 }
 
 bool ScMiniTab(Decl b, const char *pszLabel, char cKey, bool bOn)
@@ -813,6 +1052,7 @@ UiColor *const kThemed[] = {
     &kScAvaGlass, &kScAvaHover, &kScAvaHoverBand, &kScAvaFaceTop, &kScAvaFaceBot, &kScPartyTop,
     &kScPartyFillTop, &kScPartyFillBot, &kScPartyBot, &kScCountRim, &kScCountBevel, &kScClockFill,
     &kScClockRim, &kScToastTop, &kScToastBot, &kScToastRim, &kScToastEdge, &kScToastShimmer, &kDShadow,
+    &kPadFace, &kPadFaceGold, &kPadInkGold, &kPadRing, &kPadHint, &kPadDark,
     &kScTask.top, &kScTask.bot, &kScTask.rim, &kScTask.lip, &kScTask.halo, &kScTaskHi.top, &kScTaskHi.bot,
     &kScTaskHi.rim, &kScTaskHi.lip, &kScTaskHi.halo, &kLbInkInfo, &kLbInkDesc, &kLbInkEmpty, &kLbInner,
     &kLbInnerRim, &kLbItem, &kLbItemHi, &kLbItemRim, &kLbDivider, &kLbHyperionRim,

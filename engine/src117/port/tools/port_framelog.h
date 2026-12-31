@@ -25,5 +25,8 @@ struct PortFrameLogFrame {
 };
 void PortFrameLogShown(const PortFrameLogFrame &frame);
 void PortFrameLogDrawEnd(const double *adPartMs);
+// A frame was shown again while the game's frame ran on the tick thread (PortPresentAgain): its
+// row, with in_tick 1, the present's ms and what the last row said of the camera and the scene.
+void PortFrameLogAgain(double dPresentMs);
 
 #endif

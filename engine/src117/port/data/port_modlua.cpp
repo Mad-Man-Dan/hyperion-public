@@ -34,6 +34,7 @@
 
 #include "lua.h"
 #include "lualib.h"
+#include "Luau/Common.h"  // LUAU_FASTFLAG
 
 #include "port_modlua.h"
 #include "port_modstatus.h"
@@ -78,6 +79,8 @@
 #include "../../h/playervision.h"  // VisionHxHidden, VisionHxUnexplored
 #include "../../h/minimap.h"       // do_minimap_ping
 #include "../../gen/globals117.h"
+
+LUAU_FASTFLAG(LuauTableArrayAdjustCheck)
 
 #ifndef gubUnitArmor_g
 extern BYTE gubUnitArmor_g[228] OC_UNALIGNED;
@@ -1719,33 +1722,51 @@ int HxLose(lua_State *L) {
   return 0;
 }
 
+std::string ModeValue(lua_State *L, int nValue, int nDepth);
+
 // A line's text: the mode's language file when it has the key, else the string as it is, with
 // each %s or %d in it taken by the next of the values given.
-std::string ModeText(lua_State *L, const std::string &key, int nValues) {
+std::string ModeText(lua_State *L, const std::string &key, int nValues, int nDepth = 0) {
   std::string text = g_modeId.empty() ? key : ModLangModeText(g_modeId, key);
   if (nValues <= 0 || !lua_istable(L, nValues))
     return text;
   lua_rawgetfield(L, nValues, "values");
   const int t = lua_istable(L, -1) ? lua_gettop(L) : nValues;
   const int n = static_cast<int>(lua_objlen(L, t));
+  size_t from = 0;  // past the value before, whose own text may have a % in it
   for (int k = 1; k <= n; ++k) {
-    const size_t at = text.find('%');
+    const size_t at = text.find('%', from);
     if (at == std::string::npos || at + 1 >= text.size())
       break;
     lua_rawgeti(L, t, k);
-    std::string one;
-    if (lua_isnumber(L, -1)) {
-      char sz[40];
-      snprintf(sz, sizeof sz, "%.10g", lua_tonumber(L, -1));
-      one = sz;
-    } else if (lua_isstring(L, -1)) {
-      one = lua_tostring(L, -1);
-    }
+    const std::string one = ModeValue(L, lua_gettop(L), nDepth);
     lua_pop(L, 1);
     text = text.substr(0, at) + one + text.substr(at + 2);
+    from = at + one.size();
   }
   lua_pop(L, 1);
   return text;
+}
+
+// A value in a line: a number, a text, one of the mode's keys (mode/...), or a line of its own as
+// {text = key, values = {...}}, four deep at most.
+std::string ModeValue(lua_State *L, int nValue, int nDepth) {
+  if (lua_isnumber(L, nValue)) {
+    char sz[40];
+    snprintf(sz, sizeof sz, "%.10g", lua_tonumber(L, nValue));
+    return sz;
+  }
+  if (lua_isstring(L, nValue)) {
+    const std::string s = lua_tostring(L, nValue);
+    return s.compare(0, 5, "mode/") == 0 ? ModeText(L, s, 0) : s;
+  }
+  if (!lua_istable(L, nValue) || nDepth >= 4)
+    return std::string();
+  luaL_checkstack(L, 8, "a line's values");
+  lua_rawgetfield(L, nValue, "text");
+  const std::string key = lua_isstring(L, -1) ? lua_tostring(L, -1) : "";
+  lua_pop(L, 1);
+  return ModeText(L, key, nValue, nDepth + 1);
 }
 
 // Presentation: the game, the replay and the other players are the same with it or without.
@@ -1789,6 +1810,8 @@ int HxHud(lua_State *L) {
     value = g_modeId.empty() ? lua_tostring(L, 2) : ModLangModeText(g_modeId, lua_tostring(L, 2));
   } else if (lua_isboolean(L, 2)) {
     value = lua_toboolean(L, 2) ? "1" : "0";
+  } else if (lua_istable(L, 2)) {
+    value = ModeValue(L, 2, 0);
   }
   for (auto &h : g_hud)
     if (h.first == key) {
@@ -2920,7 +2943,10 @@ void Freeze(lua_State *L, int idx, std::set<const void *> *pSeen) {
   }
 }
 
+// Luau's own check on a table's size, which its release leaves off: without it table.move with
+// extreme bounds crashes the program, past what pcall catches.
 lua_State *NewState(Heap *pHeap, bool bView = false) {
+  FFlag::LuauTableArrayAdjustCheck.value = true;
   lua_State *L = lua_newstate(Alloc, pHeap);
   if (L == nullptr)
     return nullptr;

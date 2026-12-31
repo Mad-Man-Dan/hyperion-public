@@ -98,7 +98,7 @@ BOOL CUnit::sub_41BFE0(int nRange, int nArg1)
       } else {
         if ((bAttacking || (dwFlags & 0x8000000)) &&
             (gPlayerData[bPlayer].nType != 1 || !(dwFlags & 8))) {
-          if (pOrderTarget == (CUnit *)dwUnion7C)
+          if (pOrderTarget.v == (CUnit *)dwUnion7C.v)
             dwUnion7C = 0;
           pOrderTarget = NULL;
           return 0;
@@ -107,7 +107,7 @@ BOOL CUnit::sub_41BFE0(int nRange, int nArg1)
           return 0;
       }
     } else {
-      if (pOrderTarget == (CUnit *)dwUnion7C)
+      if (pOrderTarget.v == (CUnit *)dwUnion7C.v)
         dwUnion7C = 0;
       pOrderTarget = NULL;
     }
@@ -623,7 +623,7 @@ void CUnit::HangarHideFighter(CUnit *pFighter)
   else
     pHangarDeployedHead = pFighter->pHangarNext;
   if (pFighter->pHangarNext != NULL)
-    pFighter->pHangarNext->pHangarPrev = pFighter->pHangarPrev;
+    pFighter->pHangarNext->pHangarPrev = pFighter->pHangarPrev.v;
   --bHangarCountBuilding;
 
   pFighter->pHangarNext = pHangarDockedHead;
@@ -720,7 +720,7 @@ void CUnit::sub_41CFE0()
     --pHangarParent->bHangarCount;
 
   if (pHangarNext != NULL)
-    pHangarNext->pHangarPrev = pHangarPrev;
+    pHangarNext->pHangarPrev = pHangarPrev.v;
 }
 
 // CUnit::OrderInterceptorsAttack
@@ -969,12 +969,12 @@ void CUnit::DispatchTrainFighter() {
     return;
   }
   case 2: {
-    CUnit *pBuilt = reinterpret_cast<CUnit *>(dwUnionEC);
+    CUnit *pBuilt = reinterpret_cast<CUnit *>(dwUnionEC.v);
     if (pBuilt) {
       pBuilt->Build(pBuilt->GetBuildHpGain(), 0);
-      if (!(reinterpret_cast<CUnit *>(dwUnionEC)->dwFlags & 1))
+      if (!(reinterpret_cast<CUnit *>(dwUnionEC.v)->dwFlags & 1))
         return;
-      HangarConstructionFinished(reinterpret_cast<CUnit *>(dwUnionEC));
+      HangarConstructionFinished(reinterpret_cast<CUnit *>(dwUnionEC.v));
       wBuildQueue[bBuildQueueSlot] = 0xE4;
       if (++bBuildQueueSlot >= 5)
         bBuildQueueSlot = 0;
@@ -1033,7 +1033,7 @@ CUnit *CUnit::HangarDeployFighter() {
   if (pHangarDockedHead == pFighter)
     pHangarDockedHead = pFighter->pHangarNext;
   if (pFighter->pHangarNext)
-    pFighter->pHangarNext->pHangarPrev = pFighter->pHangarPrev;
+    pFighter->pHangarNext->pHangarPrev = pFighter->pHangarPrev.v;
   if (pFighter->pHangarPrev)
     pFighter->pHangarPrev->pHangarNext = pFighter->pHangarNext;
   bHangarCount--;

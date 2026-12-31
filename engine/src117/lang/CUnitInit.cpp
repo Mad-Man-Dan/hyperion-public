@@ -31,6 +31,9 @@
 #include "../h/playervision.h"  // Hyperion: the slots past 7
 #include "../h/handicap.h"  // Hyperion: a player's handicap
 #include "../h/mutators.h"  // Hyperion: what a resource holds
+#include "../port/gameplay/port_formations.h"  // Hyperion: FormationsUnitMade
+#include "../h/cells.h"  // Hyperion: CellsUnitMade
+#include "../port/gameplay/port_unitrefs.h"  // Hyperion: UnitRefsOf, UnitRefsDirty
 #include "../port/data/port_formats.h"  // Hyperion: PortSave117Get, PortSave117Size, PortSaveReadIds
 #include "../gen/save117.h"
 #include "../h/platform.h"
@@ -67,6 +70,13 @@
 #include "../h/placebox.h"      // ours: placebox_show_geyser
 #include "../h/CTarget.h"
 #include "../h/COrder.h"
+#include "../h/unitlist.h"  // Hyperion: the unit lists' table
+#include "../h/findclass.h"  // Hyperion: the classes by slot
+#include "../port/loop/port_workers.h"  // Hyperion: PortWorkersFor
+#include <algorithm>
+#include <iterator>
+#include <stdio.h>
+#include <stdlib.h>
 #include "../h/sai_path.h"
 #include "../h/CUnitProtoss.h"   // ours: RequestJuiceUpdate
 #include "../h/statport.h"       // ours: statport_portrait_hide
@@ -80,6 +90,7 @@
 #include "../h/mapmsg.h"
 #include "../h/tile2.h"
 #include "../gen/globals117.h"
+#include "../h/finderidx.h"  // Hyperion: FinderIdx, the finder's indices
 #include "../port/data/port_modrules.h"  // Hyperion: a mod's race's building rules and advisor
 #include "../port/data/port_modstatus.h"  // Hyperion: ModStatusUnitMade
 #include "../port/data/port_modlua.h"  // Hyperion: ModLuaUnitMade
@@ -87,6 +98,7 @@
 #include "../h/hxrules.h"  // Hyperion: HxRules (revision 11)
 #include "../h/typelimits.h"  // Hyperion: a mod's types
 #include "../h/selectlimits.h"  // Hyperion: SELECTION_MAX
+#include "../h/hxseat.h"  // Hyperion: a command seat is not classic's AI
 
 // 0x51B800 order_techType, sheet row 511; the same spelling as select.cpp.
 #ifdef OC_DLL_MODE
@@ -1052,6 +1064,7 @@ void CUnit::InitUnits() {
   sgpTransHead = NULL;
   sgpFreeTail = NULL;
   sgpFreeHead = NULL;
+  UnitListDirty();  // Hyperion: the unit lists' table
   CUnit *pUnit = sgUnitsMem;
   for (int i = g_pools.units; i != 0; i--, pUnit++)
     reinterpret_cast<CLink *>(pUnit)->PrependThis(
@@ -1238,7 +1251,7 @@ void CUnit::DestroyImpl() {
     UnplaceBldg(wOrderTargetX, wOrderTargetY);
   if (pPath != NULL)
     sai_path_kill(this);
-  CUnit *pAddon = reinterpret_cast<CUnit *>(dwUnionEC);
+  CUnit *pAddon = reinterpret_cast<CUnit *>(dwUnionEC.v);
   if (pAddon != NULL && (bBackgroundOrderId == 0x26 || bBackgroundOrderId == 0x3F))
     pAddon->Suicide();
   SetBackgroundOrder(0x17);
@@ -1291,7 +1304,7 @@ void CUnit::Complete() {
     SetOrder(0xA1);
   else if (bPlayerType == 7)
     SetOrder(0xA2);
-  else if (bPlayerType == 1)
+  else if (PlayerTypeClassicAi(bPlayer, bPlayerType))  // Hyperion: == 1 in classic; a command seat's idle as a person's
     SetOrder(gubUnitOrderAI[wType]);
   else
     SetOrder(gubUnitOrderInitialize[wType]);
@@ -1311,7 +1324,7 @@ void CUnit::RemoveUnitReferences(CUnit *pUnit) {
   if (pOrderTarget == pUnit)
     pOrderTarget = NULL;
   if (*reinterpret_cast<CUnit **>(_unmapped_14) == pUnit)
-    *reinterpret_cast<CUnit **>(_unmapped_14) = NULL;
+    _unmapped_14_width = NULL;  // Hyperion: the same slot, by its arm the index sees
   if (dwUnion7C == reinterpret_cast<DWORD_PTR>(pUnit))
     dwUnion7C = 0;
   if (pUnion80 == pUnit)
@@ -1466,18 +1479,6 @@ void CUnit::RemoveTargetReferencesForPlayers(DWORD dwRemoved) {
   }
 }
 
-// Hyperion: the same for a game with Hyperion's slots, over every slot; with 1.17's
-// 0xFFF the units of the slots past 11 kept a cloaked unit as their target once they lost
-// sight of it, and a DWORD holds slots 0 to 31 (stage D).
-void CUnit::RemoveTargetReferencesForPlayers(const PlayerSet &qRemoved) {
-  for (int nSlot = 0; nSlot < PlayerSlots(); nSlot++) {
-    if (!qRemoved.Has(nSlot))
-      continue;
-    for (CUnit *pUnit = sgpPlayerLists_g[nSlot]; pUnit != NULL; pUnit = pUnit->pPlayerUnitNext)
-      pUnit->RemoveUnitReferences(this);
-  }
-}
-
 // Hands this unit (and its turret) to nPlayer, moving it between the
 // per-player lists and tallies.
 void CUnit::SetPlayer(int nPlayer, int nFlag) {
@@ -1508,6 +1509,7 @@ void CUnit::SetPlayer(int nPlayer, int nFlag) {
   pPlayerUnitNext = NULL;
   const int nFrom = bPlayer;  // Hyperion: the owner's handicap before
   bPlayer = static_cast<BYTE>(nPlayer);
+  FinderGridOwner(this);  // Hyperion: the finder's grid files it for its owner
   HandicapOwnerChanged(this, nFrom);  // Hyperion: life and shields keep their share
   if (dwSelected)
     sub_423060(bSelIndex);
@@ -1538,9 +1540,192 @@ void CUnit::SetPlayer(int nPlayer, int nFlag) {
   }
 }
 
+#ifdef HX_UNIT_LISTS
+unsigned char g_unitList[POOL_UNITS_STORE];
+unsigned g_nUsedListChanges;
+static bool s_bUnitListDirty = true;
+
+void UnitListDirty() {
+  s_bUnitListDirty = true;
+  ++g_nUsedListChanges;
+  UnitRefsDirty();  // the references' index (port_unitrefs.h)
+  FindClassDirty();  // the classes by slot (findclass.h)
+}
+
+static void UnitListRebuild()
+{
+  memset(g_unitList, 0, sizeof(g_unitList));
+  for (CUnit *pUnit = sgpUsedHead; pUnit != NULL; pUnit = pUnit->pNext)
+    g_unitList[pUnit - sgUnitsMem] = UNIT_LIST_USED;
+  for (CUnit *pUnit = sgpTransHead; pUnit != NULL; pUnit = pUnit->pNext)
+    g_unitList[pUnit - sgUnitsMem] = UNIT_LIST_TRANS;
+  s_bUnitListDirty = false;
+}
+
+// Whether a queued order of the unit aims at pTarget.
+static bool UnitRefsQueued(const CUnit *pUnit, const CUnit *pTarget)
+{
+  for (const COrder *pOrder = pUnit->pOrderQueueHead; pOrder != NULL; pOrder = pOrder->pNext)
+    if (pOrder->target.pUnit == pTarget)
+      return true;
+  return false;
+}
+
+// Whether RemoveUnitReferences(pTarget) could change the unit: any field it compares holds
+// pTarget, the type tests left out. *pbQueued: a queued order its call would take away.
+static bool UnitRefsHolds(const CUnit *pUnit, const CUnit *pTarget, bool *pbQueued)
+{
+  const DWORD_PTR dwTarget = reinterpret_cast<DWORD_PTR>(pTarget);
+  bool b = pUnit->dwUnionEC == dwTarget || pUnit->pOrderTarget == pTarget ||
+           *reinterpret_cast<CUnit *const *>(pUnit->_unmapped_14) == pTarget || pUnit->dwUnion7C == dwTarget ||
+           pUnit->pUnion80 == pTarget || pUnit->pIrradiateSource == pTarget ||
+           pUnit->pUnionC8_SavedOrderTarget == pTarget || pUnit->pUnionD0 == pTarget ||
+           pUnit->pUnionC0 == pTarget || pUnit->pRallyUnit == pTarget;
+  bool bQueued = pUnit->pOrderQueueHead != NULL && UnitRefsQueued(pUnit, pTarget);
+  // the subunit as the call takes it (a turret's own subunit field is its base)
+  const CUnit *pSub = pUnit->subunit;
+  if (pSub != NULL && (gulUnitTypeFlags[pSub->wType] & 0x10)) {
+    bool bSubQueued = false;
+    if (UnitRefsHolds(pSub, pTarget, &bSubQueued))
+      b = true;
+    bQueued = bQueued || bSubQueued;
+  }
+  *pbQueued = bQueued;
+  return b || bQueued;
+}
+
+// The units RemoveTargetReferences' walks would change, found by slot: from the references'
+// index (port_unitrefs.h), or with HYPERION_REFS_SCAN by reading every slot on the worker
+// threads. RemoveUnitReferences changes only its unit and that unit's subunit, so the units it
+// changes may be changed in any order, but for the orders it frees, whose order the pool keeps:
+// with more than one unit freeing orders, false, and the walks go as the game had them.
+static bool UnitRefsFind(const CUnit *pTarget, bool bAll, std::vector<int> *pUsed, std::vector<int> *pTrans)
+{
+  static const bool s_bOff = getenv("HYPERION_REFS_WALK") != NULL;
+  static const bool s_bScan = getenv("HYPERION_REFS_SCAN") != NULL;
+  const int nSlots = g_pools.units;
+  if (s_bOff || nSlots < 4096 || nSlots > POOL_UNITS_STORE)
+    return false;
+  if (s_bUnitListDirty)
+    UnitListRebuild();
+  const unsigned char nTrans = bAll ? UNIT_LIST_TRANS : UNIT_LIST_USED;
+  pUsed->clear();
+  pTrans->clear();
+  if (!s_bScan) {
+    // the slots that may hold it, and for a turret its base, whose call reaches the turret
+    static std::vector<int> s_maybe;
+    if (!UnitRefsOf(pTarget, &s_maybe))
+      return false;
+    const size_t nOwn = s_maybe.size();
+    for (size_t i = 0; i < nOwn; ++i) {
+      const CUnit &u = sgUnitsMem[s_maybe[i]];
+      const CUnit *pBase = u.subunit;
+      if (pBase != NULL && pBase->subunit == &u && (gulUnitTypeFlags[u.wType] & 0x10))
+        s_maybe.push_back(static_cast<int>(pBase - sgUnitsMem));
+    }
+    std::sort(s_maybe.begin(), s_maybe.end());
+    s_maybe.erase(std::unique(s_maybe.begin(), s_maybe.end()), s_maybe.end());
+    int nQueued = 0;
+    for (int n : s_maybe) {
+      const unsigned char nList = g_unitList[n];
+      if (nList != UNIT_LIST_USED && nList != nTrans)
+        continue;
+      bool bQueued;
+      if (UnitRefsHolds(&sgUnitsMem[n], pTarget, &bQueued)) {
+        (nList == UNIT_LIST_USED ? pUsed : pTrans)->push_back(n);
+        nQueued += bQueued;
+      }
+    }
+    if (nQueued > 1)
+      return false;
+  } else {
+    const int nPart = 2048;
+    const int nParts = (nSlots + nPart - 1) / nPart;
+    static std::vector<std::vector<int>> s_parts;
+    static std::vector<int> s_queued;
+    if (s_parts.size() < static_cast<size_t>(nParts)) {
+      s_parts.resize(nParts);
+      s_queued.resize(nParts);
+    }
+    PortWorkersFor(nParts, [&](int k) {
+      std::vector<int> &v = s_parts[k];
+      v.clear();
+      int nQueued = 0;
+      const int nEnd = (k + 1) * nPart < nSlots ? (k + 1) * nPart : nSlots;
+      for (int n = k * nPart; n < nEnd; ++n) {
+        const unsigned char nList = g_unitList[n];
+        if (nList != UNIT_LIST_USED && nList != nTrans)
+          continue;
+        bool bQueued;
+        if (UnitRefsHolds(&sgUnitsMem[n], pTarget, &bQueued)) {
+          v.push_back(n);
+          nQueued += bQueued;
+        }
+      }
+      s_queued[k] = nQueued;
+    });
+    int nQueued = 0;
+    for (int k = 0; k < nParts; ++k)
+      nQueued += s_queued[k];
+    if (nQueued > 1)
+      return false;
+    for (int k = 0; k < nParts; ++k)
+      for (int n : s_parts[k])
+        (g_unitList[n] == UNIT_LIST_USED ? pUsed : pTrans)->push_back(n);
+  }
+
+  // HYPERION_REFS_CHECK=1: the walks' units against the slots', to hyperion_refs_check.log
+  static const bool s_bCheck = getenv("HYPERION_REFS_CHECK") != NULL;
+  if (s_bCheck) {
+    static unsigned s_nChecked, s_nDiffer;
+    std::vector<int> walk, found(*pUsed);
+    found.insert(found.end(), pTrans->begin(), pTrans->end());
+    bool bQueued;
+    for (CUnit *pUnit = sgpUsedHead; pUnit != NULL; pUnit = pUnit->pNext)
+      if (UnitRefsHolds(pUnit, pTarget, &bQueued))
+        walk.push_back(static_cast<int>(pUnit - sgUnitsMem));
+    if (bAll)
+      for (CUnit *pUnit = sgpTransHead; pUnit != NULL; pUnit = pUnit->pNext)
+        if (UnitRefsHolds(pUnit, pTarget, &bQueued))
+          walk.push_back(static_cast<int>(pUnit - sgUnitsMem));
+    std::sort(walk.begin(), walk.end());
+    std::sort(found.begin(), found.end());
+    ++s_nChecked;
+    const bool bDiffer = walk != found;
+    s_nDiffer += bDiffer;
+    if (bDiffer)
+      if (FILE *f = fopen("hyperion_refs_check.log", "a")) {
+        // the first of the walk's units the lookup did not find, and the reverse
+        std::vector<int> missed, extra;
+        std::set_difference(walk.begin(), walk.end(), found.begin(), found.end(), std::back_inserter(missed));
+        std::set_difference(found.begin(), found.end(), walk.begin(), walk.end(), std::back_inserter(extra));
+        fprintf(f, "differ: unit %d (type %d), walk %zu, found %zu, first missed %d, first extra %d\n",
+                static_cast<int>(pTarget - sgUnitsMem), static_cast<int>(pTarget->wType), walk.size(), found.size(),
+                missed.empty() ? -1 : missed[0], extra.empty() ? -1 : extra[0]);
+        fclose(f);
+      }
+    if (s_nChecked % 1024 == 0)
+      if (FILE *f = fopen("hyperion_refs_check.log", "a")) {
+        fprintf(f, "%u checked, %u differ\n", s_nChecked, s_nDiffer);
+        fclose(f);
+      }
+  }
+  return true;
+}
+#endif
+
 // Clears every live unit's references to this one; with bAll also the units
 // inside transports and a harvester's resource link.
 void CUnit::RemoveTargetReferences(BOOL bAll) {
+#ifdef HX_UNIT_LISTS
+  // Hyperion: the units holding a reference found by slot, then changed as the walks change them
+  static std::vector<int> s_used, s_trans;
+  const bool bFound = UnitRefsFind(this, bAll != FALSE, &s_used, &s_trans);
+  if (bFound)
+    for (int n : s_used)
+      sgUnitsMem[n].RemoveUnitReferences(this);
+  else
+#endif
   for (CUnit *pUnit = sgpUsedHead; pUnit != NULL; pUnit = pUnit->pNext)
     pUnit->RemoveUnitReferences(this);
   if (!bAll) {
@@ -1549,10 +1734,72 @@ void CUnit::RemoveTargetReferences(BOOL bAll) {
     return;
   }
   statport_portrait_hide(reinterpret_cast<intptr_t>(this));
+#ifdef HX_UNIT_LISTS
+  if (bFound)
+    for (int n : s_trans)
+      sgUnitsMem[n].RemoveUnitReferences(this);
+  else
+#endif
   for (CUnit *pUnit = sgpTransHead; pUnit != NULL; pUnit = pUnit->pNext)
     pUnit->RemoveUnitReferences(this);
   if ((gulUnitTypeFlags[wType] & 8) && pUnionD0 != NULL)
     pUnionD0->sub_424170(this);
+}
+
+// Hyperion: RemoveTargetReferencesForPlayers for a game with Hyperion's slots, over every
+// slot; with 1.17's 0xFFF the units of the slots past 11 kept a cloaked unit as their target
+// once they lost sight of it, and a DWORD holds slots 0 to 31 (stage D). The units holding a
+// reference are found by slot as RemoveTargetReferences finds them, where the walk read every
+// unit of the slots for each unit that cloaks: with arbiters over armies of 90,000 that was a
+// third of a frame. A player's list is its units of the live and the carried lists, their
+// turrets, which a base's call reaches, and its scanner sweeps and map revealers, which are
+// walked here.
+void CUnit::RemoveTargetReferencesForPlayers(const PlayerSet &qRemoved) {
+#ifdef HX_UNIT_LISTS
+  static std::vector<int> s_used, s_trans;
+  bool bFound = UnitRefsFind(this, true, &s_used, &s_trans);
+  for (CUnit *pUnit = sgpScannerHead; bFound && pUnit != NULL; pUnit = pUnit->pNext) {
+    bool bQueued;
+    if (UnitRefsHolds(pUnit, this, &bQueued) && bQueued)
+      bFound = false;  // an order to free: the walk's own order
+  }
+  if (bFound) {
+    for (int n : s_used)
+      if (qRemoved.Has(sgUnitsMem[n].bPlayer))
+        sgUnitsMem[n].RemoveUnitReferences(this);
+    for (int n : s_trans)
+      if (qRemoved.Has(sgUnitsMem[n].bPlayer))
+        sgUnitsMem[n].RemoveUnitReferences(this);
+    for (CUnit *pUnit = sgpScannerHead; pUnit != NULL; pUnit = pUnit->pNext)
+      if (qRemoved.Has(pUnit->bPlayer))
+        pUnit->RemoveUnitReferences(this);
+    // HYPERION_REFS_CHECK=1: no unit of the slots' lists holds a reference still
+    static const bool s_bCheck = getenv("HYPERION_REFS_CHECK") != NULL;
+    if (s_bCheck) {
+      static unsigned s_nChecked, s_nLeft;
+      unsigned nLeft = 0;
+      bool bQueued;
+      for (int nSlot = 0; nSlot < PlayerSlots(); nSlot++)
+        if (qRemoved.Has(nSlot))
+          for (CUnit *pUnit = sgpPlayerLists_g[nSlot]; pUnit != NULL; pUnit = pUnit->pPlayerUnitNext)
+            nLeft += UnitRefsHolds(pUnit, this, &bQueued);
+      s_nLeft += nLeft;
+      if (nLeft != 0 || ++s_nChecked % 1024 == 0)
+        if (FILE *f = fopen("hyperion_refs_check.log", "a")) {
+          fprintf(f, "players: unit %d (type %d), %u left; %u checked, %u left in all\n",
+                  static_cast<int>(this - sgUnitsMem), static_cast<int>(wType), nLeft, s_nChecked, s_nLeft);
+          fclose(f);
+        }
+    }
+    return;
+  }
+#endif
+  for (int nSlot = 0; nSlot < PlayerSlots(); nSlot++) {
+    if (!qRemoved.Has(nSlot))
+      continue;
+    for (CUnit *pUnit = sgpPlayerLists_g[nSlot]; pUnit != NULL; pUnit = pUnit->pPlayerUnitNext)
+      pUnit->RemoveUnitReferences(this);
+  }
 }
 
 // Loads the unit table and every unit list from a save file; wVersion 2 and
@@ -1600,6 +1847,7 @@ BOOL read_save_units(void *pFile, WORD wVersion) {
     return FALSE;
   sgpScannerTail = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(sgpScannerTail));
   sub_426700(used.data(), g_pools.units);
+  UnitListDirty();  // Hyperion: the unit lists' table
   for (int i = 0; i < PlayerSlots(); i++) {  // Hyperion: every slot of a Hyperion game
     if (!PortSaveReadIds(pFile, &sgpPlayerLists_g[i], 1))
       return FALSE;
@@ -1622,6 +1870,8 @@ BOOL CUnit::sub_425710(int nUnitType, int x, int y, int nPlayer, BYTE bRand) {
     ModLuaUnitMade(this);     // nor its scripts' values
   }
   MutatorUnitMade(static_cast<int>(this - CUnit::Head()));  // Hyperion: not rich (rich bases)
+  FormationsUnitMade(static_cast<int>(this - CUnit::Head()));  // Hyperion: no pace (formations)
+  CellsUnitMade(static_cast<int>(this - CUnit::Head()));  // Hyperion: no quiet step (cells.h)
   dwFlags = 0;
   bUnion93 = 0;
   bPathingFlags = 0;
@@ -1652,6 +1902,8 @@ BOOL CUnit::sub_425710(int nUnitType, int x, int y, int nPlayer, BYTE bRand) {
   pdw138[2] = 0xFFFFFFFF;
   pdw138[3] = 0xFFFFFFFF;
   pdw138[4] = 0xFFFFFFFF;
+  for (int k = 0; k < 4; ++k)  // Hyperion: and in finderidx.h's table
+    FinderIdx(this, k) = -1;
   pPlayerUnitPrev = NULL;
   pPlayerUnitNext = sgpPlayerLists_g[nPlayer];
   if (sgpPlayerLists_g[nPlayer] != NULL)
@@ -1704,6 +1956,7 @@ BOOL CUnit::sub_425A70(WORD wUnitType, int x, int y, int nPlayer) {
   bCarryResource = 0;
   bUnion91 = 0;
   wType = wUnitType;
+  FindClassType(this);  // Hyperion: the classes by slot (findclass.h)
   reinterpret_cast<CThingy *>(this)->SpriteUpdate();
   gpImageUnit = pSaved;
   bUnion90 = 8;

@@ -51,7 +51,10 @@ const int kBuilds[] = {25, 50, 75, 100};                        // a percent of 
 const char *const kTechs[] = {PT_("Normal"), PT_("Researched"), PT_("No upgrades"),
                               PT_("No research")};  // MUTATOR_TECH_*
 const char *const kRiches[] = {PT_("Off"), PT_("Past the naturals"), PT_("Outside a radius"), PT_("Farthest only"),
-                               PT_("Every base")};  // MUTATOR_RICH_*
+                               PT_("Everywhere"),        PT_("Starting bases")};  // MUTATOR_RICH_*
+// the set-up's order of them
+const int kRichOrder[] = {MUTATOR_RICH_OFF,    MUTATOR_RICH_STARTS, MUTATOR_RICH_NATURALS,
+                          MUTATOR_RICH_RADIUS, MUTATOR_RICH_FAR,    MUTATOR_RICH_EVERY};
 const int kChances[] = {25, 50, 75, 100};
 // the radius round every start: tiles, or a share of the map's size (the user, 2026-10-26: "options
 // for tiles and share of the map as a dual option")
@@ -78,9 +81,10 @@ const char *const kLines[MUT_COUNT] = {
     PT_("Researched: every upgrade at its top level and every ability researched from the start. No "
         "upgrades: none can be researched. No research: neither upgrades nor the abilities that need "
         "research. Classic: all to research."),
-    PT_("Bases away from every start may turn rich: gold mineral fields and violet geysers that give 11 "
-        "minerals and 16 gas a trip, and run dry sooner. Never a start's main or natural; bases that mirror "
-        "each other turn rich together. Every base: all of them. Classic: none."),
+    PT_("Some bases turn rich: gold mineral fields and violet geysers that give 11 minerals and 16 gas a trip, "
+        "and run dry sooner. Starting bases: the ones the players start at. Everywhere: all of them. The other "
+        "choices leave out each start's main and natural, and bases that mirror each other turn rich together. "
+        "Classic: none."),
 };
 
 // the presets' names, which --mutators also reads (MutatorsChooseList) from the English
@@ -154,7 +158,7 @@ std::string Bare(const char *psz) {
 
 // Rich bases' chance and rules count only when a roll is made.
 bool RichRolled(const MutatorSet &m) {
-  return m.nRich != MUTATOR_RICH_OFF && m.nRich != MUTATOR_RICH_EVERY;
+  return MutatorRichRolls(m.nRich);
 }
 
 bool Same(const MutatorSet &a, const MutatorSet &b) {
@@ -210,9 +214,11 @@ int ParseTech(const char *psz) {
   return atoi(psz);
 }
 
-// "off", "naturals", "radius" (or "middle", its place before 0.6.21), "far" or "every", or a
-// number.
+// "off", "naturals", "radius" (or "middle", its place before 0.6.21), "far", "every" or "starts",
+// or a number.
 int ParseRich(const char *psz) {
+  if (_strnicmp(psz, "start", 5) == 0)
+    return MUTATOR_RICH_STARTS;
   if (_strnicmp(psz, "nat", 3) == 0 || _strnicmp(psz, "past", 4) == 0)
     return MUTATOR_RICH_NATURALS;
   if (_strnicmp(psz, "rad", 3) == 0 || _strnicmp(psz, "out", 3) == 0 || _strnicmp(psz, "mid", 3) == 0)
@@ -293,7 +299,7 @@ MutatorSet MutatorsClamp(const MutatorSet &m) {
   c.nFog = Clamp(m.nFog, MUTATOR_FOG_CLASSIC, MUTATOR_FOG_NONE);
   c.nBuildTime = Clamp(m.nBuildTime, 10, 400);
   c.nTech = Clamp(m.nTech, MUTATOR_TECH_CLASSIC, MUTATOR_TECH_NO_RESEARCH);
-  c.nRich = Clamp(m.nRich, MUTATOR_RICH_OFF, MUTATOR_RICH_EVERY);
+  c.nRich = Clamp(m.nRich, MUTATOR_RICH_OFF, MUTATOR_RICH_STARTS);
   c.nRichChance = (Clamp(m.nRichChance, 25, 100) + 12) / 25 * 25;
   c.nRichRules =
       m.nRichRules & (MUTATOR_RICH_FAIR | MUTATOR_RICH_AT_LEAST_ONE | MUTATOR_RICH_SAME_MAP | MUTATOR_RICH_QUIET);
@@ -364,7 +370,7 @@ std::string MutatorChoiceName(int nMut, int i) {
   case MUT_FOG: return PortText(kFogs[i]);
   case MUT_BUILD: return Share(kBuilds[i]);
   case MUT_TECH: return PortText(kTechs[i]);
-  case MUT_RICH: return PortText(kRiches[i]);
+  case MUT_RICH: return PortText(kRiches[kRichOrder[i]]);
   case MUT_RICH_CHANCE: return PortTextF("{0}% chance", {std::to_string(kChances[i])});
   case MUT_RICH_RADIUS: return RadiusChip(kRadii[i]);
   }
@@ -390,7 +396,11 @@ int MutatorChoiceOf(const MutatorSet &m, int nMut) {
   case MUT_FOG: return Clamp(m.nFog, 0, MutatorChoices(nMut) - 1);
   case MUT_BUILD: return Nearest(kBuilds, MutatorChoices(nMut), m.nBuildTime);
   case MUT_TECH: return Clamp(m.nTech, 0, MutatorChoices(nMut) - 1);
-  case MUT_RICH: return Clamp(m.nRich, 0, MutatorChoices(nMut) - 1);
+  case MUT_RICH:
+    for (int i = 0; i < MutatorChoices(nMut); i++)
+      if (kRichOrder[i] == m.nRich)
+        return i;
+    return 0;
   case MUT_RICH_CHANCE: return Nearest(kChances, MutatorChoices(nMut), m.nRichChance);
   case MUT_RICH_RADIUS:
     for (int i = 0; i < MutatorChoices(nMut); i++)
@@ -417,7 +427,7 @@ void MutatorChoose(MutatorSet *pm, int nMut, int i) {
   case MUT_FOG: pm->nFog = i; break;
   case MUT_BUILD: pm->nBuildTime = kBuilds[i]; break;
   case MUT_TECH: pm->nTech = i; break;
-  case MUT_RICH: pm->nRich = i; break;
+  case MUT_RICH: pm->nRich = kRichOrder[i]; break;
   case MUT_RICH_CHANCE: pm->nRichChance = kChances[i]; break;
   case MUT_RICH_RADIUS: pm->nRichRadius = kRadii[i]; break;
   }
@@ -584,7 +594,11 @@ std::string MutatorsText(const MutatorSet &m, bool bShown) {
   else if (m.nTech == MUTATOR_TECH_NO_RESEARCH)
     add(PT_("no research"));
   if (m.nRich == MUTATOR_RICH_EVERY) {
-    add((m.nRichRules & MUTATOR_RICH_QUIET) != 0 ? PT_("every base rich, not announced") : PT_("every base rich"));
+    add((m.nRichRules & MUTATOR_RICH_QUIET) != 0 ? PT_("rich resources everywhere, not announced")
+                                                 : PT_("rich resources everywhere"));
+  } else if (m.nRich == MUTATOR_RICH_STARTS) {
+    add((m.nRichRules & MUTATOR_RICH_QUIET) != 0 ? PT_("rich starting bases, not announced")
+                                                 : PT_("rich starting bases"));
   } else if (m.nRich != MUTATOR_RICH_OFF) {
     const std::string chance = std::to_string(m.nRichChance);
     // {0} the chance in percent
@@ -753,8 +767,8 @@ std::string MutatorsList(const MutatorSet &m) {
                   : m.nTech == MUTATOR_TECH_NO_RESEARCH ? std::string("noresearch")
                                                         : std::to_string(m.nTech));
   if (m.nRich != c.nRich) {
-    static const char *const kRich[] = {"off", "naturals", "radius", "far", "every"};
-    add("rich", m.nRich >= 0 && m.nRich <= MUTATOR_RICH_EVERY ? std::string(kRich[m.nRich]) : std::to_string(m.nRich));
+    static const char *const kRich[] = {"off", "naturals", "radius", "far", "every", "starts"};
+    add("rich", m.nRich >= 0 && m.nRich <= MUTATOR_RICH_STARTS ? std::string(kRich[m.nRich]) : std::to_string(m.nRich));
     if (m.nRichChance != c.nRichChance)
       add("chance", std::to_string(m.nRichChance));
     if (m.nRichRadius != c.nRichRadius)

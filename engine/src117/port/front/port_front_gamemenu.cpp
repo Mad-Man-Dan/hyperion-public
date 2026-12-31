@@ -25,6 +25,8 @@
 #include <SDL3/SDL.h>
 #include "port_gamemenu.h"
 #include "port_front_internal.h"
+#include "port_frontdevice.h"  // LowPane
+#include "../gameplay/port_pad.h"
 #include "port_frontscreens.h"        // FrontLog
 #include "../platform/port_winmsg.h"  // WinMsgWindowHandle, WinMsgKeyState, WinMsgReleaseCapture
 #include "../render/port_maptext.h"   // MapTextUtf8
@@ -59,7 +61,7 @@ const Template kTemplates[] = {
     {"rez\\helpmenu.bin", "help", GP_HELP, NULL},         {"rez\\help.bin", "keys", GP_KEYS, NULL},
     {"rez\\tips_dlg.bin", "tips", GP_TIPS, NULL},         {"rez\\objctdlg.bin", "objectives", GP_OBJECTIVES, NULL},
     {"rez\\options.bin", "options", GP_SETTINGS, NULL},   {"rez\\spd_dlg.bin", "speed", GP_SETTINGS, "game"},
-    {"rez\\snd_dlg.bin", "sound", GP_SETTINGS, "sound"},  {"rez\\video.bin", "video", GP_SETTINGS, "graphics"},
+    {"rez\\snd_dlg.bin", "sound", GP_SETTINGS, "sound"},  {"rez\\video.bin", "video", GP_SETTINGS, "screen"},
     {"rez\\netdlg.bin", "network", GP_SETTINGS, "game"},  {"rez\\savegame.bin", "save", GP_SAVE, NULL},
     {"rez\\loadgame.bin", "load", GP_LOAD, NULL},       {"rez\\wmission.bin", "victory", GP_VICTORY, NULL},
     {"rez\\lmission.bin", "defeat", GP_DEFEAT, NULL},    {"rez\\allyfltr.bin", "allies", GP_ALLIES, NULL},
@@ -246,6 +248,7 @@ void InputReset(void)
   g_keys.clear();
   g_typed.clear();
   g_nWheel = 0;
+  PadReset();
 }
 
 bool Available(void)
@@ -287,6 +290,30 @@ struct Entry {
   int nAsk, nWhat;
 };
 
+// The same on a device's second screen, the game above in full view: what ScMenu gives.
+int LowMenu(const char *pszTitle, const MenuItem *pItems, int n, const char *pszBack)
+{
+  LowFocus(true);
+  const LowPane pane(pszTitle);
+  const float W = LowWidth(), H = LowHeight(), fBack = 108, fTop = 84;
+  const float fStep = fminf(118.0f, (H - fTop - fBack - 70) / n);
+  int nChosen = MENU_NONE;
+  for (int i = 0; i < n; ++i) {
+    Decl at = Floating(NULL, 0, Sc(20), Sc(fTop + i * fStep), 11, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+    Open(at);
+    if (LowTile("gmlow", i, W - 40, fStep - 12, pItems[i].pszLabel, pItems[i].bEnabled))
+      nChosen = i;
+    Close();
+  }
+  PadStart(Id("gmlow", 0));
+  Decl b = Floating("gmlowback", 0, Sc(20), Sc(H - fBack - 52), 11, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  b.d.layout.sizing.width = Fixed(Sc(W - 40));
+  b.d.layout.sizing.height = Fixed(Sc(fBack));
+  if (ScButton(PadOn(b, PAD_EAST), pszBack, 0, false))
+    nChosen = MENU_BACK;
+  return nChosen;
+}
+
 // ScMenu's panel of entries: a click or an entry's key asks for what it does; Escape, the step
 // back or a click round the panel goes back a panel.
 void Entries(const char *pszTitle, const Entry *pEntries, int nEntries, const char *pszBack)
@@ -299,7 +326,7 @@ void Entries(const char *pszTitle, const Entry *pEntries, int nEntries, const ch
       items[n] = MenuItem{pEntries[i].pszLabel, pEntries[i].cKey, pEntries[i].bEnabled};
       apShown[n++] = &pEntries[i];
     }
-  int nChosen = ScMenu(pszTitle, items, n, pszBack, 0);
+  int nChosen = LowShown() ? LowMenu(pszTitle, items, n, pszBack) : ScMenu(pszTitle, items, n, pszBack, 0);
   for (int i = 0; i < n && nChosen == MENU_NONE; ++i)
     if (items[i].bEnabled && Key(items[i].cKey))
       nChosen = i;
@@ -377,6 +404,8 @@ bool RowButton(const char *pszId, const char *pszLabel, char cKey, bool bGold)
   b.d.id = Id(pszId);
   b.d.layout.sizing.width = Fixed(Sc(240));
   b.d.layout.sizing.height = Fixed(Sc(62));
+  if (!bGold)
+    b.nPad = PAD_EAST;
   return ScButton(b, pszLabel, cKey, bGold);
 }
 
@@ -768,11 +797,17 @@ bool LayerDraw(int nWidth, int nHeight, float fX, float fY, float fW, float fH)
   if (g_stack.empty())
     return false;
   FrameBegin();
+  UiZoom(MenuZoom());
+  LowBegin();
   UiLayoutBegin(g_mouseX, g_mouseY, g_bDown);
   LayoutCheckBegin();
   if (Key(VK_F10) && !IsResult(g_stack.back()))
     Ask(ASK_CLOSE);
-  DrawPanel(g_stack.back());
+  const int nTop = g_stack.back();
+  const bool bLow = LowShown() && (nTop == GP_MENU || nTop == GP_END || nTop == GP_HELP);
+  if (!bLow)
+    LowFocus(false);
+  DrawPanel(nTop);
   // a panel that closed itself goes; the one under it shows this frame already, the input spent
   if (Closed(g_stack.back())) {
     Ask(ASK_POP);
@@ -781,12 +816,20 @@ bool LayerDraw(int nWidth, int nHeight, float fX, float fY, float fW, float fH)
       g_typed.clear();
       g_bPressed = g_bReleased = false;
       g_nWheel = 0;
+      PadDrop();
       DrawPanel(g_stack[g_stack.size() - 2]);
     }
+  } else if (LowShown() && !bLow) {
+    LowSay(PortText("Answer on the upper screen."));
   }
+  PadDraw(false);
   LayoutCheckEnd("gamemenu");
   UiLayoutEnd();
+  LowEnd();
+  UiZoom(1.0f);
   FrameEnd();
+  if (TouchBusy())
+    PortPresentRedraw();  // a held game draws no more by itself
   return true;
 }
 
@@ -911,6 +954,8 @@ bool PortGameMenuFor(const char *pszTemplate)
   return false;
 }
 
+bool PortGameMenuUp(void) { return !g_stack.empty(); }
+
 bool PortGameMenuDrop(void)
 {
   if (g_stack.empty())
@@ -920,6 +965,7 @@ bool PortGameMenuDrop(void)
     g_stack.pop_back();
   }
   g_nAsk = ASK_NONE;
+  LowEnd(false);
   InputReset();
   PortCursorRecheck();
   PortPresentRedraw();

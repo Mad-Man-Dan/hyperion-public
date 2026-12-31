@@ -21,7 +21,9 @@ Built: the program and its build; the canvas started with a fixed seed; the wind
 sized or full screen, the game's view widened to the room it has; three ways of sharing the
 window (panels beside the game, over it, or the game alone); the panels (Game, Spawn, Inspector,
 Values, Effects, HUD, Paths, Lights, Perf, Console, Scenario, Style, Looks, Painter, Record) and
-the menu bar; units' ways; effects in Luau; scenarios on the canvas or a map, their start point and Again;
+the menu bar; units' ways; effects in Luau; emitters built as Niagara builds them, drawn in HDR
+with a bloom and ACES, with a side camera, the target's eyes and a perspective for the game's camera;
+a unit's overlay from its outline (the Machine Spirit); scenarios on the canvas or a map, their start point and Again;
 styles and their A/B flip; the effects in the game's pixels; looks in depth (up to four zones of a
 unit's colours, an aura apart from the paint with its own settings, templates, a look for each of
 a player's units); the army painter; the grab of the window with or without the panels; looping
@@ -50,8 +52,10 @@ the same DXIL and SPIR-V, byte for byte.
 | `src117/design/design_hud.cpp` | `design_hud`: the HUD's design, layout, size, material and light, and hiding it | `DesignHudHidden` |
 | `src117/design/design_paths.cpp` | units' ways read from their paths, `design_paths` and `paths` | `RouteOf`, `DesignPathsBuild` |
 | `src117/design/design_fx.cpp` | the effects' runtime in Luau, its host calls, `fx_list`, `fx_load`, `fx_play`, `fx_stop`, `fx_check` | `Load`, `DesignFxBuild` |
-| `src117/design/design_draw.cpp` | the drawing over the game: the camera, the primitives' buffer, the console's mask, the passes | `DesignWorldDraw`, `DesignCamera` |
-| `src117/design/shaders/fx.hlsl` | one quad a primitive, its shape worked out at each pixel | `VSFx`, `PSFx` |
+| `src117/design/design_emit.cpp` | the emitters: the systems an effect declares, `f.emit`, particles spawned, stepped and drawn as sprites or ribbons; the cameras (`fx.view`, `fx.persp`); `f.outline`, a unit's drawn frames made a field of distance in an atlas | `DesignEmitDeclare`, `DesignEmitLua`, `DesignEmitBuild`, `Project`, `DesignOutlineLua`, `DrawOutlines`, `UnitDrawn` |
+| `src117/design/design_draw.cpp` | the drawing over the game: the camera, the primitives' buffer, the console's mask, the outlines' field texture, the passes, the HDR target and its bloom | `DesignWorldDraw`, `DesignCamera`, `DrawHdr`, `FieldReady` |
+| `src117/design/shaders/fx.hlsl` | one quad a primitive, its shape worked out at each pixel; the emitters' sprite looks (`MAT_`), the ribbon and the unit's overlay (`KIND_OUTLINE`) | `VSFx`, `PSFx`, `OutlineField` |
+| `src117/design/shaders/post.hlsl` | the HDR target's bloom, down six halved levels and back up, and its ACES fit over the game | |
 | `tools/build_design_x64.py` | the build: Luau and Dear ImGui into libraries of their own, the shaders, the x64 build's objects copied, the hooked files and `src117/design/` compiled with `HX_DESIGN`, `scene.hlsl` built again with it into the design's shader headers (found before the x64 build's), the link | `HOOKED`, `HOOKED_SHADERS`, `luau_lib`, `imgui_lib`, `shaders` |
 | `tools/fetch_luau.py`, `tools/fetch_imgui.py` | Luau's and Dear ImGui's source releases into `third_party/` (gitignored), each checked against its SHA-256 | |
 | `tools/design.py` | the launcher and the command line: builds when stale, fills `testrun/design/`, starts the engine; `status`, `call`, `frame`, `--stop` | `command`, `grab`, `stop` |
@@ -86,7 +90,9 @@ uses the GPU presenter, Vulkan unless `HYPERION_RENDERER` names another GPU one.
 windowed and maximized, or at `HYPERION_DESIGN_SIZE` (`WxH`, centred), or full screen with
 `HYPERION_WINDOW=fullscreen`; Alt+Enter and the Window menu switch. Its settings are its own, in
 `testrun/design/settings.json`, and the panels' places are in `imgui.ini` beside them; the
-player's Hyperion settings are never touched.
+player's Hyperion settings are never touched. Its Frame rate setting should be Match the display:
+Classic draws only when something changes, which at 120 Hz put frames 2 to 20 ms apart and made
+every effect judder (`setting {"name": "Frame rate", "value": 2}`).
 
 **The window and the game's view.** The game's frame is always 480 pixels high and 640 to 1712
 wide. The panels leave the game a room, the dockspace's central node; `PortGpuGameBox` draws the
@@ -159,14 +165,19 @@ a unit with no path. A line to the order's target unit is drawn white. `paths` a
 points as JSON, `[x, y, kind]` in map pixels.
 
 **Effects.** Effects are Luau scripts in `design/fx/luau/`, one each, in the contract of
-`design/fx/API.md`: `effect({id, name, slot, ramp, length, loop, params}, function (f, p) ... end)`,
-a pure function of its time and places. Places are Luau's vectors. The VM runs sandboxed
+`design/fx/API.md`: `effect({id, name, slot, ramp, length, loop, smooth, systems, params},
+function (f, p) ... end)`, a pure function of its time and places. Places are Luau's vectors.
+`smooth` runs its time at the window's rate even when `fx.pixel` holds the others to classic's
+frames; `systems` declares its emitters (below). The VM runs sandboxed
 (`luaL_sandbox`, each file in a thread of its own) with 4 ms an effect a frame before it is
 stopped. What runs many times a frame is the host's: `f.rand`, `f.noise` and `f.fbm` (the
 studio's hash and noise, the same numbers, `fx_check`), the ramps, and every shape, which is a
 call that appends plain numbers to one list. The clock is the game's frame count plus the time
 within the frame, so pausing the game stops the effects. Drawn so far: spark, glow, light (a glow
-on the ground), ring, disc, beam, bolt, trace, star, shard and flash; the others are counted in
+on the ground), ring, disc, beam, bolt, trace, trail (torn by noise held to the map, with
+`rough`, `crawl` and `gap`), star, shard, decal (splash, scorch and soft), puff (smoke, dust or
+flame, its edge from noise, stretched along `vel`, crusting over as a fireball cools) and flash;
+the others are counted in
 `design_status`'s `leftOut` and not drawn. `fx_play {effect, at?, unit?, to?, toUnit?, from?,
 radius?, params?, loop?, seed?, team?}` plays one (`unit: "selected"` for the selection; the
 effect's id goes in `effect`, since the channel's own `id` numbers the request), `fx_stop
@@ -174,11 +185,77 @@ effect's id goes in `effect`, since the channel's own `id` numbers the request),
 params.
 
 **Drawing over the game.** Paths and effects become one list of primitives a frame (glow, dot,
-ring, line, star, triangle, wash), each 128 bytes, in a storage buffer. `fx.hlsl` draws a quad a
+ring, line, star, triangle, wash, a ribbon's piece, a mark on the ground, a puff), each 128 bytes, in a storage buffer. `fx.hlsl` draws a quad a
 primitive and works out its shape at each pixel; one draw for each run of the list in one blend,
 added light or laid over. Map places go to the window through the camera, zoomed or not, and the
 game's box. A primitive is clipped to the map's rows, and nothing is drawn where the classic
 console is: its mask (`DesignConsoleMask`) is a texture the shader reads.
+
+**Emitters.** An effect's `systems` is a table of named systems, each a list of emitters, built
+with Niagara's meanings so a system described from an Unreal game carries over field by field.
+The script places a system each frame with `f.emit(name, key, at, o)`: `key` tells one placing
+from another (a shot's index), `at` is the system's place in map pixels, and `o` holds `units`
+(map pixels to the source's centimetre, in which every size, speed and force is given),
+`density` (a share of the spawn) and `dir` (the system's facing). A system placed spawns; one not
+placed stops spawning and goes once its particles have, at once if it has `cut`. Particles are
+kept and stepped at the window's rate. An emitter's fields:
+
+| Group | Fields |
+|---|---|
+| spawn | `rate` a second, `burst` (`{age, count}` pairs), `perDistance` (one a distance moved, with sub-frame places), `maxPerFrame`, `life` |
+| place | `sphere` or `disc` (a radius round the place), `offset`, `local` (kept in the system's space) |
+| velocity | `speed`, `cone` (half angle round `axis`, `up` or `forward`) with `coneInner` left empty, `up` (a rise), `inherit` (a share of the system's velocity) |
+| forces | `gravity` (picked a particle; below 0 rises), `mass`, `accel` (a push over mass), `drag` (solved as 1/(1 + drag·dt)), `curl` (strength, frequency, rise over time) |
+| size | `size`, `sizeY` or `aspect`, `scale`, `sizeBy` (a curve over life) |
+| colour | `color`, `colors` (one picked), `between` (picked between two), HDR; `colorBy`, `alpha`, `alphaBy`, `opacityByRed` |
+| drawn | `material` (`soft`, `square`, `flame`, `clump`, `tongue`, `mist`, `smoke`), `blend` `add` or `over`, `cut` (a masked look's threshold), `pivot`, `align` `camera` or `velocity`, `rotation` (`random`), `spin` |
+| ribbon | `ribbon` on: a strip through the particles in the order they came, `width`, `widthBy` (over life), `widthByPlace` (0 the oldest, 1 the newest), `flare` (a fire's hot colour); its material runs once along it from the newest point, its grain kept in pixels |
+
+**The HDR picture.** The emitters and the units' overlays draw into an HDR target of their own,
+bloomed down six halved levels and back up and laid over the game through the ACES fit
+(`post.hlsl`). The rest of the effects stay in the plain pass. Live values:
+
+| Value | Default | What it does |
+|---|---|---|
+| `fx.bloom` | 0.675 | how strongly the HDR light blooms; 0 none |
+| `fx.bloom.radius` | 1 | how far the bloom reaches |
+| `fx.exposure` | 1 | the light before the ACES fit |
+| `fx.view` | 0 | the emitters' camera: 0 the game's, 1 from the side of the attack, 2 a soldier's eyes |
+| `fx.view.pitch` | 12 | the side camera's look down, in degrees |
+| `fx.view.fov`, `fx.view.eye` | 90, 160 | the soldier's eyes' field of view across and height (source units) |
+| `fx.view.side`, `fx.view.back` | -2400, -300 | how far the eyes stand to the enemy's right of the attack's middle and past it toward the target (source units), so the view is backed off |
+| `fx.persp` | 45 | the game camera's perspective on the emitters, its field of view; 0 none |
+| `fx.persp.pitch` | 45 | how far that camera looks down |
+
+With `fx.persp` above 0, each particle is scaled about the attack's middle on the ground by its
+depth along the camera's look (`D / (D + depth)`, D from the field of view and the view's height),
+so near parts of an effect seen at an angle grow and far ones shrink. Only the emitters see
+`fx.view` and `fx.persp`; the units' overlays and the plain shapes keep the game's camera.
+
+**A unit's overlay.** `f.outline(o)` overlays the unit the effect is played on (`fx_play`'s
+`unit`), this frame. `UnitDrawn` lists the images of the unit's sprite and its turret's as drawn
+now: visible, palette type 0, 1 or 16 (not shadows), at their frame's top left on the map
+(`wMapX`, `wMapY`), mirrored when flag 2 is set. Each frame is decoded once (`PortGrpFrameDecode`)
+and kept by its address. The unit's frames are laid down in a tile padded by 26 pixels, a signed
+distance in game pixels worked out for every texel (Felzenszwalb's transform, outside and inside),
+and written as `128 + d·127/24` into a 1024 x 1024 one-byte atlas, tile after tile on shelves; the
+texture takes the rows used each frame. One primitive a unit (`KIND_OUTLINE`, laid over) carries
+its tile's place in the atlas, and `fx.hlsl` reads the distance at each window pixel with the
+filter on, never past its own tile. So the overlay follows every frame of the unit's animation and
+its turret at any size of the window. Its fields, given to `f.outline`:
+
+| Field | Default | What it does |
+|---|---|---|
+| `color`, `emissive` | (0, 1, 0.052), 2 | one colour for all of it; the light is colour x emissive + the wave, each channel at least 0 |
+| `wave`, `waves` | 0.8, 1 | a wave sin(2π(waves·(u + v) + wave·t)) across the unit's box, moving toward its top left |
+| `line` | 0.8 | the line's width past the edge, in game pixels, always drawn |
+| `band`, `block`, `slide` | 3, 2, 12.8 | blocks in a band past the edge, from a grid fixed on the screen `block` game pixels a cell, sliding up and left `slide` cells a second, each lit as the wave's crest passes by its value (none in most, two greys, white) |
+| `arcs` | 30 | short streaks slanting up to the right on the faces near the edge that lean up and to the right, lit in the wave's trough |
+| `cut` | 0.3333 | a pixel is drawn where line + blocks + 2 x streaks reach it |
+
+`design/fx/luau/machine-spirit.luau` is Boltgun 2's Machine Spirit from its material's maths:
+emissive 2 for a unit where the source's 10 lights a sprite that fills the screen, since at 10 the
+bloom covers a small unit and turns it green, and the band 1.5.
 
 **Scenarios.** A scenario is a file in `design/scenarios/` (its `README.md` has the format): the
 game, the units placed on it (`spawn`'s fields, their orders with them), reveal, the camera, the
@@ -388,6 +465,12 @@ python engine/tools/design.py --stop
   sprites, light only adds glow, and the shapes keep their pixel size as the camera zooms only
   through the camera's scale. Drawing them in the scene's own pass is the way to all three.
 - Effects' `f.each` is a loop in Luau, not instanced, and Luau runs interpreted (no native code).
+- A unit's overlay is drawn over the game's frame like the rest: a unit in front of it does not
+  cover it. Its field is made again on the CPU each frame for each unit; the atlas holds as many
+  tiles as fit in 1024 x 1024, and the units past that are left out that frame. Four units with the
+  overlay at 5120 x 2089: the frame's draw 2.2 ms against 1.2 without.
+- The overlay's faces come from its outline, since the units' art has no normals, so its streaks
+  keep near the edge.
 - Design files may name a game global that some x64 file already uses (`sgpStatStrs`, through
   the same declaration): the x64 build's `abs_globals.obj` binds it. One no x64 file uses fails
   to link.

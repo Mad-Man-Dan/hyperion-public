@@ -45,6 +45,7 @@
 #include "../h/Storm.h"
 #include "../gen/globals117.h"
 #include "../h/gamedata.h"  // Hyperion: array_data_t
+#include "../port/gameplay/port_formations.h"  // Hyperion: FormationsPaced
 
 // 0x4442B0, ported in src117/lang/gamedata.cpp and declared here the way
 // src117/lang/CSprite.cpp declares it. No convention token on purpose:
@@ -174,6 +175,7 @@ extern DWORD TANGENT_TABLE_g[64];      // 0x502EB0; 0x100 B to sgszRegSig1
 #else
 extern CFlingy sgDummyFlingy_g;        // 0x5432A0; memset 0x4C == sizeof(CFlingy)
 #endif
+#include "../h/cellglobals.h"  // Hyperion: the step's globals are a thread's own in a cell's walk
 
 // ---------------------------------------------------------------------------
 // the list and the pool element's lifetime
@@ -232,6 +234,8 @@ void CFlingy::SlideForward() {
 // multiplicand being the parameter rather than the field just stored to -- the
 // same value in a different register.
 void CFlingy::SetSpeed(int nSpeed) {
+  if (g_bFormationsPace)
+    nSpeed = FormationsPaced(this, nSpeed);  // Hyperion: a formed group's pace (port_formations.h)
   if (lCurrentSpeed != nSpeed) {
     unsigned int nDir = bMovementDirection;
     lCurrentSpeed = nSpeed;
@@ -243,6 +247,8 @@ void CFlingy::SetSpeed(int nSpeed) {
 // 0x40C220. SetSpeed plus one store, outside and ahead of the guard: set the
 // target speed too, so the acceleration ramp will not undo it.
 void CFlingy::ForceSpeed(int nSpeed) {
+  if (g_bFormationsPace)
+    nSpeed = FormationsPaced(this, nSpeed);  // Hyperion: a formed group's pace (port_formations.h)
   lTargetSpeed = nSpeed;
   if (lCurrentSpeed != nSpeed) {
     unsigned int nDir = bMovementDirection;
@@ -1187,7 +1193,7 @@ void CFlingy::BitSwap() {
 // its zero arm keeps its own store and epilogue, as in CThingy::PostLoad.
 void CFlingy::PostLoad(BOOL bLinked) {
   reinterpret_cast<CThingy *>(this)->PostLoad(0, 0);
-  pMoveTargetUnit = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pMoveTargetUnit));
+  pMoveTargetUnit = CUnit::FromId((DWORD)reinterpret_cast<DWORD_PTR>(pMoveTargetUnit.v));
   if (!bLinked)
     return;
   CFlingy *q = pPrev;

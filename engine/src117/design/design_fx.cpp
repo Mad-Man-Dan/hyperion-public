@@ -154,6 +154,8 @@ struct Effect {
   std::string id, name, slot, ramp, file;
   double fLength = 1.0;
   bool bLoop = false;
+  bool bSmooth = false;     // its time at the window's rate, never held as the game's pixels hold it
+  int nSet = -1;            // the systems of emitters it declares (design_emit.cpp)
   int nDraw = LUA_NOREF;    // the script's function (f, p)
   int nParams = LUA_NOREF;  // its params as given, each a value or a spec whose first item is it
 };
@@ -166,9 +168,11 @@ struct Playing {
   double fSeed;
   int nUnit = -1;     // the unit it follows, at its place
   int nToUnit = -1;   // the unit it is aimed at
+  V3 from{0, 0, 0}, to{0, 0, 0};  // its weapon's ends as it was played
   float afTeam[3];
   int nF = LUA_NOREF;  // its f, made once
   int nP = LUA_NOREF;  // its p
+  int nSlow = 0;       // frames in a row it ran past its time
 };
 
 lua_State *g_L;
@@ -185,13 +189,17 @@ std::vector<DesignPrim> *g_pOut;
 double g_dMs;
 unsigned g_nShapes, g_nSkipped;
 LARGE_INTEGER g_deadline;
+bool g_bTimedOut;  // the last script stopped for running past its time
 // the game's frame and when it came, so a moment between two of them is smooth
 unsigned g_nLastFrame;
 LARGE_INTEGER g_lastFrameAt;
 
 const double kFrame = 0.042;  // classic's frame at Fastest
 const double kRepeatRest = 0.6;  // the rest before an effect that plays once starts again, as the studio repeats it
-const double kScriptMs = 4.0;  // an effect's most a frame before it is stopped
+const double kScriptMs = 4.0;  // an effect's most a frame before that frame of it is cut short
+// frames in a row past that before the effect is stopped: one slow frame is the machine's (a
+// screenshot, another program), many are the effect's
+const int kSlowToStop = 30;
 // the effects in the game's pixels: hard edges, a dither, few colours, and time in held frames
 DesignPixel g_pixel = {1.0f, 1.0f, 6.0f, 8.0f, 2.0f};
 // a flash of the whole screen, at most this strong; none unless asked
@@ -281,6 +289,31 @@ struct Look {
   bool bAdd;
 };
 
+// A colour option: '#rrggbb', or a vector of r, g, b from 0 to 1, which a script can mix over a
+// shape's life without making a string; false when there is none.
+bool ColourField(lua_State *L, int o, const char *pszKey, float *pafOut) {
+  if (!lua_istable(L, o))
+    return false;
+  lua_rawgetfield(L, o, pszKey);
+  bool b = false;
+  if (lua_isvector(L, -1)) {
+    const float *pf = lua_tovector(L, -1);
+    for (int i = 0; i < 3; ++i)
+      pafOut[i] = pf[i] < 0 ? 0.0f : pf[i] > 1 ? 1.0f : pf[i];
+    b = true;
+  } else if (lua_isstring(L, -1)) {
+    const char *psz = lua_tostring(L, -1);
+    unsigned rgb = 0;
+    if (strlen(psz) == 7 && psz[0] == '#' && sscanf(psz + 1, "%x", &rgb) == 1) {
+      for (int i = 0; i < 3; ++i)
+        pafOut[i] = ((rgb >> (16 - 8 * i)) & 255) / 255.0f;
+      b = true;
+    }
+  }
+  lua_pop(L, 1);
+  return b;
+}
+
 Look LookOf(lua_State *L, int o, bool bAddDefault) {
   Look k;
   k.ramp = RampColours(Str(L, o, "ramp", g_pNowEffect->ramp.c_str()), g_pNow->afTeam);
@@ -288,11 +321,7 @@ Look LookOf(lua_State *L, int o, bool bAddDefault) {
   k.fAlpha = Num(L, o, "a", 1.0);
   const std::string blend = Str(L, o, "blend", "");
   k.bAdd = blend.empty() ? bAddDefault : blend != "normal";
-  const std::string colour = Str(L, o, "color", "");
-  unsigned rgb = 0;
-  k.bColour = colour.size() == 7 && colour[0] == '#' && sscanf(colour.c_str() + 1, "%x", &rgb) == 1;
-  for (int i = 0; i < 3; ++i)
-    k.afColour[i] = ((rgb >> (16 - 8 * i)) & 255) / 255.0f;
+  k.bColour = ColourField(L, o, "color", k.afColour);
   return k;
 }
 
@@ -635,6 +664,232 @@ int HyShard(lua_State *L) {
   return 0;
 }
 
+// The moment's f.t.
+double NowT(lua_State *L) {
+  lua_getref(L, g_pNow->nF);
+  const double t = Num(L, -1, "t", 0.0);
+  lua_pop(L, 1);
+  return t;
+}
+
+// A seed small enough for the shader's noise to keep its detail.
+float SmallSeed(lua_State *L, int o) {
+  return static_cast<float>(fmod(fabs(Num(L, o, "seed", 0.0) * 13.7 + g_pNow->fSeed * 0.618), 61.0));
+}
+
+// The colour at a heat, a colour of its own darkened by the same share.
+void Shade(const Look &k, double heat, double kk, float fAlpha, float *pafOut) {
+  At(k, heat * kk, fAlpha, pafOut);
+  if (k.bColour)
+    for (int i = 0; i < 3; ++i)
+      pafOut[i] = static_cast<float>(pafOut[i] * kk);
+}
+
+// A ribbon behind something that moves, as fxcore.js's: the path asked where it was over the last
+// `length` seconds, each point thinning toward the tail (or growing, for smoke), cooling and fading.
+int HyTrail(lua_State *L) {
+  luaL_checktype(L, 1, LUA_TFUNCTION);
+  const Look k = LookOf(L, 2, true);
+  if (k.fAlpha <= 0.003)
+    return 0;
+  const double t = NowT(L);
+  const double span = Num(L, 2, "length", 0.3), t0 = Num(L, 2, "since", -1e9);
+  const double t1 = fmin(t, Num(L, 2, "until", t)), head = Num(L, 2, "width", 2.0), tail = Num(L, 2, "tail", 0.0);
+  const double fade = Num(L, 2, "fade", 0.0), grow = Num(L, 2, "grow", 0.0);
+  // hold: the share of its length it stays whole before fading, as a ribbon whose points keep their
+  // alpha most of their life
+  const double hold = Clamp01(Num(L, 2, "hold", 0.0));
+  const bool bCool = Bool(L, 2, "cool", true);
+  const int n = static_cast<int>(fmax(2.0, fmin(64.0, Num(L, 2, "samples", 12.0))));
+  // widthBy and alphaBy: functions of a point's age as a share of length, for curves the straight
+  // lines above cannot give
+  const auto has = [L](const char *psz) {
+    lua_rawgetfield(L, 2, psz);
+    const bool b = lua_isfunction(L, -1);
+    lua_pop(L, 1);
+    return b;
+  };
+  const auto by = [L](const char *psz, double share) {
+    lua_rawgetfield(L, 2, psz);
+    lua_pushnumber(L, share);
+    lua_call(L, 1, 1);
+    const double v = lua_tonumber(L, -1);
+    lua_pop(L, 1);
+    return v;
+  };
+  const bool bWidthBy = has("widthBy"), bAlphaBy = has("alphaBy");
+  // a fire's material: its colour an HDR hot colour blended toward an HDR flare by noise and shown
+  // through the screen's tone curve, its cover cut hard from noise along and across it
+  V3 hot, flare;
+  const bool bFire = OptPlace(L, 2, "hot", &hot) && OptPlace(L, 2, "flare", &flare);
+  struct Pt {
+    V3 q;
+    double w, h, a;
+  };
+  Pt pts[65];
+  int np = 0;
+  const double from = fmax(t0, t - span);
+  for (int i = 0; i <= n; ++i) {
+    const double s = from + (t1 - from) * i / n;
+    if (s < t0 || s > t1 + 1e-9)
+      continue;
+    const double age = t - s, x = span > 0 ? 1 - age / span : 1;
+    double al = fade > 0 ? 1 - age / fade : x;
+    if (fade <= 0 && hold > 0)
+      al = age <= hold * span ? 1 : 1 - (age - hold * span) / ((1 - hold) * span);
+    if (bAlphaBy)
+      al = by("alphaBy", 1 - Clamp01(x));
+    if (al <= 0) {
+      if (np > 0)
+        break;
+      continue;
+    }
+    lua_pushvalue(L, 1);
+    lua_pushnumber(L, s);
+    lua_call(L, 1, 1);
+    V3 q;
+    if (!Place(L, -1, &q))
+      luaL_error(L, "f.trail(path, o): path(s) returns a place");
+    lua_pop(L, 1);
+    const double w = bWidthBy ? by("widthBy", 1 - Clamp01(x)) : Lerp(tail, head, Clamp01(x)) + grow * age;
+    pts[np++] = {q, w, bCool ? Lerp(k.fHeat * 0.35, k.fHeat, Clamp01(x)) : k.fHeat, al * k.fAlpha};
+  }
+  // torn: its edges ragged and holes in it from noise that flows along it, drawn out along it by
+  // streak, the torn parts in their own colour
+  const float rough = static_cast<float>(Clamp01(Num(L, 2, "rough", 0.0)));
+  const float crawl = static_cast<float>(t * Num(L, 2, "crawl", 6.0));
+  const float streak = static_cast<float>(fmax(1.0, Num(L, 2, "streak", 1.0)));
+  float gap[4] = {0, 0, 0, 0};
+  if (ColourField(L, 2, "gap", gap))
+    gap[3] = 1;
+  const float seed = SmallSeed(L, 2);
+  for (int i = 1; i < np; ++i) {
+    DesignPrim *p = Push(DESIGN_PRIM_RIBBON, k.bAdd);
+    Project(pts[i - 1].q, &p->at[0], &p->at[1]);
+    Project(pts[i].q, &p->at[2], &p->at[3]);
+    p->head[3] = (i == 1 ? 1.0f : 0.0f) + (i + 1 == np ? 2.0f : 0.0f);
+    p->axes[0] = static_cast<float>(fmax(0.5, pts[i - 1].w * g_pCam->fPerMap));
+    p->axes[3] = static_cast<float>(fmax(0.5, pts[i].w * g_pCam->fPerMap));
+    At(k, pts[i - 1].h, static_cast<float>(pts[i - 1].a), p->c0);
+    At(k, pts[i].h, static_cast<float>(pts[i].a), p->c1);
+    p->ring[0] = rough;
+    p->ring[1] = crawl;
+    p->ring[2] = seed;
+    p->ring[3] = streak;
+    memcpy(p->c2, gap, sizeof gap);
+    if (bFire) {
+      // u from 0 at its newest point to 1 at its oldest, a point a step; the effect's time for the
+      // noise's flow
+      p->head[2] = 1;
+      p->axes[1] = static_cast<float>(np - i) / (np - 1);
+      p->axes[2] = static_cast<float>(np - 1 - i) / (np - 1);
+      p->ring[1] = static_cast<float>(t);
+      const float afHot[3] = {static_cast<float>(hot.x), static_cast<float>(hot.y), static_cast<float>(hot.z)};
+      memcpy(p->c0, afHot, sizeof afHot);
+      memcpy(p->c1, afHot, sizeof afHot);
+      p->c0[3] = static_cast<float>(pts[i - 1].a);
+      p->c1[3] = static_cast<float>(pts[i].a);
+      p->c2[0] = static_cast<float>(flare.x);
+      p->c2[1] = static_cast<float>(flare.y);
+      p->c2[2] = static_cast<float>(flare.z);
+      p->c2[3] = 1;
+    }
+  }
+  return 0;
+}
+
+// A flat ellipse's axes in the target: r across, stretched along rot, squashed 3 in 5 on the
+// ground as classic's art is unless face is 'map'.
+bool FlatAxes(lua_State *L, int o, DesignPrim *p, double r) {
+  const double st = Num(L, o, "stretch", 1.0), rot = Num(L, o, "rot", 0.0);
+  const double sq = Str(L, o, "face", "ground") == "map" ? 1.0 : 0.6;
+  const double c = cos(rot), s = sin(rot);
+  Delta(V3{c * r * st, s * r * st * sq, 0}, &p->axes[0], &p->axes[1]);
+  Delta(V3{-s * r, c * r * sq, 0}, &p->axes[2], &p->axes[3]);
+  return fabsf(p->axes[0] * p->axes[3] - p->axes[2] * p->axes[1]) > 0.05f;
+}
+
+// A mark on the ground: splash (blood, paint), scorch and soft; frost, crack and glyph are counted.
+int HyDecal(lua_State *L) {
+  V3 q = NeedPlace(L, 1);
+  q.z = 0;
+  const Look k = LookOf(L, 2, false);
+  if (k.fAlpha <= 0.003)
+    return 0;
+  const std::string kind = Str(L, 2, "kind", "scorch");
+  const int nKind = kind == "splash" ? 0 : kind == "scorch" ? 1 : kind == "soft" ? 2 : -1;
+  if (nKind < 0)
+    return Skip(L);
+  DesignPrim *p = Push(DESIGN_PRIM_DECAL, k.bAdd);
+  Project(q, &p->at[0], &p->at[1]);
+  if (!FlatAxes(L, 2, p, Num(L, 2, "r", 16.0))) {
+    g_pOut->pop_back();
+    --g_nShapes;
+    return 0;
+  }
+  p->head[2] = static_cast<float>(nKind);
+  p->head[3] = static_cast<float>(Clamp01(Num(L, 2, "rough", 0.28)));
+  p->ring[0] = SmallSeed(L, 2);
+  const float a = static_cast<float>(k.fAlpha);
+  if (nKind == 1) {
+    const float dark[4] = {0.05f, 0.035f, 0.025f, a}, burnt[4] = {0.13f, 0.07f, 0.03f, a};
+    memcpy(p->c1, dark, sizeof dark);
+    memcpy(p->c0, burnt, sizeof burnt);
+    At(k, k.fHeat, a, p->c2);
+  } else {
+    Shade(k, k.fHeat, 1.0, a, p->c0);
+    Shade(k, k.fHeat, Num(L, 2, "shade", 0.5), a, p->c1);
+  }
+  return 0;
+}
+
+// A ball of smoke, dust or flame, its edge broken by noise and lit from the top left.
+int HyPuff(lua_State *L) {
+  const V3 q = NeedPlace(L, 1);
+  const Look k = LookOf(L, 2, false);
+  const double r = Num(L, 2, "r", 6.0);
+  if (k.fAlpha <= 0.003 || r <= 0)
+    return 0;
+  V3 u, v, vel;
+  Basis(L, 2, "camera", &u, &v);
+  DesignPrim *p = Push(DESIGN_PRIM_PUFF, k.bAdd);
+  Project(q, &p->at[0], &p->at[1]);
+  // stretched along the way it moves on the screen, as a sprite aligned to its velocity is
+  const double st = Num(L, 2, "stretch", 1.0);
+  float dx = 0, dy = 0;
+  if (OptPlace(L, 2, "vel", &vel))
+    Delta(vel, &dx, &dy);
+  const float dl = sqrtf(dx * dx + dy * dy);
+  if (dl > 1e-4f && st != 1.0) {
+    const float rr = static_cast<float>(r * g_pCam->fPerMap);
+    p->axes[0] = dx / dl * rr * static_cast<float>(st);
+    p->axes[1] = dy / dl * rr * static_cast<float>(st);
+    p->axes[2] = -dy / dl * rr;
+    p->axes[3] = dx / dl * rr;
+  } else if (!Axes(p, u, v, r)) {
+    g_pOut->pop_back();
+    --g_nShapes;
+    return 0;
+  }
+  p->head[2] = static_cast<float>(Clamp01(Num(L, 2, "lit", 0.8)));
+  p->head[3] = static_cast<float>(Clamp01(Num(L, 2, "rough", 0.35)));
+  p->ring[0] = SmallSeed(L, 2);
+  p->ring[1] = static_cast<float>(Clamp01(Num(L, 2, "soft", 0.35)));
+  const float a = static_cast<float>(k.fAlpha);
+  Shade(k, k.fHeat, 1.0, a, p->c0);
+  Shade(k, k.fHeat, Num(L, 2, "shade", 0.45), a, p->c1);
+  // a crust darkening it from the rim in, cracks of its own colour glowing through, as a fireball
+  // cools to smoke
+  p->ring[2] = static_cast<float>(Clamp01(Num(L, 2, "crust", 0.0)));
+  if (p->ring[2] > 0) {
+    float crust[3] = {0.12f, 0.07f, 0.05f};
+    ColourField(L, 2, "crustColor", crust);
+    memcpy(p->c2, crust, sizeof crust);
+    p->c2[3] = a;
+  }
+  return 0;
+}
+
 // The screen lit, an even wash, held to fx.flash as a player's comfort caps would hold it: none
 // by default.
 int HyFlash(lua_State *L) {
@@ -678,6 +933,10 @@ int HyEffect(lua_State *L) {
   e.ramp = Str(L, 1, "ramp", "fire");
   e.fLength = Num(L, 1, "length", 1.0);
   e.bLoop = Bool(L, 1, "loop", false);
+  e.bSmooth = Bool(L, 1, "smooth", false);
+  lua_rawgetfield(L, 1, "systems");
+  e.nSet = DesignEmitDeclare(L, lua_gettop(L), e.id.c_str());
+  lua_pop(L, 1);
   lua_Debug ar;
   e.file = lua_getinfo(L, 1, "s", &ar) ? ar.short_src : "";
   lua_pushvalue(L, 2);
@@ -770,10 +1029,30 @@ local function ballistic(p0, v0, s, o)
   return V(x, y, 0)
 end
 
+-- a colour as a vector of r, g, b from 0 to 1, for a shape's color
+local function hex(s)
+  local n = tonumber(string.sub(s, 2), 16) or 0
+  return V(bit32.extract(n, 16, 8) / 255, bit32.extract(n, 8, 8) / 255, bit32.extract(n, 0, 8) / 255)
+end
+-- a value over a life from keys { x0, v0, x1, v1, ... }, x rising: numbers or colours
+local function grad(keys, x)
+  local n = #keys
+  if x <= keys[1] then return keys[2] end
+  for i = 3, n - 1, 2 do
+    if x <= keys[i] then
+      local a = keys[i - 2]
+      return mix(keys[i - 1], keys[i + 1], (x - a) / max(1e-6, keys[i] - a))
+    end
+  end
+  return keys[n]
+end
+
 local shapes = {
   spark = hyspark, glow = hyglow, light = hylight, ring = hyring, disc = hydisc, beam = hybeam,
   bolt = hybolt, trace = hytrace, star = hystar, shard = hyshard, flash = hyflash,
-  trail = hyskip, tether = hyskip, telegraph = hyskip, box = hyskip, sphere = hyskip, decal = hyskip,
+  trail = hytrail, decal = hydecal, puff = hypuff, emit = hyemit, outline = hyoutline,
+  ghost = hyghost, veil = hyveil,
+  tether = hyskip, telegraph = hyskip, box = hyskip, sphere = hyskip,
   distort = hyskip, shake = hyskip, pixels = hyskip, sound = hyskip, spawn = hyskip, sprite = hyskip,
 }
 
@@ -791,6 +1070,7 @@ function hymake(inp)
   f.scale = function (a, k) return a * k end
   f.dot, f.cross, f.len, f.norm, f.mix, f.perp = vector.dot, vector.cross, len, norm, mix, perp
   f.rotX, f.rotY, f.rotZ, f.ballistic = rotX, rotY, rotZ, ballistic
+  f.hex, f.grad = hex, grad
   f.rand = rand
   f.range = function (i, k, a, b) return a + (b - a) * rand(i, k) end
   f.phase = function (a, b)
@@ -825,6 +1105,7 @@ void Interrupt(lua_State *L, int gc) {
   QueryPerformanceCounter(&now);
   if (g_deadline.QuadPart != 0 && now.QuadPart > g_deadline.QuadPart) {
     g_deadline.QuadPart = 0;
+    g_bTimedOut = true;
     luaL_error(L, "the effect took more than %.0f ms of one frame", kScriptMs);
   }
 }
@@ -846,6 +1127,7 @@ bool Run(lua_State *L, const std::string &source, const char *pszName) {
 void Close(void) {
   g_playing.clear();
   g_effects.clear();
+  DesignEmitReset();
   if (g_L != NULL)
     lua_close(g_L);
   g_L = NULL;
@@ -862,6 +1144,8 @@ void Load(void) {
       {"hyglow", HyGlow},   {"hylight", HyLight}, {"hyring", HyRing},   {"hydisc", HyDisc},
       {"hybeam", HyBeam},   {"hybolt", HyBolt},   {"hytrace", HyTrace}, {"hystar", HyStar},
       {"hyshard", HyShard}, {"hyflash", HyFlash}, {"hyskip", Skip},     {"effect", HyEffect},
+      {"hytrail", HyTrail}, {"hydecal", HyDecal}, {"hypuff", HyPuff},   {"hyemit", DesignEmitLua},
+      {"hyoutline", DesignOutlineLua}, {"hyghost", DesignGhostLua}, {"hyveil", DesignVeilLua},
       {NULL, NULL}};
   for (const luaL_Reg *r = kHost; r->name != NULL; ++r) {
     lua_pushcfunction(g_L, r->func, r->name);
@@ -998,6 +1282,8 @@ bool CmdFxPlay(const PortJson &j, std::string *pAnswer) {
   V3 to = JsonPlace(j["to"], Add(at, V3{90, -20, 10}));
   UnitPlace(p.nToUnit, &to);
   const V3 from = JsonPlace(j["from"], Add(at, V3{-90, 20, 14}));
+  p.from = from;
+  p.to = to;
   lua_State *L = g_L;
   lua_getglobal(L, "hymake");
   lua_newtable(L);
@@ -1188,6 +1474,7 @@ void DesignFxInit(void) {
   PortControlCommand("fx_load", CmdFxLoad);
   PortControlCommand("fx_play", CmdFxPlay);
   PortControlCommand("fx_stop", CmdFxStop);
+  DesignEmitInit();
 }
 
 std::string DesignFxFields(void) {
@@ -1195,9 +1482,10 @@ std::string DesignFxFields(void) {
   for (const std::string &e : g_errors)
     errors += (errors.empty() ? "" : ",") + PortJsonQuote(e);
   char sz[200];
-  snprintf(sz, sizeof sz, "\"fx\":{\"loaded\":%u,\"playing\":%u,\"ms\":%.3f,\"shapes\":%u,\"leftOut\":%u,",
+  snprintf(sz, sizeof sz,
+           "\"fx\":{\"loaded\":%u,\"playing\":%u,\"ms\":%.3f,\"shapes\":%u,\"leftOut\":%u,\"particles\":%u,",
            static_cast<unsigned>(g_effects.size()), static_cast<unsigned>(g_playing.size()), g_dMs, g_nShapes,
-           g_nSkipped);
+           g_nSkipped, DesignEmitCount());
   return sz + std::string("\"errors\":[") + errors + "]}";
 }
 
@@ -1237,7 +1525,7 @@ void DesignFxBuild(const DesignCamera &cam, std::vector<DesignPrim> *pOut) {
     if (p.bLoop && !e.bLoop)
       t = fmod(t, e.fLength + kRepeatRest);
     // in the game's pixels its time steps as an image script's frames do, each held a while
-    if (g_pixel.fOn != 0.0f && g_pixel.fHold >= 1.0f) {
+    if (!e.bSmooth && g_pixel.fOn != 0.0f && g_pixel.fHold >= 1.0f) {
       const double fStep = kFrame * floor(g_pixel.fHold);
       t = floor(t / fStep + 1e-6) * fStep;
     }
@@ -1263,12 +1551,30 @@ void DesignFxBuild(const DesignCamera &cam, std::vector<DesignPrim> *pOut) {
       PushVec(L, at);
       lua_setfield(L, nF, "to");
     }
+    // where the unit stands, the foot of its drawn images, and how tall they are
+    int anBox[4];
+    if (p.nUnit >= 0 && DesignUnitBox(p.nUnit, anBox)) {
+      PushVec(L, V3{(anBox[0] + anBox[2]) * 0.5, static_cast<double>(anBox[3]), 0});
+      lua_setfield(L, nF, "foot");
+      lua_pushnumber(L, anBox[3] - anBox[1]);
+      lua_setfield(L, nF, "height");
+    }
+    const double afFrom[3] = {p.from.x, p.from.y, p.from.z}, afTo[3] = {p.to.x, p.to.y, p.to.z};
+    DesignEmitNow(p.nId, e.nSet, t, afFrom, afTo, p.nUnit);
     lua_getref(L, e.nDraw);
     lua_pushvalue(L, nF);
     lua_getref(L, p.nP);
     QueryPerformanceCounter(&g_deadline);
     g_deadline.QuadPart += static_cast<LONGLONG>(freq.QuadPart * kScriptMs / 1000.0);
+    g_bTimedOut = false;
     if (lua_pcall(L, 2, 0, 0) != 0) {
+      // a slow frame leaves this frame of it short and goes on; only an effect slow frame after
+      // frame is stopped
+      if (g_bTimedOut && ++p.nSlow < kSlowToStop) {
+        lua_settop(L, nF - 1);
+        ++i;
+        continue;
+      }
       g_errors.push_back(e.id + ": " + (lua_tostring(L, -1) != NULL ? lua_tostring(L, -1) : "?"));
       if (g_errors.size() > 20)
         g_errors.erase(g_errors.begin());
@@ -1276,12 +1582,14 @@ void DesignFxBuild(const DesignCamera &cam, std::vector<DesignPrim> *pOut) {
       Stop(i);
       continue;
     }
+    p.nSlow = 0;
     lua_settop(L, nF - 1);
     ++i;
   }
   g_deadline.QuadPart = 0;
   g_pNow = NULL;
   g_pNowEffect = NULL;
+  DesignEmitNow(-1, -1, 0, NULL, NULL, -1);
   QueryPerformanceCounter(&to);
   g_dMs = 1000.0 * static_cast<double>(to.QuadPart - from.QuadPart) / freq.QuadPart;
 }

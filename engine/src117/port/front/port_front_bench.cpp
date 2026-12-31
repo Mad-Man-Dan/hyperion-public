@@ -24,6 +24,8 @@
 #include "../render/port_present.h"  // PortPresentGpu
 #include "../platform/port_util.h"  // PortLower
 #include "port_frontkit.h"
+#include "port_frontdevice.h"
+#include "../gameplay/port_pad.h"
 #include "port_frontlobby.h"
 #include "port_frontscreens.h"
 #include "../render/port_gpu.h"     // PortGpuDriver
@@ -1076,6 +1078,44 @@ void ScenariosBox(float x, float y, float w)
   Close();
 }
 
+// A slot's pulldowns, each fWidth units wide.
+void SeatRacePick(int i, float fWidth)
+{
+  std::vector<std::string> races;
+  for (int k = 0; k < 4; ++k)
+    races.push_back(PortText(kRaceNames[k]));
+  int nRace = 3;
+  for (int k = 0; k < 4; ++k)
+    if (kRaceLetters[k] == SeatLetter(i))
+      nRace = k;
+  const int nPick = Pulldown("bmrace", i, fWidth, races, nRace);
+  if (nPick >= 0)
+    g_s.seats[i] = kRaceLetters[nPick];
+  TipOn(Id("bmrace", i), PortText("Race"),
+        PortText("Random is drawn from the seed: the same seed gives the same races."));
+}
+
+void SeatLevelPick(int i, float fWidth)
+{
+  const int nLevelNow = AiLevelFromLetter(g_s.levels[i]);
+  const int nLevel = Pulldown("bmlevel", i, fWidth, LevelNames(), nLevelNow < 0 ? AI_LEVEL_CLASSIC : nLevelNow, PD_ON,
+                              NULL, NULL, 190);
+  if (nLevel >= 0)
+    g_s.levels[i] = AiLevelLetter(nLevel);
+  TipOn(Id("bmlevel", i), PortText("Computer level"), PortText(kLevelTip));
+}
+
+void SeatTeamPick(int i, float fWidth)
+{
+  // the slot's team (lobby.js slotRow's t-team): one of the teams, or a new one
+  std::vector<std::string> teams;
+  std::vector<unsigned> chips;
+  TeamChoices(g_s.teamNames, &teams, &chips);
+  const int nTeam = Pulldown("bmteam", i, fWidth, teams, g_s.teams[i], PD_ON, &chips[0]);
+  if (nTeam >= 0 && nTeam != g_s.teams[i])
+    JoinTeam(i, nTeam);
+}
+
 // A slot of the players, as the skirmish draws its rows (lobby.js slotRow): its number, a
 // computer, its colour, its race, the handicap, level and personality still to come, and in
 // Team Match its team.
@@ -1106,39 +1146,77 @@ void SeatRow(int i)
             ? PortText("Each team plays in shades of its colour. Choose Colours: By player for each slot\xe2\x80\x99s own.")
             : PortText("Each slot plays in the game\xe2\x80\x99s colour for it. In Team Match, Colours: By team gives "
                        "each team shades of one colour."));
-  std::vector<std::string> races;
-  for (int k = 0; k < 4; ++k)
-    races.push_back(PortText(kRaceNames[k]));
-  int nRace = 3;
-  for (int k = 0; k < 4; ++k)
-    if (kRaceLetters[k] == SeatLetter(i))
-      nRace = k;
-  const int nPick = Pulldown("bmrace", i, 130, races, nRace);
-  if (nPick >= 0)
-    g_s.seats[i] = kRaceLetters[nPick];
-  TipOn(Id("bmrace", i), PortText("Race"),
-        PortText("Random is drawn from the seed: the same seed gives the same races."));
+  SeatRacePick(i, 130);
   PulldownLater("bmhcap", i, 92, "100%", PortText("Handicap"),
                 PortText("A player\xe2\x80\x99s units at a share of their life, as in SC2. Not available yet."));
-  const int nLevelNow = AiLevelFromLetter(g_s.levels[i]);
-  const int nLevel = Pulldown("bmlevel", i, 200, LevelNames(), nLevelNow < 0 ? AI_LEVEL_CLASSIC : nLevelNow, PD_ON,
-                              NULL, NULL, 190);
-  if (nLevel >= 0)
-    g_s.levels[i] = AiLevelLetter(nLevel);
-  TipOn(Id("bmlevel", i), PortText("Computer level"), PortText(kLevelTip));
+  SeatLevelPick(i, 200);
   PulldownLater("bmpers", i, 150, PortText("Its own script"), PortText("Personality"),
                 PortText("How the computer plays: turtle, rusher, expander and the like. Not available yet."));
   if (TeamMatch()) {
-    // the slot's team (lobby.js slotRow's t-team): one of the teams, or a new one
-    std::vector<std::string> teams;
-    std::vector<unsigned> chips;
-    TeamChoices(g_s.teamNames, &teams, &chips);
-    const int nTeam = Pulldown("bmteam", i, 140, teams, g_s.teams[i], PD_ON, &chips[0]);
-    if (nTeam >= 0 && nTeam != g_s.teams[i])
-      JoinTeam(i, nTeam);
+    SeatTeamPick(i, 140);
   }
   Close();
   Close();
+}
+
+void AllRacePick(float fWidth)
+{
+  // every slot's race: the four, or the three in turn
+  const std::vector<std::string> names = {PortText(kRaceNames[0]), PortText(kRaceNames[1]), PortText(kRaceNames[2]),
+                                          PortText(kRaceNames[3]), PortText("Terran, Zerg, Protoss in turn")};
+  int nCur = -1;
+  bool bTurn = g_s.nPlayers > 2;
+  for (int i = 0; i < g_s.nPlayers; ++i)
+    bTurn = bTurn && SeatLetter(i) == "tzp"[i % 3];
+  for (int k = 0; k < 4; ++k)
+    if (OneRace() && SeatLetter(0) == kRaceLetters[k])
+      nCur = k;
+  if (bTurn)
+    nCur = 4;
+  const int nAll = Pulldown("bmallrace", 0, fWidth, names, nCur, PD_ON, NULL, nCur < 0 ? PortText("Race") : NULL, 300);
+  if (nAll >= 0)
+    for (int i = 0; i < kSeats; ++i)
+      g_s.seats[i] = nAll < 4 ? kRaceLetters[nAll] : "tzp"[i % 3];
+  TipOn(Id("bmallrace", 0), PortText("Every computer\xe2\x80\x99s race"),
+        PortText("Sets every slot\xe2\x80\x99s race at once; each slot\xe2\x80\x99s own list changes it after. Random is drawn "
+                 "from the seed."));
+}
+
+void AllLevelPick(float fWidth)
+{
+  // every slot's level at once
+  int nSameLevel = -2;
+  for (int i = 0; i < g_s.nPlayers; ++i) {
+    const int n = AiLevelFromLetter(g_s.levels[i]);
+    nSameLevel = nSameLevel == -2 ? n : nSameLevel == n ? nSameLevel : -1;
+  }
+  const int nAllLevel = Pulldown("bmalllevel", 0, fWidth, LevelNames(), nSameLevel < 0 ? -1 : nSameLevel, PD_ON, NULL,
+                                 nSameLevel < 0 ? PortText("Level") : NULL, 190);
+  if (nAllLevel >= 0)
+    for (int i = 0; i < kSeats; ++i)
+      g_s.levels[i] = AiLevelLetter(nAllLevel);
+  TipOn(Id("bmalllevel", 0), PortText("Every computer\xe2\x80\x99s level"), PortText(kLevelTip));
+}
+
+void QuickPick(float fWidth)
+{
+  // Quick layout (teams.js presets): the teams from where the map's starts are, each
+  // playing from its part; a slot's Team list changes them after
+  const std::vector<TeamLayout> &ls = Layouts();
+  std::vector<std::string> items;
+  std::vector<int> which;
+  QuickLayoutChoices(ls, &items, &which);
+  const int nQuick =
+      Pulldown("bmquick", 0, fWidth, items, -1, which.empty() ? PD_OFF : PD_ON, NULL, PortText("Quick layout"), 380);
+  if (nQuick >= 0 && nQuick < static_cast<int>(which.size()))
+    ApplyLayout(ls[which[nQuick]]);
+  TipOn(Id("bmquick", 0), PortText("Quick layout"),
+        which.empty()
+            ? PortText("The map\xe2\x80\x99s starts could not be read, so no layout can be worked out from them. New "
+                       "Team and each slot\xe2\x80\x99s Team list make the teams.")
+            : PortText("Sets the teams from where the map\xe2\x80\x99s starts are: halves of the map, or groups of "
+                       "nearby starts. Each computer starts in its team\xe2\x80\x99s part (Start positions: By "
+                       "slot). Move any of them with its Team list after."));
 }
 
 // The bar over the slots (the skirmish's tools): every computer's race, level and personality
@@ -1153,37 +1231,8 @@ void PlayersBar(void)
   bar.d.border = Border(kLbDivider, 0, 0, 0, Fs(2));
   Open(bar);
   Label(PortText("All computers:"), 15, kLbInkDesc);
-  // every slot's race: the four, or the three in turn
-  const std::vector<std::string> names = {PortText(kRaceNames[0]), PortText(kRaceNames[1]), PortText(kRaceNames[2]),
-                                          PortText(kRaceNames[3]), PortText("Terran, Zerg, Protoss in turn")};
-  int nCur = -1;
-  bool bTurn = g_s.nPlayers > 2;
-  for (int i = 0; i < g_s.nPlayers; ++i)
-    bTurn = bTurn && SeatLetter(i) == "tzp"[i % 3];
-  for (int k = 0; k < 4; ++k)
-    if (OneRace() && SeatLetter(0) == kRaceLetters[k])
-      nCur = k;
-  if (bTurn)
-    nCur = 4;
-  const int nAll = Pulldown("bmallrace", 0, 130, names, nCur, PD_ON, NULL, nCur < 0 ? PortText("Race") : NULL, 300);
-  if (nAll >= 0)
-    for (int i = 0; i < kSeats; ++i)
-      g_s.seats[i] = nAll < 4 ? kRaceLetters[nAll] : "tzp"[i % 3];
-  TipOn(Id("bmallrace", 0), PortText("Every computer\xe2\x80\x99s race"),
-        PortText("Sets every slot\xe2\x80\x99s race at once; each slot\xe2\x80\x99s own list changes it after. Random is drawn "
-                 "from the seed."));
-  // every slot's level at once
-  int nSameLevel = -2;
-  for (int i = 0; i < g_s.nPlayers; ++i) {
-    const int n = AiLevelFromLetter(g_s.levels[i]);
-    nSameLevel = nSameLevel == -2 ? n : nSameLevel == n ? nSameLevel : -1;
-  }
-  const int nAllLevel = Pulldown("bmalllevel", 0, 200, LevelNames(), nSameLevel < 0 ? -1 : nSameLevel, PD_ON, NULL,
-                                 nSameLevel < 0 ? PortText("Level") : NULL, 190);
-  if (nAllLevel >= 0)
-    for (int i = 0; i < kSeats; ++i)
-      g_s.levels[i] = AiLevelLetter(nAllLevel);
-  TipOn(Id("bmalllevel", 0), PortText("Every computer\xe2\x80\x99s level"), PortText(kLevelTip));
+  AllRacePick(130);
+  AllLevelPick(200);
   PulldownLater("bmallpers", 0, 150, PortText("Its own script"), PortText("Every computer\xe2\x80\x99s personality"),
                 PortText("How the computers play: turtle, rusher, expander and the like. Not available yet."));
   if (TeamMatch()) {
@@ -1200,23 +1249,7 @@ void PlayersBar(void)
     }
     TipOn(Id("bmnewteam"), PortText("New team"),
           PortText("Adds a team; choose it in a slot\xe2\x80\x99s Team list to move that computer to it."));
-    // Quick layout (teams.js presets): the teams from where the map's starts are, each
-    // playing from its part; a slot's Team list changes them after
-    const std::vector<TeamLayout> &ls = Layouts();
-    std::vector<std::string> items;
-    std::vector<int> which;
-    QuickLayoutChoices(ls, &items, &which);
-    const int nQuick =
-        Pulldown("bmquick", 0, 190, items, -1, which.empty() ? PD_OFF : PD_ON, NULL, PortText("Quick layout"), 380);
-    if (nQuick >= 0 && nQuick < static_cast<int>(which.size()))
-      ApplyLayout(ls[which[nQuick]]);
-    TipOn(Id("bmquick", 0), PortText("Quick layout"),
-          which.empty()
-              ? PortText("The map\xe2\x80\x99s starts could not be read, so no layout can be worked out from them. New "
-                         "Team and each slot\xe2\x80\x99s Team list make the teams.")
-              : PortText("Sets the teams from where the map\xe2\x80\x99s starts are: halves of the map, or groups of "
-                         "nearby starts. Each computer starts in its team\xe2\x80\x99s part (Start positions: By "
-                         "slot). Move any of them with its Team list after."));
+    QuickPick(190);
   }
   Close();
 }
@@ -1264,7 +1297,7 @@ void PlayersList(void)
   int nMaxFirst = nOrder > 0 ? nOrder - 1 : 0;
   while (nMaxFirst > 0 && fitFrom(nMaxFirst - 1) >= nOrder)
     --nMaxFirst;
-  g_nSeatFirst += WheelRows(Over(Id("bmseats")));
+  g_nSeatFirst += WheelRows(Id("bmseats"));
   g_nSeatFirst = g_nSeatFirst < 0 ? 0 : g_nSeatFirst > nMaxFirst ? nMaxFirst : g_nSeatFirst;
   const int nEnd = fitFrom(g_nSeatFirst);
   int nDrawn = 0;
@@ -1329,21 +1362,11 @@ void PlayersList(void)
     g_fSeatRoom = sc.boundingBox.height - Sc(10);
 }
 
-void PlayersBox(float x, float y, float w, float h)
+void TypePick(float fWidth)
 {
-  Decl box = InBox("bmplayers", x, y, w, h);
-  Open(box);
-  Decl head;
-  head.d.layout.sizing.width = Grow();
-  head.d.layout.childGap = Gap(Fs(16));
-  head.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
-  Open(head);
-  BoxTitle(PortText("Players"));
-  // the game type: every computer for itself, 1.17's melee, which puts them on one side, or
-  // Team Match
   const std::vector<std::string> modes = {PortText("Free For All"), PortText("Melee, all allied"),
                                           PortText("Team Match")};
-  const int nMode = Pulldown("bmmode", 0, 220, modes, g_s.nGameType);
+  const int nMode = Pulldown("bmmode", 0, fWidth, modes, g_s.nGameType);
   if (nMode >= 0 && nMode != g_s.nGameType) {
     g_s.nGameType = nMode;
     if (nMode == 2) {
@@ -1357,6 +1380,21 @@ void PlayersBox(float x, float y, float w, float h)
                  "side and nothing fights, kept to compare with it. Team Match: the computers on teams, allied, sharing "
                  "vision and winning together; Quick layout sets the teams from the map\xe2\x80\x99s starts. Team Match "
                  "plays by Hyperion\xe2\x80\x99s rules. Runs are the same game only with the same teams and starts."));
+}
+
+void PlayersBox(float x, float y, float w, float h)
+{
+  Decl box = InBox("bmplayers", x, y, w, h);
+  Open(box);
+  Decl head;
+  head.d.layout.sizing.width = Grow();
+  head.d.layout.childGap = Gap(Fs(16));
+  head.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  Open(head);
+  BoxTitle(PortText("Players"));
+  // the game type: every computer for itself, 1.17's melee, which puts them on one side, or
+  // Team Match
+  TypePick(220);
   if (TeamMatch())
     Text(Keep(TeamsLine()), UI_FACE_TEXT, Fs(15), 0.0f, kInkPlayer);
   Spacer();
@@ -1368,6 +1406,126 @@ void PlayersBox(float x, float y, float w, float h)
   PlayersBar();
   PlayersList();
   Close();
+}
+
+// The options' pulldowns, each fWidth units wide.
+void MapPick(float fWidth)
+{
+  std::vector<std::string> items;
+  for (const MapDef &d : kMaps)
+    items.push_back(d.shortName);
+  const int n = Pulldown("bmmap", 0, fWidth, items, g_s.nMap);
+  if (n >= 0) {
+    g_s.nMap = n;
+    FitPlayers();
+  }
+}
+
+void StartsPick(float fWidth)
+{
+  const std::vector<std::string> items = {PortText("Random"), PortText("By slot")};
+  const int n = Pulldown("bmstarts", 0, fWidth, items, g_s.nStartsBy, StartsKnown() ? PD_ON : PD_OFF);
+  if (n >= 0)
+    g_s.nStartsBy = n;
+  TipOn(Id("bmstarts", 0), PortText("Start positions"),
+        StartsKnown()
+            ? PortText("Random: the seed draws each computer a start. By slot: each starts where the map\xe2\x80\x99s "
+                       "picture shows its number. Either plays by the original\xe2\x80\x99s rules.")
+            : PortText("The map\xe2\x80\x99s starts could not be read, so the seed draws them."));
+}
+
+void ColoursPick(float fWidth)
+{
+  const std::vector<std::string> items = {PortText("By player"), PortText("By team")};
+  const int n = Pulldown("bmcolourby", 0, fWidth, items, TeamMatch() ? g_s.nColourBy : 0, TeamMatch() ? PD_ON : PD_OFF);
+  if (n >= 0)
+    g_s.nColourBy = n;
+  TipOn(Id("bmcolourby", 0), PortText("Colours"),
+        TeamMatch() ? PortText("By player: each slot in the game\xe2\x80\x99s colour for it. By team: each team in shades of "
+                               "one colour, so a team reads at a glance.")
+                    : PortText("Colours by team come with Team Match."));
+}
+
+void SpeedPick(float fWidth)
+{
+  std::vector<std::string> items;
+  for (int i = 0; i < kSpeedCount; ++i)
+    items.push_back(PortText(kSpeeds[i]));
+  const int n = Pulldown("bmspeed", 0, fWidth, items, g_s.nSpeed);
+  if (n >= 0)
+    g_s.nSpeed = n;
+}
+
+void SupplyPick(float fWidth)
+{
+  static const int kCaps[] = {200, 300, 400, 500, 600, 800, 1000, 0};
+  std::vector<std::string> items;
+  int nCur = -1;
+  for (int i = 0; i < 8; ++i) {
+    items.push_back(kCaps[i] == 0 ? std::string(PortText("Unlimited")) : Commas(kCaps[i]));
+    if (kCaps[i] == g_s.mut.nSupplyCap)
+      nCur = i;
+  }
+  // a cap the Mutators tab set that the list has not, 100, shows as itself
+  if (nCur < 0) {
+    nCur = 8;
+    items.push_back(Commas(g_s.mut.nSupplyCap));
+  }
+  const int n = Pulldown("bmsupply", 0, fWidth, items, nCur);
+  if (n >= 0 && n < 8)
+    g_s.mut.nSupplyCap = kCaps[n];
+  TipOn(Id("bmsupply", 0), PortText("Supply cap"),
+        PortText("The most supply each computer holds. The original\xe2\x80\x99s is 200; a higher cap plays by "
+                 "Hyperion\xe2\x80\x99s rules, and with the unit limit at Automatic the game makes room for every "
+                 "player\xe2\x80\x99s whole cap in units."));
+}
+
+void UnitsPick(float fWidth)
+{
+  std::vector<std::string> items;
+  for (int i = 0; i < MutatorUnitLimits(); ++i)
+    items.push_back(MutatorUnitLimitName(i));
+  const int n = Pulldown("bmunits", 0, fWidth, items, MutatorUnitLimitOf(g_s.mut.nUnits));
+  if (n >= 0)
+    g_s.mut.nUnits = MutatorUnitLimit(n);
+  TipOn(Id("bmunits", 0), PortText("Unit limit"),
+        PortText("The most units the game holds at once, every player\xe2\x80\x99s and the map\xe2\x80\x99s minerals "
+                 "and geysers together. The original holds 1,700. Automatic: the original\xe2\x80\x99s in a game it "
+                 "could play, and with more players or a supply cap past 200, room for the map\xe2\x80\x99s own and for "
+                 "each player\xe2\x80\x99s whole cap in units. A number plays by Hyperion\xe2\x80\x99s rules."));
+}
+
+void RendererPick(float fWidth)
+{
+  const std::vector<std::string> items = {"GPU", PortText("Classic 256 colours")};
+  const int n = Pulldown("bmrender", 0, fWidth, items, g_s.nPicture);
+  if (n >= 0)
+    g_s.nPicture = n;
+}
+
+void ScreenPick(float fWidth)
+{
+  const int nStyle = PortBenchStyleOf(g_s.nShown, g_s.overlay);
+  std::vector<std::string> items;
+  for (int i = 0; i < PORT_BENCH_STYLES; ++i)
+    items.push_back(PortBenchStyleName(i));
+  if (nStyle < 0)
+    items.push_back(PortBenchScreenName(g_s.nShown, g_s.overlay));
+  const int n = Pulldown("bmshown", 0, fWidth, items, nStyle >= 0 ? nStyle : PORT_BENCH_STYLES);
+  if (n >= 0 && n < PORT_BENCH_STYLES)
+    PortBenchStyleApply(n, &g_s.nShown, &g_s.overlay);
+}
+
+void FramesPick(float fWidth)
+{
+  const SDL_DisplayMode *pMode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+  const int nHz = pMode != NULL && pMode->refresh_rate > 20.0f ? static_cast<int>(pMode->refresh_rate + 0.5f) : 60;
+  // {0} the display's frames a second
+  const std::vector<std::string> items = {PortText("As many as it can"),
+                                          PortTextF("Held to the display, {0}", {std::to_string(nHz)})};
+  const int n = Pulldown("bmframes", 0, fWidth, items, g_s.nFramesShown, g_s.nShown == 2 ? PD_OFF : 0);
+  if (n >= 0)
+    g_s.nFramesShown = n;
 }
 
 void OptionsBox(float x, float y, float h)
@@ -1388,14 +1546,7 @@ void OptionsBox(float x, float y, float h)
     OptionName(PortText("Map"), m.bFound ? PortTextF("{0} \xc3\x97 {1} tiles",
                                                      {std::to_string(m.pic.w), std::to_string(m.pic.h)})
                                          : std::string(PortText("not in maps\\Hyperion\\")));
-    std::vector<std::string> items;
-    for (const MapDef &d : kMaps)
-      items.push_back(d.shortName);
-    const int n = Pulldown("bmmap", 0, 214, items, g_s.nMap);
-    if (n >= 0) {
-      g_s.nMap = n;
-      FitPlayers();
-    }
+    MapPick(214);
     Close();
   }
   // Players
@@ -1420,29 +1571,14 @@ void OptionsBox(float x, float y, float h)
     Open(OptionRow(kOptionHeight));
     OptionName(PortText("Start positions"),
                g_s.nStartsBy == 1 ? PortText("each at its number") : PortText("drawn from the seed"));
-    const std::vector<std::string> items = {PortText("Random"), PortText("By slot")};
-    const int n = Pulldown("bmstarts", 0, 214, items, g_s.nStartsBy, StartsKnown() ? PD_ON : PD_OFF);
-    if (n >= 0)
-      g_s.nStartsBy = n;
-    TipOn(Id("bmstarts", 0), PortText("Start positions"),
-          StartsKnown()
-              ? PortText("Random: the seed draws each computer a start. By slot: each starts where the map\xe2\x80\x99s "
-                         "picture shows its number. Either plays by the original\xe2\x80\x99s rules.")
-              : PortText("The map\xe2\x80\x99s starts could not be read, so the seed draws them."));
+    StartsPick(214);
     Close();
   }
   // Colours
   {
     Open(OptionRow(kOptionHeight));
     OptionName(PortText("Colours"), "");
-    const std::vector<std::string> items = {PortText("By player"), PortText("By team")};
-    const int n = Pulldown("bmcolourby", 0, 214, items, TeamMatch() ? g_s.nColourBy : 0, TeamMatch() ? PD_ON : PD_OFF);
-    if (n >= 0)
-      g_s.nColourBy = n;
-    TipOn(Id("bmcolourby", 0), PortText("Colours"),
-          TeamMatch() ? PortText("By player: each slot in the game\xe2\x80\x99s colour for it. By team: each team in shades of "
-                                 "one colour, so a team reads at a glance.")
-                      : PortText("Colours by team come with Team Match."));
+    ColoursPick(214);
     Close();
   }
   // Game speed
@@ -1453,12 +1589,7 @@ void OptionsBox(float x, float y, float h)
                g_s.nSpeed < kPortSpeeds
                    ? PortTextF("{0} ms a game frame", {std::to_string(PortSpeedFrameMs(g_s.nSpeed))})
                    : std::string(PortText("no wait between frames")));
-    std::vector<std::string> items;
-    for (int i = 0; i < kSpeedCount; ++i)
-      items.push_back(PortText(kSpeeds[i]));
-    const int n = Pulldown("bmspeed", 0, 214, items, g_s.nSpeed);
-    if (n >= 0)
-      g_s.nSpeed = n;
+    SpeedPick(214);
     Close();
   }
   // Length: the most a run goes, a preset or hours and minutes of its own
@@ -1556,53 +1687,21 @@ void OptionsBox(float x, float y, float h)
     Open(OptionRow(kOptionHeight));
     OptionName(PortText("Supply cap"),
                g_s.mut.nSupplyCap == 200 ? PortText("the original\xe2\x80\x99s") : PortText("each player"));
-    static const int kCaps[] = {200, 300, 400, 500, 600, 800, 1000, 0};
-    std::vector<std::string> items;
-    int nCur = -1;
-    for (int i = 0; i < 8; ++i) {
-      items.push_back(kCaps[i] == 0 ? std::string(PortText("Unlimited")) : Commas(kCaps[i]));
-      if (kCaps[i] == g_s.mut.nSupplyCap)
-        nCur = i;
-    }
-    // a cap the Mutators tab set that the list has not, 100, shows as itself
-    if (nCur < 0) {
-      nCur = 8;
-      items.push_back(Commas(g_s.mut.nSupplyCap));
-    }
-    const int n = Pulldown("bmsupply", 0, 214, items, nCur);
-    if (n >= 0 && n < 8)
-      g_s.mut.nSupplyCap = kCaps[n];
-    TipOn(Id("bmsupply", 0), PortText("Supply cap"),
-          PortText("The most supply each computer holds. The original\xe2\x80\x99s is 200; a higher cap plays by "
-                   "Hyperion\xe2\x80\x99s rules, and with the unit limit at Automatic the game makes room for every "
-                   "player\xe2\x80\x99s whole cap in units."));
+    SupplyPick(214);
     Close();
   }
   {
     Open(OptionRow(kOptionHeight));
     OptionName(PortText("Unit limit"),
                g_s.mut.nUnits == 0 ? PortText("room for the supply cap") : PortText("units at once, at least"));
-    std::vector<std::string> items;
-    for (int i = 0; i < MutatorUnitLimits(); ++i)
-      items.push_back(MutatorUnitLimitName(i));
-    const int n = Pulldown("bmunits", 0, 214, items, MutatorUnitLimitOf(g_s.mut.nUnits));
-    if (n >= 0)
-      g_s.mut.nUnits = MutatorUnitLimit(n);
-    TipOn(Id("bmunits", 0), PortText("Unit limit"),
-          PortText("The most units the game holds at once, every player\xe2\x80\x99s and the map\xe2\x80\x99s minerals "
-                   "and geysers together. The original holds 1,700. Automatic: the original\xe2\x80\x99s in a game it "
-                   "could play, and with more players or a supply cap past 200, room for the map\xe2\x80\x99s own and for "
-                   "each player\xe2\x80\x99s whole cap in units. A number plays by Hyperion\xe2\x80\x99s rules."));
+    UnitsPick(214);
     Close();
   }
   // Renderer, Shown, Frames shown
   {
     Open(OptionRow(kOptionHeight));
     OptionName(PortText("Renderer"), "");
-    const std::vector<std::string> items = {"GPU", PortText("Classic 256 colours")};
-    const int n = Pulldown("bmrender", 0, 214, items, g_s.nPicture);
-    if (n >= 0)
-      g_s.nPicture = n;
+    RendererPick(214);
     Close();
   }
   {
@@ -1615,14 +1714,7 @@ void OptionsBox(float x, float y, float h)
         PT_("numbers only")};
     const int nStyle = PortBenchStyleOf(g_s.nShown, g_s.overlay);
     OptionName(PortText("Screen"), nStyle >= 0 ? PortText(apszWhat[nStyle]) : PortText("from the command line"));
-    std::vector<std::string> items;
-    for (int i = 0; i < PORT_BENCH_STYLES; ++i)
-      items.push_back(PortBenchStyleName(i));
-    if (nStyle < 0)
-      items.push_back(PortBenchScreenName(g_s.nShown, g_s.overlay));
-    const int n = Pulldown("bmshown", 0, 214, items, nStyle >= 0 ? nStyle : PORT_BENCH_STYLES);
-    if (n >= 0 && n < PORT_BENCH_STYLES)
-      PortBenchStyleApply(n, &g_s.nShown, &g_s.overlay);
+    ScreenPick(214);
     Close();
   }
   {
@@ -1631,14 +1723,7 @@ void OptionsBox(float x, float y, float h)
                                          : g_s.nSpeed == 7 && g_s.nFramesShown == 0
                                              ? PortText("up to 60 at this speed")
                                              : "");
-    const SDL_DisplayMode *pMode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
-    const int nHz = pMode != NULL && pMode->refresh_rate > 20.0f ? static_cast<int>(pMode->refresh_rate + 0.5f) : 60;
-    // {0} the display's frames a second
-    const std::vector<std::string> items = {PortText("As many as it can"),
-                                            PortTextF("Held to the display, {0}", {std::to_string(nHz)})};
-    const int n = Pulldown("bmframes", 0, 214, items, g_s.nFramesShown, g_s.nShown == 2 ? PD_OFF : 0);
-    if (n >= 0)
-      g_s.nFramesShown = n;
+    FramesPick(214);
     Close();
   }
   Close();
@@ -1782,7 +1867,7 @@ void NewRun(float fW, float fH)
   if (ScButton(s, PortText("Start Benchmark"), 'G', true))
     Start();
   Decl b = At("bmback", 392, fH - 33 - 52, 200, 52);
-  if (ScButton(b, PortText("Back"), 'B', false))
+  if (ScButton(PadOn(b, PAD_EAST), PortText("Back"), 'B', false))
     g_nResult = FRONT_BENCH_HOME;
   CommandStrip(616, fH - 33 - 52, fW - 616 - right);
 }
@@ -1847,7 +1932,7 @@ void RunsList(float x, float y, float w, float h)
   g_nShownRows = static_cast<int>((h - 36 - 8) / 52);
   if (g_nShownRows < 1)
     g_nShownRows = 1;
-  g_nFirst += WheelRows(Over(Id("bmruns")));
+  g_nFirst += WheelRows(Id("bmruns"));
   const int nMaxFirst = nRows > g_nShownRows ? nRows - g_nShownRows : 0;
   g_nFirst = g_nFirst < 0 ? 0 : g_nFirst > nMaxFirst ? nMaxFirst : g_nFirst;
   const int nAgainst = g_nAgainst == -2 ? Baseline(g_nPick) : g_nAgainst;
@@ -1920,6 +2005,7 @@ GraphData g_graph;
 
 void DrawRunGraph(float x, float y, float w, float h, void *)
 {
+  const FullUnits units(FullMenus() ? 1.7f : UiZoomNow() * 0.9f);
   const float l = x + Sc(36), r = x + w - Sc(4), t = y + Sc(8), b = y + h - Sc(18);
   const Run *a = g_graph.pThis;
   const Run *o = g_graph.pOther;
@@ -2218,7 +2304,7 @@ void Runs(float fW, float fH)
   // the foot: Back, and what can be done with the run picked
   const float y = fH - 33 - 52;
   Decl b = At("bmback", 40, y, 200, 52);
-  if (ScButton(b, PortText("Back"), 'B', false))
+  if (ScButton(PadOn(b, PAD_EAST), PortText("Back"), 'B', false))
     g_nResult = FRONT_BENCH_HOME;
   if (g_nPick < 0 || g_nPick >= static_cast<int>(g_runs.size()))
     return;
@@ -2243,15 +2329,553 @@ void Runs(float fW, float fH)
   Close();
 }
 
+// ---------------------------------------------------------------------------
+// The same on a device (port_frontdevice.h), in its units.
+
+bool g_bPicture;  // the options of the picture, over the set-up
+struct {
+  int nPicture, nFramesShown, nShown;
+  bool bFramesCsv;
+  PortBenchOverlay overlay;
+} g_pictureWas;
+
+std::string PictureWord(void)
+{
+  const int nStyle = PortBenchStyleOf(g_s.nShown, g_s.overlay);
+  return nStyle >= 0 ? PortBenchStyleName(nStyle) : PortBenchScreenName(g_s.nShown, g_s.overlay);
+}
+
+void LengthPick(float fWidth)
+{
+  std::vector<std::string> items;
+  for (const Length &l : kLengths)
+    items.push_back(PortText(l.label));
+  if (g_s.nLength >= kLengthCount)  // a run's own, which a keyboard set
+    items.push_back(MinutesLabel(g_s.nCustomMinutes));
+  const int n = Pulldown("bmlength", 0, fWidth, items, g_s.nLength);
+  if (n >= 0)
+    g_s.nLength = n;
+}
+
+void CountPick(float fWidth)
+{
+  static const int kCounts[] = {8, 16, 32, 64};
+  const int nStarts = MapStarts(g_s.nMap);
+  std::vector<PulldownRow> rows;
+  int nCur = 0;
+  for (int i = 0; i < 4; ++i) {
+    PulldownRow r;
+    r.text = PortTextNF("{0} player", "{0} players", kCounts[i], {std::to_string(kCounts[i])});
+    if (kCounts[i] > nStarts)
+      r.why = PortTextNF("{0} has {1} start.", "{0} has {1} starts.", nStarts, {kMaps[g_s.nMap].title, std::to_string(nStarts)});
+    if (kCounts[i] == g_s.nPlayers)
+      nCur = i;
+    rows.push_back(r);
+  }
+  const int n = PulldownRows("bmcount", 0, fWidth, rows, nCur);
+  if (n >= 0)
+    g_s.nPlayers = kCounts[n];
+}
+
+void ScenariosFull(float W)
+{
+  const float fGap = 10, fW = (W - 28 - (kScenarioCount - 1) * fGap) / kScenarioCount;
+  const int nPressed = ScenarioPressed();
+  for (int i = 0; i < kScenarioCount; ++i) {
+    const Scenario &s = kScenarios[i];
+    Decl c = Floating("bmcard", i, Sc(14 + i * (fW + fGap)), Sc(14), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+    const bool bOn = i == nPressed, bHot = Over(c.d.id);
+    if (Clicked(c.d.id)) {
+      g_s.nMap = s.nMap;
+      g_s.nPlayers = s.nPlayers;
+      g_s.nSpeed = s.nSpeed;
+      g_s.nLength = s.nLength;
+      FitPlayers();
+    }
+    if (bOn)
+      PadStart(c.d.id);
+    c.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+    c.d.layout.sizing.width = Fixed(Sc(fW));
+    c.d.layout.sizing.height = Fixed(Sc(134));
+    c.d.layout.padding = Pad(Fs(20), Fs(14), Fs(8), 0);
+    c.d.custom.customData = Custom(DrawScRaised, bOn ? kScTabOn : bHot ? kScTabHi : kScTab);
+    if (bOn)
+      c.d.border = Border(kGoldRim, Fs(3), Fs(3), Fs(3), Fs(3));
+    Open(c);
+    FullText(PortText(s.name), UI_FACE_BOLD, 28, fW - 36, bOn ? kBmVs : kLbInkInfo);
+    FullText(std::string(kMaps[s.nMap].shortName) + kDot +
+                 PortTextNF("{0} player", "{0} players", s.nPlayers, {std::to_string(s.nPlayers)}),
+             UI_FACE_TEXT, 23, fW - 36, kInkPlayer);
+    FullText(std::string(s.nSpeed == 7 ? PortText("Max speed") : PortText(kSpeeds[s.nSpeed])) + kDot +
+                 PortText(kLengths[s.nLength].label),
+             UI_FACE_TEXT, 23, fW - 36, kInkPlayer);
+    Close();
+  }
+}
+
+void SeatFull(int i, float y, float w)
+{
+  const bool bTeams = TeamMatch();
+  Decl ground = Floating("bmseat", i, Sc(14), Sc(y), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  ground.d.layout.sizing.width = Fixed(Sc(w));
+  ground.d.layout.sizing.height = Fixed(Sc(77));
+  ground.d.layout.padding = Pad(Fs(18), 0, 0, 0);
+  ground.d.layout.childGap = Gap(Fs(16));
+  ground.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  ground.d.custom.customData = Custom(DrawFullRow, kScTab);
+  Open(ground);
+  Decl num;
+  num.d.layout.sizing.width = Fixed(Sc(40));
+  Open(num);
+  Text(Keep(std::to_string(i + 1)), UI_FACE_BOLD, Fs(26), 0.0f, kScInkLabel);
+  Close();
+  Swatch(SeatColour(i), 44);
+  if (!bTeams)
+    Text(PortText("Computer"), UI_FACE_BOLD, Fs(29), 0.0f, kLbInkInfo);
+  Close();
+  const float fTeam = 230, fLevel = 370, fRace = 220;
+  float x = 14 + w - 10 - fLevel - (bTeams ? fTeam + 10 : 0);
+  FullPick([&](float f) { SeatRacePick(i, f); }, x - 10 - fRace, y + 3, fRace, 71);
+  FullPick([&](float f) { SeatLevelPick(i, f); }, x, y + 3, fLevel, 71);
+  if (bTeams)
+    FullPick([&](float f) { SeatTeamPick(i, f); }, x + fLevel + 10, y + 3, fTeam, 71);
+}
+
+// A line over the panel's foot, for what cannot be done or was done.
+void NoteFull(float W, float H)
+{
+  if (g_note.empty() || SDL_GetTicks() - g_nNoteAt >= 6000)
+    return;
+  Decl n = Floating(NULL, 0, Sc(14), Sc(H - 74), 40, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  n.d.layout.sizing.width = Fixed(Sc(W - 28));
+  n.d.layout.sizing.height = Fixed(Sc(64));
+  n.d.layout.padding = Pad(Fs(20), Fs(20), 0, 0);
+  n.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  n.d.backgroundColor = Col(kScFillSolid);
+  n.d.border = Border(kGoldRim, Fs(2), Fs(2), Fs(2), Fs(2));
+  Open(n);
+  FullText(g_note, UI_FACE_BOLD, 26, W - 80, kBmVs);
+  Close();
+}
+
+void NewRunFull(void)
+{
+  const float W = FullWidth(), H = FullPanelHeight(), fRight = 683, fX = W - 14 - fRight, fLeft = fX - 28;
+  SyncTeams();
+  ScenariosFull(W);
+  const bool bTeams = TeamMatch();
+  // the players
+  const float fBarY = 164, fGap = 10;
+  const float apWide[6] = {bTeams ? 196.0f : 236.0f, bTeams ? 226.0f : 290.0f, bTeams ? 170.0f : 214.0f,
+                           bTeams ? 236.0f : fLeft - 14 - 740 - 3 * fGap, 146.0f, fLeft - 14 - 974 - 5 * fGap};
+  float x = 14;
+  FullPick(CountPick, x, fBarY, apWide[0], 74);
+  x += apWide[0] + fGap;
+  FullPick(TypePick, x, fBarY, apWide[1], 74);
+  x += apWide[1] + fGap;
+  FullPick(AllRacePick, x, fBarY, apWide[2], 74);
+  x += apWide[2] + fGap;
+  FullPick(AllLevelPick, x, fBarY, apWide[3], 74);
+  x += apWide[3] + fGap;
+  if (bTeams) {
+    if (FullMini("bmnewteam", x, fBarY, apWide[4], 74, PortText("New Team"), 0,
+                 static_cast<int>(g_s.teamNames.size()) < g_s.nPlayers)) {
+      TeamsAdd(&g_s.teamNames);
+      g_s.layout.clear();
+    }
+    x += apWide[4] + fGap;
+    FullPick(QuickPick, x, fBarY, apWide[5], 74);
+  }
+  const float fRowsY = 250, fRow = 82;
+  const int nFit = static_cast<int>((H - fRowsY + 6) / fRow), nMost = g_s.nPlayers > nFit ? g_s.nPlayers - nFit : 0;
+  std::vector<int> order;
+  for (size_t q = 0; q < (bTeams ? g_s.teamNames.size() : 1); ++q)
+    for (int i = 0; i < g_s.nPlayers; ++i)
+      if (!bTeams || g_s.teams[i] == static_cast<int>(q))
+        order.push_back(i);
+  {
+    Decl list = At("bmseats", 14, fRowsY, fLeft - 14, nFit * fRow);
+    Open(list);
+    g_nSeatFirst += WheelRows(Id("bmseats"), 1);
+    Close();
+  }
+  g_nSeatFirst = SDL_clamp(g_nSeatFirst, 0, nMost);
+  for (int k = 0; k < nFit && g_nSeatFirst + k < static_cast<int>(order.size()); ++k)
+    SeatFull(order[g_nSeatFirst + k], fRowsY + k * fRow, fLeft - 14);
+  if (nMost > 0) {
+    const float fHigh = nFit * fRow - 5, fThumb = fmaxf(40.0f, fHigh * nFit / g_s.nPlayers);
+    Decl bar = At(NULL, fLeft + 5, fRowsY + (fHigh - fThumb) * g_nSeatFirst / nMost, 6, fThumb);
+    bar.d.backgroundColor = Col(kScKnobRim);
+    Radius(bar, 3);
+    Open(bar);
+    Close();
+  }
+
+  // the options
+  struct Line {
+    const char *pszName;
+    void (*pfnPick)(float);
+  };
+  std::vector<Line> lines = {{PortText("Map"), MapPick},
+                             {PortText("Game speed"), SpeedPick},
+                             {PortText("Length"), LengthPick},
+                             {PortText("Seed"), NULL},
+                             {PortText("Start positions"), StartsPick}};
+  if (bTeams)
+    lines.push_back({PortText("Colours"), ColoursPick});
+  lines.push_back({PortText("Supply cap"), SupplyPick});
+  lines.push_back({PortText("Unit limit"), UnitsPick});
+  const float fDoor = H - 118, fStep = fminf(83.0f, (fDoor - 6 - fBarY) / lines.size()), fHigh = fminf(74.0f, fStep - 7);
+  for (size_t k = 0; k < lines.size(); ++k) {
+    const float y = fBarY + k * fStep;
+    FullName(lines[k].pszName, fX + 14, y, fRight - 374 - 34, fHigh);
+    if (lines[k].pfnPick != NULL)
+      FullPick(lines[k].pfnPick, fX + fRight - 374, y, 374, fHigh);
+    else if (FullMini("bmnewseed", fX + fRight - 374, y, 374, fHigh, Keep(std::to_string(g_s.nSeed)), 'N'))
+      g_s.nSeed = 10000000u + static_cast<unsigned>(SDL_rand(90000000));
+  }
+  const float fHalf = (fRight - 12) / 2;
+  if (FullDoor("bmpicdoor", fX, fDoor, fHalf, 104, PAD_LT, PortText("Picture"), PictureWord())) {
+    g_pictureWas = {g_s.nPicture, g_s.nFramesShown, g_s.nShown, g_s.bFramesCsv, g_s.overlay};
+    g_bPicture = true;
+  }
+  if (FullDoor("bmmutdoor", fX + fHalf + 12, fDoor, fHalf, 104, PAD_RT, PortText("Mutators"),
+               FrontKit::MutatorsWord(g_s.mut), !MutatorsStandard(g_s.mut))) {
+    if (LowShown())
+      LowFocus(true);
+    else
+      g_nView = 1;
+  }
+
+  float fFoot = 14;
+  const bool bStart = FullFootButton("bmstart", &fFoot, 522, PortText("Start Benchmark"), 'G', PAD_WEST, true);
+  const bool bBack = FullFootButton("bmback", &fFoot, 222, PortText("Back"), 'B', PAD_EAST);
+  // {0} how many runs there are
+  const bool bRuns = FullFootButton("bmtoruns", &fFoot, 286, Keep(PortTextF("Runs \xc2\xb7 {0}", {std::to_string(g_runs.size())})),
+                                    0, PAD_NORTH);
+  NoteFull(W, H);
+  if (bStart)
+    Start();
+  else if (bBack)
+    g_nResult = FRONT_BENCH_HOME;
+  else if (bRuns)
+    g_nTab = 1;
+}
+
+// What is drawn and kept during the run, over the set-up.
+void PictureFull(void)
+{
+  const float W = FullWidth(), H = FullPanelHeight();
+  Decl head = Floating(NULL, 0, Sc(30), Sc(14), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  head.d.layout.sizing.height = Fixed(Sc(56));
+  head.d.layout.childGap = Gap(Fs(24));
+  head.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  Open(head);
+  TextGlow(Keep(Upper(PortText("Picture"))), UI_FACE_WIDE, Fs(34), 0.04f, kScInkHi);
+  FullText(PortText("What is drawn and kept during the run."), UI_FACE_TEXT, 25, W - 700, kLbInkDesc);
+  Close();
+  struct Line {
+    const char *pszName, *pszId;
+    void (*pfnPick)(float);
+    const char *pszSays;
+  };
+  const Line kLines[] = {
+      {PortText("During the run"), "bmshown", ScreenPick, PortText("What is drawn over the game while it runs.")},
+      {PortText("Renderer"), "bmrender", RendererPick, PortText("The graphics card's picture, or the original's 256 colours.")},
+      {PortText("Frames shown"), "bmframes", FramesPick,
+       PortText("As many as the device can, which is what is measured, or no more than its screen shows.")}};
+  const char *pszSays = kLines[0].pszSays;
+  float y = 88;
+  for (const Line &l : kLines) {
+    FullName(l.pszName, 40, y, 480, 82);
+    FullPick(l.pfnPick, 552, y, 440, 82);
+    if (Over(Id(l.pszId, 0)))
+      pszSays = l.pszSays;
+    y += 94;
+  }
+  {
+    Decl c = Floating("bmlogframes", 0, Sc(40), Sc(y), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+    const FullUnits units(1.9f);
+    if (ScCheck(c, PortText("Every shown frame\xe2\x80\x99s time"), 0, g_s.bFramesCsv, true))
+      g_s.bFramesCsv = !g_s.bFramesCsv;
+    if (Over(c.d.id))
+      pszSays = PortText("Kept beside the run, so its slowest frames can be found. The replay is always kept.");
+  }
+  Decl tip = Floating(NULL, 0, Sc(30), Sc(H - 92), 21, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  tip.d.layout.sizing.width = Fixed(Sc(W - 60));
+  tip.d.layout.sizing.height = Fixed(Sc(80));
+  tip.d.layout.padding = Pad(Fs(22), Fs(16), 0, 0);
+  tip.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  tip.d.backgroundColor = Col(kLbItem);
+  tip.d.border = Border(kScSelLine, Fs(4), 0, 0, 0);
+  Open(tip);
+  Text(pszSays, UI_FACE_TEXT, Fs(25), 0.0f, kLbInkInfo, -1, 1.2f);
+  Close();
+  float fFoot = 14;
+  const bool bOk = FullFootButton("bmpicok", &fFoot, 388, PortText("Accept"), 'A', PAD_WEST, true);
+  const bool bNo = FullFootButton("bmpicno", &fFoot, 292, PortText("Cancel"), 'C', PAD_EAST);
+  if (bNo) {
+    g_s.nPicture = g_pictureWas.nPicture;
+    g_s.nFramesShown = g_pictureWas.nFramesShown;
+    g_s.nShown = g_pictureWas.nShown;
+    g_s.bFramesCsv = g_pictureWas.bFramesCsv;
+    g_s.overlay = g_pictureWas.overlay;
+  }
+  if (bOk || bNo) {
+    g_bPicture = false;
+    g_lbOpen.clear();
+  }
+}
+
+// The mutators where there is no second screen for them.
+void MutatorsFull(void)
+{
+  if (FullSquare()) {
+    MutatorsSquare(FullWidth(), FullPanelHeight(), MutatorsOfSetUp());
+  } else {
+    const float fTimes = 1.42f;
+    const FullUnits units(fTimes);
+    MutatorsTab(14 / fTimes, 14 / fTimes, FullWidth() - 28 / fTimes,
+                FullHeight() - (FULL_BAR + FULL_FOOT + 26) / fTimes, MutatorsOfSetUp());
+  }
+  float fFoot = 14;
+  const bool bOk = FullFootButton("bmmutok", &fFoot, 388, PortText("Accept"), 'A', PAD_WEST, true);
+  const bool bBack = FullFootButton("bmmutback", &fFoot, 292, PortText("Back"), 'B', PAD_EAST);
+  if (bOk || bBack)
+    g_nView = 0;
+}
+
+// A run's name: the scenario it is, else its map and players.
+std::string RunName(const Run &r)
+{
+  for (const Scenario &s : kScenarios)
+    if (r.title == kMaps[s.nMap].title && r.players == s.nPlayers && SpeedIndex(r.speed) == s.nSpeed &&
+        r.frames == kLengths[s.nLength].frames)
+      return PortText(s.name);
+  std::string map = r.title;
+  for (const MapDef &m : kMaps)
+    if (map == m.title)
+      map = m.shortName;
+  return map + kDot + PortTextNF("{0} player", "{0} players", r.players, {std::to_string(r.players)});
+}
+
+std::string Figured(const Run &r, double d)
+{
+  return !r.bSummary || r.shown == "none" ? std::string(kDash) : std::to_string(static_cast<int>(d + 0.5));
+}
+
+void RunsFull(void)
+{
+  const float W = FullWidth(), H = FullPanelHeight(), fList = 862, fTop = 62, fRow = 92;
+  const float apCol[3] = {fList - 430, fList - 288, fList - 140};
+  const char *const apHead[3] = {PortText("Frames/s"), PortText("Worst 1 %"), PortText("Units")};
+  FullName(PortText("Run"), 36, 14, 300, 44, 25, kScInkHead);
+  for (int c = 0; c < 3; ++c)
+    FullName(apHead[c], 14 + apCol[c], 14, 136, 44, 25, kScInkHead);
+  const int nRows = static_cast<int>(g_runs.size());
+  g_nShownRows = SDL_max(1, static_cast<int>((H - fTop) / fRow));
+  Decl well = At("bmruns", 14, fTop, fList, H - fTop);
+  well.d.clip.vertical = true;
+  Open(well);
+  g_nFirst = SDL_clamp(g_nFirst + WheelRows(Id("bmruns"), 1), 0, SDL_max(0, nRows - g_nShownRows));
+  for (int i = g_nFirst; i < nRows && (i - g_nFirst) * fRow < H - fTop; ++i) {
+    const Run &r = g_runs[i];
+    Decl row = Floating("bmrun", i, 0.0f, Sc((i - g_nFirst) * fRow), 22, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+    row.d.floating.clipTo = CLAY_CLIP_TO_ATTACHED_PARENT;
+    const bool bHot = Over(row.d.id);
+    if (RowPicked(row.d.id) && g_nPick != i) {
+      g_nPick = i;
+      g_nAgainst = -2;
+    }
+    const bool bOn = i == g_nPick;
+    if (bOn)
+      PadStart(row.d.id);
+    row.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+    row.d.layout.sizing.width = Fixed(Sc(fList));
+    row.d.layout.sizing.height = Fixed(Sc(fRow - 5));
+    row.d.layout.padding = Pad(Fs(22), 0, 0, 0);
+    row.d.layout.childGap = Gap(Fs(1));
+    row.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+    row.d.custom.customData = Custom(DrawFullRow, kScTab, 0.0f, (bOn ? 1 : 0) | (bHot ? 2 : 0));
+    Open(row);
+    FullText(RunName(r), UI_FACE_BOLD, 29, apCol[0] - 36, bOn || bHot ? kScInkHi : kLbInkInfo);
+    FullText(ShortWhen(r) + (r.ended == "stopped" ? std::string(kDot) + PortText("stopped") : std::string()), UI_FACE_TEXT, 23,
+             apCol[0] - 36, kScInkLabel);
+    const std::string cells[3] = {Figured(r, r.fps), Figured(r, r.fpsWorst), r.bSummary ? Commas(r.most) : std::string(kDash)};
+    for (int c = 0; c < 3; ++c) {
+      Decl cell = Floating(NULL, 0, Sc(apCol[c]), 0.0f, 23, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+      cell.d.floating.clipTo = CLAY_CLIP_TO_ATTACHED_PARENT;
+      cell.d.floating.pointerCaptureMode = CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH;
+      cell.d.layout.sizing.height = Fixed(Sc(fRow - 5));
+      cell.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+      Open(cell);
+      FullText(cells[c], UI_FACE_BOLD, 27, 134, bOn ? kScInkHi : kScInkLabel);
+      Close();
+    }
+    Close();
+  }
+  if (g_runs.empty()) {
+    Decl e;
+    e.d.layout.padding = Pad(Fs(24), Fs(24), Fs(30), 0);
+    Open(e);
+    Text(PortText("No runs yet. Start Benchmark makes one."), UI_FACE_TEXT, Fs(28), 0.0f, kLbInkDesc);
+    Close();
+  }
+  Close();
+
+  // the one chosen
+  const bool bPick = g_nPick >= 0 && g_nPick < nRows;
+  if (bPick) {
+    Run &a = g_runs[g_nPick];
+    const int nOther = g_nAgainst == -2 ? Baseline(g_nPick) : g_nAgainst;
+    Run *o = nOther >= 0 && nOther < nRows && nOther != g_nPick ? &g_runs[nOther] : NULL;
+    ReadSeconds(a);
+    if (o != NULL)
+      ReadSeconds(*o);
+    const float fX = 14 + fList + 18, fW = W - 14 - fX, fIn = fW - 40;
+    Decl box = At("bmdetail", fX, 14, fW, H - 26);
+    box.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+    box.d.layout.padding = Pad(Fs(20), Fs(20), Fs(14), Fs(12));
+    box.d.layout.childGap = Gap(Fs(10));
+    InnerBox(box);
+    Open(box);
+    Decl t;
+    t.d.layout.childGap = Gap(Fs(18));
+    t.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+    Open(t);
+    FullText(RunName(a), UI_FACE_BOLD, 34, 430, kInkWhite);
+    // {0} the build
+    FullText(ShortWhen(a) + kDot + PortTextF("build {0}", {a.commit.empty() ? std::string("?") : a.commit}), UI_FACE_TEXT, 25,
+             fIn - 450, kLbInkDesc);
+    Close();
+    Decl ag;
+    ag.d.layout.childGap = Gap(Fs(16));
+    ag.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+    Open(ag);
+    Text(PortText("Against"), UI_FACE_TEXT, Fs(27), 0.0f, kInkPlayer);
+    {
+      std::vector<std::string> items(1, PortText("Nothing"));
+      std::vector<int> ids(1, -1);
+      int nCur = 0;
+      for (int k = 0; k < nRows && items.size() < 18; ++k) {
+        if (k == g_nPick)
+          continue;
+        items.push_back(RunName(g_runs[k]) + ", " + ShortWhen(g_runs[k]));
+        ids.push_back(k);
+        if (k == nOther)
+          nCur = static_cast<int>(ids.size()) - 1;
+      }
+      const float fTimes = 1.7f;
+      const FullUnits units(fTimes);
+      const PullHigh high(74 / fTimes);
+      const int n = Pulldown("bmagainst", 0, (fIn - 130) / fTimes, items, nCur);
+      if (n >= 0)
+        g_nAgainst = ids[n];
+    }
+    Close();
+    {
+      const FullUnits units(1.6f);
+      Decl figs;
+      figs.d.layout.sizing.width = Grow();
+      figs.d.layout.childGap = Gap(Fs(6));
+      Open(figs);
+      if (a.shown != "none") {
+        Figure(PT_("Frames/s"), Figured(a, a.fps), a.fps, o ? o->fps : 0.0, true, false);
+        Figure(PT_("Worst 1 %"), Figured(a, a.fpsWorst), a.fpsWorst, o ? o->fpsWorst : 0.0, true, false);
+      }
+      Figure(PT_("Game frames/s"), a.bSummary ? Fixed1(a.gfps) : kDash, a.gfps, o ? o->gfps : 0.0, true, false);
+      Figure(PT_("Most units"), a.bSummary ? Commas(a.most) : kDash, a.most, o ? o->most : 0.0, true, true);
+      Close();
+    }
+    Decl legend;
+    legend.d.layout.childGap = Gap(Fs(16));
+    legend.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+    Open(legend);
+    Text(PortText("Milliseconds a frame"), UI_FACE_TEXT, Fs(25), 0.0f, kInkPlayer);
+    for (int k = 0; k < (o != NULL ? 2 : 1); ++k) {
+      Decl sw;
+      sw.d.layout.sizing.width = Fixed(Sc(32));
+      sw.d.layout.sizing.height = Fixed(Sc(5));
+      sw.d.backgroundColor = Col(k == 0 ? kBmThis : kBmVs);
+      Open(sw);
+      Close();
+      Text(k == 0 ? PortText("this run") : Keep(ShortWhen(*o)), UI_FACE_TEXT, Fs(25), 0.0f, kLbInkInfo);
+    }
+    Close();
+    g_graph.pThis = &a;
+    g_graph.pOther = o;
+    Decl g;
+    g.d.layout.sizing.width = Grow();
+    g.d.layout.sizing.height = Grow();
+    static UiCustom graph = {0.0f, DrawRunGraph, NULL};
+    g.d.custom.customData = &graph;
+    Open(g);
+    Close();
+    if (o != NULL)
+      Text(SameGame(a, *o) ? PortText("Both played the same game.")
+                           : PortText("Not the same game: the numbers say how the two differ, not how the builds do."),
+           UI_FACE_TEXT, Fs(25), 0.0f, SameGame(a, *o) ? kBmGood : kLbWarn, -1, 1.2f);
+    Close();
+  }
+  float fFoot = 14;
+  const bool bAgain = FullFootButton("bmagain", &fFoot, 388, PortText("Run Again"), 'G', PAD_WEST, true, bPick);
+  const bool bBack = FullFootButton("bmback", &fFoot, 292, PortText("Back"), 'B', PAD_EAST);
+  NoteFull(W, H);
+  if (bAgain && TakeRun(g_runs[g_nPick]))
+    Start();
+  else if (bBack)
+    g_nTab = 0;
+}
+
 }  // namespace
 
 namespace FrontKit {
+
+void BenchLow(void)
+{
+  if (g_nTab == 0 && !g_bPicture) {
+    const LowPane pane(PortText("Mutators"));
+    MutatorsLow(MutatorsOfSetUp());
+    return;
+  }
+  LowFocus(false);
+  if (g_nTab == 0) {
+    const LowPane pane(PortText("Map"));
+    const MapRead &m = MapOf(g_s.nMap);
+    ShowMap(g_s.nMap);
+    Decl d = At("lowbm", 20, 82, LowWidth() - 40, LowHeight() - 90);
+    d.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+    d.d.layout.childGap = Gap(Fs(10));
+    Open(d);
+    MapPreview("lowbmmap", m.bFound ? &m.pic : NULL, m.bFound ? m.pic.tileset : -1, m.bFound ? kMaps[g_s.nMap].title : NULL,
+               m.pic.w, m.pic.h, LowWidth() - 40, 700, 12, false, false, NULL);
+    FullText(kMaps[g_s.nMap].title, UI_FACE_BOLD, 34, LowWidth() - 40, kLbInkInfo);
+    Close();
+    return;
+  }
+  const LowPane pane(PortText("A frame, by part"));
+  if (g_nPick < 0 || g_nPick >= static_cast<int>(g_runs.size()))
+    return;
+  const int nOther = g_nAgainst == -2 ? Baseline(g_nPick) : g_nAgainst;
+  const Run *o = nOther >= 0 && nOther < static_cast<int>(g_runs.size()) && nOther != g_nPick ? &g_runs[nOther] : NULL;
+  Decl d = At("lowbm", 20, 92, LowWidth() - 40, LowHeight() - 100);
+  d.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+  {
+    const float fWas = UiZoom(UiZoomNow() * 2.05f);
+    d.d.layout.childGap = Gap(Fs(16));
+    Open(d);
+    PartBars(g_runs[g_nPick], o);
+    Close();
+    UiZoom(fWas);
+  }
+}
 
 void BenchOpen(bool bRuns)
 {
   g_nResult = 0;
   g_bPending = false;
   g_nTab = bRuns ? 1 : 0;
+  g_bPicture = false;
   g_nPictureOf = -1;
   for (MapRead &m : g_maps)
     m.bTried = false;
@@ -2289,14 +2913,33 @@ int BenchResult(void)
 void BenchScreen(void)
 {
   MapPreviewFrame();
+  if (FullMenus()) {
+    const FullUnits units;
+    FullPanelOpen("bmpanel");
+    if (g_nView == 1 && LowShown())
+      g_nView = 0;  // the second screen has them
+    if (g_nTab == 1)
+      RunsFull();
+    else if (g_bPicture)
+      PictureFull();
+    else if (g_nView == 1)
+      MutatorsFull();
+    else
+      NewRunFull();
+    Close();
+    DrawTip();
+    PulldownCloseOutside();
+    return;
+  }
+  const ZoomNone zoom;
   const float fW = UiWidth() / Sc(1) - 116;
-  const float fH = fminf(990.0f, UiHeight() / Sc(1) - 132 - 74);
+  const float fH = fminf(990.0f, UiHeight() / Sc(1) - zoom.fTop - zoom.fFoot);
   Decl panel = Box("bmpanel");
   panel.d.layout.sizing.width = Fixed(Sc(fW));
   panel.d.layout.sizing.height = Fixed(Sc(fH));
   panel.d.floating.attachTo = CLAY_ATTACH_TO_ROOT;
   panel.d.floating.offset.x = Sc(58);
-  panel.d.floating.offset.y = Sc(132);
+  panel.d.floating.offset.y = Sc(zoom.fTop);
   panel.d.floating.zIndex = 20;
   static UiCustom frame = {0.0f, DrawScFrame, NULL};
   panel.d.custom.customData = &frame;
@@ -2314,7 +2957,10 @@ void BenchScreen(void)
   Close();
   Decl tabs = Floating("bmtabs", 0, -Sc(34), Sc(32), 22, CLAY_ATTACH_POINT_RIGHT_TOP, CLAY_ATTACH_POINT_RIGHT_TOP);
   tabs.d.layout.childGap = Gap(Fs(8));
+  tabs.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
   Open(tabs);
+  if (PadShown())
+    PadIcon(PAD_LB, 30, PadFront() == 0);
   for (int i = 0; i < 2; ++i) {
     Decl t = Box("bmtab", i);
     // {0} how many runs there are
@@ -2323,6 +2969,8 @@ void BenchScreen(void)
     if (ScMiniTab(t, Keep(label), static_cast<char>('1' + i), i == g_nTab))
       g_nTab = i;
   }
+  if (PadShown())
+    PadIcon(PAD_RB, 30, PadFront() == 0);
   Close();
   if (g_nTab == 0)
     NewRun(fW, fH);
@@ -2331,6 +2979,14 @@ void BenchScreen(void)
   Close();
   DrawTip();
   PulldownCloseOutside();
+}
+
+bool BenchTabStep(void)
+{
+  if (FullMenus())
+    return false;
+  g_nTab = 1 - g_nTab;
+  return true;
 }
 
 bool BenchKeys(void)
@@ -2347,6 +3003,13 @@ bool BenchKeys(void)
   }
   if (PulldownKeys())
     return true;
+  if (FullMenus() && (g_bPicture || g_nView == 1 || g_nTab == 1) && (Key(VK_ESCAPE) || Key('B'))) {
+    if (g_bPicture || g_nView == 1)
+      g_bPicture = false, g_nView = 0;
+    else
+      g_nTab = 0;
+    return true;
+  }
   bool bChanged = false;
   if (g_nTab == 0 && g_nView == 1 && MutatorsTabKeys(MutatorsOfSetUp(), &bChanged))
     return true;

@@ -164,6 +164,8 @@ void game_key_down_num(BYTE nDigit)
 // 0x464360. Recycles the hotkey group whose stamp is oldest.
 void __fastcall sub_464360()
 {
+  if (g_ActiveHumanID >= SELECTION_HUMANS)  // Hyperion: a command seat past slot 7 keeps no groups
+    return;
   int h = g_ActiveHumanID;
   BYTE bBest = 0xFF;
   WORD wBest = 0xFFFF;
@@ -185,6 +187,8 @@ void __fastcall sub_464360()
 // goes.
 void __fastcall group_recall(BYTE nGroup)
 {
+  if (g_ActiveHumanID >= SELECTION_HUMANS)  // Hyperion: a command seat past slot 7 keeps no groups
+    return;
   int nGroupIdx = nGroup;
   int h = g_ActiveHumanID;
   int nFilled = 0;
@@ -295,6 +299,8 @@ int __fastcall sub_464030(int nUnitId)
 // appending the units it does not already hold.
 void __fastcall group_modify(BYTE nGroup, BOOL bAdd)
 {
+  if (g_ActiveHumanID >= SELECTION_HUMANS)  // Hyperion: a command seat past slot 7 keeps no groups
+    return;
   PortHudGroup(nGroup, true);  // Hyperion: group.set (port_hudstate.cpp)
   int nGroupIdx;
   int nFilled;

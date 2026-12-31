@@ -11,6 +11,7 @@
 #include "oc_data.h"
 #include "../../h/hxrules.h"
 #include "../../h/selectlimits.h"
+#include "../../h/hxseat.h"        // HX_OPT_SEATS: rows for the command seats past slot 7
 #include "../../h/saveload.h"  // pfread, pfwrite, compress, decompress
 #include "../replays/port_snap.h"  // PORT_SNAP_KEEP
 #include "../../gen/globals117.h"
@@ -25,6 +26,7 @@ CUnit *g_apStatUnits[SELECTION_WIDE];
 CUnit *g_apNetSelected[SELECTION_WIDE];
 CUnit *g_apSavedSelected[SELECTION_WIDE];
 DWORD g_adwGroups[SELECTION_HUMANS * SELECTION_GROUPS * SELECTION_WIDE];
+CUnit *g_apSeatSelected[(PLAYER_SLOTS_MAX - SELECTION_HUMANS) * SELECTION_WIDE];
 int g_nPageFirst;
 
 }  // namespace
@@ -36,8 +38,11 @@ PORT_SNAP_KEEP(g_apStatUnits);
 PORT_SNAP_KEEP(g_apNetSelected);
 PORT_SNAP_KEEP(g_apSavedSelected);
 PORT_SNAP_KEEP(g_adwGroups);
+PORT_SNAP_KEEP(g_apSeatSelected);
 
 int g_nSelectionMax = SELECTION_MAX;
+int g_nSelectionRows = SELECTION_HUMANS;
+CUnit **g_ppSeatSelected = g_apSeatSelected;
 CUnit **g_ppSelected = gSelected;
 CUnit **g_ppNewUnits = gpNewUnits;
 CUnit **g_ppStatUnits = gpStatUnits;
@@ -50,6 +55,8 @@ void SelectionForGame() {
   // records no HX_OPT_SELECTION (EudMapTriggersRead).
   const bool bWide = HxRules() && (g_hxRuleOptions & HX_OPT_SELECTION) != 0;
   g_nPageFirst = 0;
+  memset(g_apSeatSelected, 0, sizeof g_apSeatSelected);
+  g_nSelectionRows = bWide && (g_hxRuleOptions & HX_OPT_SEATS) != 0 ? PLAYER_SLOTS_MAX : SELECTION_HUMANS;
   if (!bWide) {
     g_nSelectionMax = SELECTION_MAX;
     g_ppSelected = gSelected;
@@ -149,6 +156,10 @@ void Show(const std::vector<WORD> &types, int n, int k) {
 }
 
 }  // namespace
+
+int SelectionTypeRank(int nType) {
+  return Rank(static_cast<WORD>(nType));
+}
 
 void SelectionSubgroupsSort() {
   if (!SelectionWide())

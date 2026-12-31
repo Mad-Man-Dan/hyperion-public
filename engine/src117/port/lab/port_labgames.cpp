@@ -220,7 +220,7 @@ void Table(float x, float y, float w, float h)
   g_nShown = static_cast<int>((h - 36 - 8) / 46);
   if (g_nShown < 1)
     g_nShown = 1;
-  g_nFirst += WheelRows(Over(Id("lgtable")));
+  g_nFirst += WheelRows(Id("lgtable"));
   const int nMaxFirst = nRows > g_nShown ? nRows - g_nShown : 0;
   g_nFirst = g_nFirst < 0 ? 0 : g_nFirst > nMaxFirst ? nMaxFirst : g_nFirst;
   if (g_rows.empty()) {

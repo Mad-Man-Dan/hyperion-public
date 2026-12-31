@@ -384,6 +384,22 @@ WORD TTBaseUnitType(WORD wUnitId) {
   return 0xE4;
 }
 
+// Hyperion: the run TTAllowed walks for a unit type (TechTree.h).
+const WORD *TTRequirements(WORD wUnitId) {
+  if (!UnitTypeValid(wUnitId))
+    return NULL;
+  const bool bMod = UnitTypeMod(wUnitId);
+  const WORD *pEditTree = bMod ? NULL : ModTreeEdit(MOD_TREE_UNIT, wUnitId);
+  if (bMod || pEditTree != NULL) {
+    const WORD *pTree = bMod ? ModUnitTree(wUnitId) : pEditTree;
+    return pTree != NULL ? pTree + 1 : NULL;
+  }
+  if (guwUnitDepIndex[wUnitId] == 0xFFFF)
+    sub_4B3230();
+  const int i = guwUnitDepIndex[wUnitId];
+  return i != 0 ? sgTree + i : NULL;
+}
+
 int get_allowed_err() {
   return allowed_errcode_g;
 }

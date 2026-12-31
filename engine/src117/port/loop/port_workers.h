@@ -31,9 +31,19 @@ void PortWorkersJoin(PortWorkersBatch *pBatch);
 // halves): Settings' "Game's cores" ("gameCores": 0 Auto, 1 Large cache, 2 Any;
 // HYPERION_CORES=cache, other or any goes before it). Auto holds it on the larger cache's cores
 // from 2,000 units and lets go below 1,500. Called from the game's thread every 64 game frames
-// (port_perf.cpp); PortCoresSet takes a new choice at the next. Nothing changes on a uniform
-// processor or off Windows.
+// (port_perf.cpp); PortCoresSet takes a new choice at the next. The pool's workers are held
+// with it from their next item. Nothing changes on a uniform processor or off Windows.
 void PortCoresFit(unsigned int nUnits);
+// The calling thread, the tick thread (port_tick.cpp), is held on the game's cores with the
+// thread that calls PortCoresFit, from that call's next change on. PortCoresThreadWindow: the
+// calling thread, the window's, is held with it too. PortCoresFit is called from the game's
+// frame, so on the tick thread, and the window's thread draws what that frame left: on another
+// cache each would wait for the other's lines.
+void PortCoresThreadHere(void);
+// A thread that works beside the game's on what it has just written or will read next (its
+// native handle, from the thread that calls PortCoresFit): held on the same cores from now on.
+void PortCoresThreadWith(void *hThread);
+void PortCoresThreadWindow(void);
 void PortCoresSet(int nChoice);
 
 // The threads PortWorkersFor runs on, the calling one included: Settings' "Processor

@@ -1,0 +1,19 @@
+SDL 3.4.16, Vulkan: a texture's memory is never moved. SDL packs its memory once a block has gaps and
+the next texture does not fit, by copying each texture of the block to a new one at the end of a
+command buffer. After a HUD design was read again with a menu over the game, the textures moved so
+came back with each other's pictures (2026-12-29, NVIDIA, the same every time; Direct3D 12, which
+does not pack, was right). Gaps are still used for what fits them.
+Applied by tools/build_sdl3.py.
+
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -1373,6 +1373,9 @@
+ static void VULKAN_INTERNAL_MarkAllocationsForDefrag(
+     VulkanRenderer *renderer)
+ {
++    if (renderer) {
++        return; // Hyperion: textures are not moved, as those moved lost their pictures
++    }
+     Uint32 memoryType, allocationIndex;
+     VulkanMemorySubAllocator *currentAllocator;
+ 

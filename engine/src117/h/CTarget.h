@@ -15,6 +15,7 @@
 #include "platform.h"   // ours: BYTE/WORD + <stddef.h> for offsetof
 #include "pos.h"        // Hyperion: spos_t (stage E)
 #include "typelimits.h" // Hyperion: order_id_t
+#include "unitrefs.h"     // Hyperion: UnitRef, the fields a death clears
 
 // Forward declarations only: CTarget stores a CUnit* and holds a CSprite* it never
 // dereferences. Not includes, because this header is pulled into the generated TUs, which
@@ -88,7 +89,7 @@ public:
   //. The asserts are in CTarget.cpp.
   union {
     /*0x14*/ BYTE   _unmapped_14[0x04];
-    /*0x14*/ CUnit *_unmapped_14_width;
+    /*0x14*/ UnitRef<UNIT_REF_MOVE_TARGET> _unmapped_14_width;
   };
   // Hyperion: CFlingy's next waypoint, destination, movement bytes and position,
   // its positions of 4 bytes on x64 as CFlingy's are (stage E)
@@ -107,7 +108,7 @@ public:
   /*0x54*/ DWORD    dwOrderUnion54;
   /*0x58*/ spos_t wOrderTargetX;
   /*0x5A*/ spos_t wOrderTargetY;
-  /*0x5C*/ CUnit *pOrderTarget;
+  /*0x5C*/ UnitRef<UNIT_REF_ORDER_TARGET> pOrderTarget;
 
   // Callees only: declared for the call, with no body of ours.
   //

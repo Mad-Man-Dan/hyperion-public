@@ -29,6 +29,7 @@
 #include "../h/sai_PathCreate.h"  // ours: ep_glob_t, epGlob's pContours
 #include "../h/CUnitBounds.h"     // pos_sort_ent_t
 #include "../gen/globals117.h"
+#include "../h/finderidx.h"  // Hyperion: FinderIdx, the finder's indices
 
 // The globals this TU reaches, dual-spelled: one #ifdef per name, never one over the whole
 // block, since the generated set grows over time and a single guard would go false and
@@ -74,13 +75,14 @@ extern pos_sort_ent_t g_pos_sort_y[POOL_FINDER_STORE];  // 0x5D03F8, registered 
 #ifdef OC_DLL_MODE
 #define g_pos_sort_y (reinterpret_cast<pos_sort_ent_t *>(OC_VA(0x5D03F8u)))
 #endif
+#include "../h/cellglobals.h"  // Hyperion: the step's globals are a thread's own in a cell's walk
 
 // CUnit +0x13C..+0x148, the unit's indices into the two sort arrays. Same
 // spelling as CUnitBounds.cpp and collide.cpp.
-#define UNIT_BOUND_LEFT(u)   (*reinterpret_cast<int *>(reinterpret_cast<BYTE *>(u) + offsetof(CUnit, _unmapped_138) + 0x04))
-#define UNIT_BOUND_RIGHT(u)  (*reinterpret_cast<int *>(reinterpret_cast<BYTE *>(u) + offsetof(CUnit, _unmapped_138) + 0x08))
-#define UNIT_BOUND_TOP(u)    (*reinterpret_cast<int *>(reinterpret_cast<BYTE *>(u) + offsetof(CUnit, _unmapped_138) + 0x0C))
-#define UNIT_BOUND_BOTTOM(u) (*reinterpret_cast<int *>(reinterpret_cast<BYTE *>(u) + offsetof(CUnit, _unmapped_138) + 0x10))
+#define UNIT_BOUND_LEFT(u)   FinderIdx(u, 0)  // Hyperion: finderidx.h
+#define UNIT_BOUND_RIGHT(u)  FinderIdx(u, 1)  // Hyperion: finderidx.h
+#define UNIT_BOUND_TOP(u)    FinderIdx(u, 2)  // Hyperion: finderidx.h
+#define UNIT_BOUND_BOTTOM(u) FinderIdx(u, 3)  // Hyperion: finderidx.h
 
 // The bodies, in oracle VA order.
 
@@ -100,7 +102,8 @@ BOOL CUnit::CheckResolveCollision()
   pt.x = pSprite->wPosX;
   pt.y = pSprite->wPosY;
 
-  if (!sub_42EAB0(pt))
+  intptr_t nOn = sub_42EAB0(pt);
+  if (!nOn)
     return FALSE;
 
   DWORD dwUnitFlags = dwFlags;
@@ -109,6 +112,24 @@ BOOL CUnit::CheckResolveCollision()
   {
     dwFlags = dwUnitFlags | 0x40000;
     return FALSE;
+  }
+
+  // Hyperion: a cell's walk leaves to the tail what reaches past the cell: the search round a
+  // unit wider than a cell's own, and a new move target that asks the computer's transports
+  // or lets go of a unit followed, which the references' index hears of.
+  if (CellsWalking())
+  {
+    const CUnit *pOn = nOn == -1 ? NULL : reinterpret_cast<const CUnit *>(nOn);
+    const bool bWide = pOn != NULL
+                       && (gUnitBoundBox[pOn->wType].left + gUnitBoundBox[pOn->wType].right >= 48
+                           || gUnitBoundBox[pOn->wType].top + gUnitBoundBox[pOn->wType].bottom >= 48);
+    const bool bTarget = (AtMoveTarget() || (bMoveFlags & 4))
+                         && (dwUnion134 != 0 || reinterpret_cast<CFlingy *>(this)->pMoveTargetUnit != NULL);
+    if (bWide || bTarget)
+    {
+      CellToTail();
+      return FALSE;
+    }
   }
 
   FindFree(&pt);
@@ -775,14 +796,14 @@ BOOL CUnit::sub_42D830()
 }
 
 // 0x42D900, 143 B. The first unit blocking the staged position, or NULL. The
-// candidate list comes from sub_4217F0 and is closed by finish_unit_iteration
+// candidate list comes from GetUnitsInMoveSweep and is closed by finish_unit_iteration
 // on both exits. The five tests are one && chain whose body is `break`, so
 // each jumps to the increment rather than to a block of its own.
 CUnit *CUnit::GetCollisionUnit()
 {
   int dx = PosS(sgwStagedX_g) - PosS(pSprite->wPosX);
   int dy = PosS(sgwStagedY_g) - pSprite->wPosY;
-  CUnit **ppList = reinterpret_cast<CUnit **>(sub_4217F0(dx, dy));
+  CUnit **ppList = reinterpret_cast<CUnit **>(GetUnitsInMoveSweep(dx, dy));
   CUnit **pp = ppList;
   CUnit *pOther = *pp;
 
@@ -791,7 +812,7 @@ CUnit *CUnit::GetCollisionUnit()
     if ((pOther->bPathingFlags & 1)
         && !(pOther->dwFlags & 0x200000)
         && pOther != this
-        && sub_42EBF0(reinterpret_cast<intptr_t>(pOther), reinterpret_cast<intptr_t>(this))
+        && CanCollideWith(reinterpret_cast<intptr_t>(pOther), reinterpret_cast<intptr_t>(this))
         && (pOther->dwFlags & 0x100000))
       break;
 
@@ -868,7 +889,7 @@ int CUnit::sub_42DA50(int nDx, int nDy)
       y >= SearchRect(this)->top && y <= SearchRect(this)->bottom)
     return 0;
 
-  contours_t *pContours = static_cast<ep_glob_t *>(epGlob)->pContours;
+  contours_t *pContours = CellContours(static_cast<ep_glob_t *>(epGlob)->pContours);  // Hyperion
   SearchRect(this)->top = pSpr->wPosY - 0x80;
   SearchRect(this)->left = pSpr->wPosX - 0x80;
   SearchRect(this)->bottom = pSpr->wPosY + 0x80;

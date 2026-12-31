@@ -116,6 +116,12 @@ with it; macOS has no `timeout`, so Python ends a run at its limit. Over SSH the
 SDL's Cocoa one, in the background, as the logged-in user's session has the window server
 (SDL's offscreen video wants EGL, which macOS does not have).
 
+Android's build is `an64` (`build_engine_android.py`, `testrun\an64\`, `Hyperion.aarch64`). It runs
+on a device over adb, by itself and not as the app, in `/data/local/tmp/hyperion/an64`, with SDL's
+offscreen video and software renderer and no sound. `HX_ADB_SERIAL` names the device where there is
+more than one. It reads the MPQs alone, so its suites take `--data mpq`; they are copied to the
+device once, and again when they change.
+
 The oracle plays a replay the same way every time: three runs of each of the 10 gave the
 same frame and player lines. So its runs are kept in `testrun\rt_cache\oracle\`, one per
 replay, exe, observer, game arguments, run settings and the MPQs and DLLs it reads (their
@@ -179,6 +185,15 @@ python tools/replaytest/replaytest.py hxrecord --only h16_bgh2x   # one game of 
 python tools/replaytest/replaytest.py hxsuite                     # the set against its games
 ```
 
+An entry with `"workers": [1]` is played once more with that many threads
+(`HYPERION_WORKERS`), on the first kind of files, as `hxr_w1`, and held to the same reference:
+a game whose movement walk is in cells (`"pathing": "cells"`) is the same game whatever the
+threads.
+
+An entry with `"live_workers": [1, 16]` has its game played live again with that many threads,
+held to the same reference. A command seat thinks on the threads and a replay runs none of
+its thinking, so only the live game shows that the threads leave the game the same.
+
 An entry with a `checkpoint` is saved at that frame as it is recorded (the observer's
 `save_frame`), and the save is kept beside its replay as `<name>.sav`, the frame in
 `hxref.json`. `hxsuite` then also loads the save on `hx64` to the replay's last frame, as
@@ -195,7 +210,9 @@ tiles a side, `h16_xl1800_full`, saved at 4,500 past 2,047 units,
 `orders` is loaded with `--record-orders` too, so that the game loaded gives the orders
 the game saved went on to give.
 
-The set (`hxsuite.json`, the list itself) is 30 games. Since this paragraph it gained
+The set (`hxsuite.json`, the list itself) is 30 games (40 with what later sections add; the
+last two, `h16_bgh2x_lanes` and `h64_bgh4x4_lanes`, are games with cells and lanes,
+`modules/gameplay.md`, played on one thread as well). Since this paragraph it gained
 `h32_triggers`, `h4_lt_rules`, `h3_hybrid`, `h3_wide`, `h5_lt_hybrid_race`, `h6_lt_hybrid_computer`,
 `h16_bgh2x_levels`, `h16_xl1800_queue`, `h2_wide_select`, `h4_lt_handicap`, `h4_lt_mutators`,
 `h4_lt_mutators_later` and `h4_lt_rich`, and 23 entries now have a checkpoint.
@@ -212,7 +229,8 @@ run past 64 KiB on the wide jumps.
 `h4_lt_rich` (2026-10-25) is Lost Temple with rich bases past the naturals at a 75% chance
 (`rich=naturals,chance=75`, `modules/gameplay.md`, "Rich bases"), on the seed and Protoss
 computers of `h4_lt_mutators`: its replay's `RICH` holds the 15 resources that turned rich, its
-save at 2510 their bytes and the loads carried, and it plays to 3900.
+save at 2510 their bytes and the loads carried, and it plays to 3900. `h3_lt_rich_starts` is the same
+map with rich starting bases (`rich=starts`): the three starts played are rich, the empty fourth is not.
 `h4_lt_mutators` and `h4_lt_mutators_later` (2026-10-24) are the ones recorded with
 `HX_OPT_MUTATORS` (`modules/gameplay.md`, "Mutators"). `h4_lt_mutators_later` is Lost
 Temple with no fog of war, build time ×0.5 and every tech and upgrade researched
@@ -238,7 +256,14 @@ they gave.
 `h16_xl1800_queue` (2026-10-22) is the one recorded with `HX_OPT_ORDER_QUEUE`, StarCraft:
 Remastered's order fixes (`modules/replays.md`): its entry's `"queue": true` adds `,queue` to
 `--record-orders`, so the local player's moves and right-clicks are queued (shift). The others
-were recorded before the option and play without it, which keeps them as they were. Ten are of 16 players: one per remade map, one played to its
+were recorded before the option and play without it, which keeps them as they were.
+`h16_xl1800_group` (2026-12-24) is the one recorded with `HX_OPT_GROUP_ATTACK`, the group attack
+(`modules/gameplay.md`): its entry's `"group": true` adds `,group`, so every other round is a
+group attack on the enemies the player sees, and its checkpoint is just after one, with units
+holding their targets.
+`h16_bgh2x_route` (2026-11-04) is the one recorded with `HX_OPT_FORMATION_WAY`, a formed
+group's one route (`modules/gameplay.md`): its entry's `"ground": true` adds `,ground`, so every
+round is a move to the ground, whose route holds until the next round 96 frames on. Ten are of 16 players: one per remade map, one played to its
 end, the first three again saved at a checkpoint (the `_save` entries, above), two
 past 2,047 units, and `h16_bgh2x_levels` (computers of set levels): `h16_bgh2x` (Big Game Hunters 2x, 256 tiles), `h16_goa2x` (Garden of Aiur 2x, 384)
 and `h16_bghxl` (Big Game Hunters XL, 512), 6,000 frames and 250 checks each, and
@@ -315,6 +340,11 @@ cloaking units: a cloaking unit's image is drawn in palette types 2 to 4 for a v
 not detected it and 5 to 7 for one who has, and `CSprite::Show` and `Hide` move it between
 those and 0 by the viewer's mask (`gdwLocalMask`), which in a replay is every player's.
 Since hash version 10 types 0 and 2 to 7 are hashed alike; the cloak itself is the unit's.
+An eighth came with a LAN team game: a sprite's flags count the local player's teammates who
+have it selected (bits 1 and 2, `CSprite::AllocCircle`), which each seat of a team sets for
+itself, so the seats' hashes differed once a teammate selected a unit. Those bits are left
+out with the selection's since 2026-11-14, the version still 10: a replay plays as one
+player's game, and no recorded check changed.
 
 The observer covers every slot of a Hyperion game: its `P` and `Q` lines run to the last
 slot (past neutral's), `h_stat` folds in the slots past 11, and the engine hands it the
@@ -572,8 +602,8 @@ MPQs; `remastered`, the install alone, from `testrun\hxr\`, which holds `Hyperio
 `SDL3.dll` and the profiles and none of 1.17's files. Both read the same data files. Before each
 run the harness writes the folder's `settings.json`, where Hyperion keeps 1.17's settings
 in place of the registry (`front-end.md`, "F3 so far"): 1.17's defaults with the intro
-movies marked as seen, so every run starts from the same settings and none waits on a
-movie.
+movies marked as seen and Run in the background on, so every run starts from the same
+settings and none waits on a movie or on its window.
 
 ## What the observer does
 
@@ -595,7 +625,8 @@ never already exists, so the check always passes.
   simulates N frames per repaint.
 - **Window held active.** A single-player game advances only while its window is
   active, so the observer holds `sgbWindowActive_g` at 1 and a run can sit behind
-  other windows.
+  other windows. It sets it once a frame, which a focus lost within the frame gets past,
+  so an engine build's settings also have Run in the background on.
 - **Menu driver.** It presses keys from a script, one step per menu screen.
   S (Single Player), E (Expansion) and Enter reach screen 22, the expansion
   campaign screen. Its result 11 opens the replay browser (screen 12,

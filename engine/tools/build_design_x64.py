@@ -45,7 +45,9 @@ IMGUI_SOURCES = ["imgui.cpp", "imgui_draw.cpp", "imgui_tables.cpp", "imgui_widge
                  os.path.join("backends", "imgui_impl_sdl3.cpp"), os.path.join("backends", "imgui_impl_sdlgpu3.cpp")]
 IMGUI_INCLUDES = [IMGUI, os.path.join(IMGUI, "backends")]
 DESIGN_SHADERS = os.path.join(OUT, "shaders")
-DESIGN_SHADER_ENTRIES = [("fx.hlsl", "VSFx", "vs_6_0"), ("fx.hlsl", "PSFx", "ps_6_0")]
+DESIGN_SHADER_ENTRIES = [("fx.hlsl", "VSFx", "vs_6_0"), ("fx.hlsl", "PSFx", "ps_6_0"),
+                         ("post.hlsl", "VSPost", "vs_6_0"), ("post.hlsl", "PSEmitDown", "ps_6_0"),
+                         ("post.hlsl", "PSEmitUp", "ps_6_0"), ("post.hlsl", "PSComposite", "ps_6_0")]
 # the x64 build's shaders the design engine builds again for itself; it keeps its own copies of
 # the headers the hooked files include
 HOOKED_SHADERS = ["scene.hlsl"]
@@ -173,7 +175,7 @@ def main():
         [os.path.join(bx.WEBRTC, "lib", l) for l in bx.WEBRTC_LIBS] + ["iphlpapi.lib"] + bx.LIBS + [luau, imgui],
         env, "link HyperionDesign.exe")
     bx.copy_web(OUT)
-    bx.copy_huds(OUT)
+    bx.copy_data(OUT)
     shutil.copyfile(os.path.join(bx.SDL3, "lib", "x64", "SDL3.dll"), os.path.join(OUT, "SDL3.dll"))
     say("OK -> src117\\build\\design\\HyperionDesign.exe")
 

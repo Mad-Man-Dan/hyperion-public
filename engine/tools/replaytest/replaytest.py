@@ -51,7 +51,10 @@ Windows in the hyperion-linux-arm64 Docker image, which Docker runs under emulat
 SDL's offscreen video and no sound. On Windows it runs in WSL (the distribution HX_WSL_DISTRO
 names, Ubuntu by default); on Linux, where it is. Its reference is the oracle's kept run
 (rt_cache/oracle), which a Linux machine takes from a Windows one. The build "ma64" is the
-Mac's (Hyperion.arm64, libSDL3.0.dylib, rt_observer.dylib, testrun/ma64/), which runs only on
+Mac's (Hyperion.arm64, libSDL3.0.dylib, rt_observer.dylib, testrun/ma64/), and "an64" Android's
+(tools/build_engine_android.py), run on a device over adb: the program alone in the device's shell,
+with no app and no window, from /data/local/tmp/hyperion/an64, on the MPQs; HX_ADB_SERIAL names the
+device when several are connected. ma64 runs only on
 an Apple-silicon Mac, where it is.
 
 Output goes to testrun/rt_runs/<stamp>/ (gitignored): a CSV and a JSON per run, the run's
@@ -99,7 +102,7 @@ DDRAW_SECTION = ("\n; Hyperion (the oracle exe under the harness's name)\n[Hyper
                  "game_handles_close=true\nposX=-12000\nposY=-12000\n")
 # Hyperion: the x64 build's own folder and files. Its
 # folder takes the MPQs and Local.dll, whose resources the engine reads as data.
-ENGINE_BUILDS = {"hx64", "lx64", "la64", "ma64"}
+ENGINE_BUILDS = {"hx64", "lx64", "la64", "ma64", "an64"}
 HX64_GAME = TESTRUN / "hx64"
 HX64_EXE = HX64_GAME / "Hyperion.exe"
 # Hyperion on a StarCraft: Remastered install alone (--data remastered): a folder with
@@ -127,7 +130,10 @@ LINUX_BUILDS = {
     "lx64": (TESTRUN / "lx64", BUILD / "linux-x64", "Hyperion.x86_64", "x86_64"),
     "la64": (TESTRUN / "la64", BUILD / "linux-arm64", "Hyperion.aarch64", "aarch64"),
     "ma64": (TESTRUN / "ma64", BUILD / "mac-arm64", "Hyperion.arm64", "arm64"),
+    "an64": (TESTRUN / "an64", BUILD / "android-arm64", "Hyperion.aarch64", "aarch64"),
 }
+# The device's folder for testrun/, one of Hyperion's own in the shell's
+ANDROID_ROOT = "/data/local/tmp/hyperion"
 WSL_DISTRO = os.environ.get("HX_WSL_DISTRO", "Ubuntu")
 ARM64_IMAGE = "hyperion-linux-arm64"
 STAGED_NAME = "~oc_run.rep"  # sorts after every other entry, so {DOWN*n} lands on it
@@ -591,7 +597,9 @@ def refresh_linux(build: str, game: Path | None = None) -> None:
     folder, built, program, _ = LINUX_BUILDS[build]
     game = game or folder
     for name in (program,) + posix_libs(build):
-        src, dst = built / name, game / name
+        # Android's SDL needs an app: the shell's program has one built without that half
+        shell = build == "an64" and name == posix_libs(build)[0]
+        src, dst = built / ("shell/" + name if shell else name), game / name
         if not src.exists():
             sys.exit(f"the Linux build is not there: {src} (python tools/build_engine_linux.py)")
         if not dst.exists() or sha1(dst) != sha1(src):
@@ -601,7 +609,49 @@ def refresh_linux(build: str, game: Path | None = None) -> None:
 
 def posix_libs(build: str) -> tuple:
     """SDL and the observer as a Linux or Mac build has them, in that order."""
+    if build == "an64":
+        return ("libSDL3.so", "rt_observer.so")
     return ("libSDL3.0.dylib", "rt_observer.dylib") if build == "ma64" else ("libSDL3.so.0", "rt_observer.so")
+
+
+def adb(*args, check: bool = True) -> subprocess.CompletedProcess:
+    """adb on the device the runs use. Never its server's own commands, which other work shares."""
+    sdk = os.environ.get("ANDROID_HOME") or str(Path(os.environ.get("LOCALAPPDATA", "")) / "Android" / "Sdk")
+    exe = shutil.which("adb") or str(Path(sdk) / "platform-tools" / "adb")
+    serial = os.environ.get("HX_ADB_SERIAL")
+    # Git Bash would turn the device's paths into Windows' own
+    for again in (True, True, False):
+        r = subprocess.run([exe] + (["-s", serial] if serial else []) + list(args), capture_output=True, text=True,
+                           env=dict(os.environ, MSYS_NO_PATHCONV="1"))
+        # a call now and then does not reach the server, which goes on
+        if not (again and r.returncode and "cannot connect to daemon" in r.stdout + r.stderr):
+            break
+        time.sleep(2)
+    if check and r.returncode:
+        sys.exit(f"adb {' '.join(args[:2])}: {(r.stderr or r.stdout).strip()}")
+    return r
+
+
+# what a run leaves in the game folder, taken back from the device after it
+ANDROID_LOGS = ("hyperion_init.log", "hyperion_render.log", "hyperion_crash.log", "hyperion_startup.log")
+
+
+def android_push(game: Path, out_dir: Path) -> None:
+    """The game folder and the run's folder on the device as they are here, only what differs sent."""
+    there = linux_path(game, "an64")
+    adb("shell", f"mkdir -p {there} {linux_path(out_dir, 'an64')}")
+    adb("push", "--sync", f"{game}/.", there + "/")
+    adb("push", f"{out_dir}/.", linux_path(out_dir, "an64") + "/")
+    adb("shell", f"cd {there} && chmod 755 {LINUX_BUILDS['an64'][2]} && rm -f {' '.join(ANDROID_LOGS)}")
+
+
+def android_pull(game: Path, out_dir: Path) -> None:
+    there = linux_path(out_dir, "an64")
+    adb("pull", there + "/.", str(out_dir))
+    adb("shell", f"rm -rf {there}")
+    for n in ANDROID_LOGS:
+        (game / n).unlink(missing_ok=True)
+        adb("pull", f"{linux_path(game, 'an64')}/{n}", str(game / n), check=False)
 
 
 def linux_runs_here(build: str) -> bool:
@@ -619,6 +669,8 @@ def linux_path(p: Path, build: str = "lx64") -> str:
     under /src in the Docker image (the repository mounted there)."""
     if linux_runs_here(build):
         return str(p)
+    if build == "an64":
+        return ANDROID_ROOT + "/" + Path(p).resolve().relative_to(TESTRUN.resolve()).as_posix()
     if build == "la64":
         return "/src/" + Path(p).resolve().relative_to(ROOT.parent).as_posix()
     s = str(Path(p).resolve())
@@ -700,9 +752,11 @@ def write_cfg(path: Path, out_csv: Path, args, snap_dir: Path | None, menus: boo
 # (src117/port/platform/port_settings.cpp), not in the registry key the oracle reads. Every engine
 # run starts from the same one: 1.17's defaults, with the intro movies marked as seen, as
 # main.cpp plays them on a first run, before the replay starts, and Settings' View shape at the
-# original's 4:3, as the oracle's, since without it a game fits the screen (2026-10-19).
+# original's 4:3, as the oracle's, since without it a game fits the screen (2026-10-19). It runs in
+# the background: the observer sets the window active once a frame, and a window that loses the focus
+# between that and the game's next look at its messages would pause the run for good.
 ENGINE_SETTINGS = ('{\n  "Starcraft": {\n    "intro": 0,\n    "introX": 0\n  },\n'
-                   '  "hyperion": {\n    "view": 0\n  }\n}\n')
+                   '  "hyperion": {\n    "view": 0,\n    "runInBackground": 1\n  }\n}\n')
 
 
 def seed_settings(game: Path) -> None:
@@ -855,7 +909,7 @@ def run_one(build: str, replay: Path, out_dir: Path, args, live: list[str] | Non
             if k in env:
                 lx_env[k] = env[k]
         docker = linux == "la64" and not linux_runs_here(linux)
-        if docker:
+        if docker or linux == "an64":
             # no display and no sound device in the image, and SDL's software renderer, as its
             # OpenGL would be Mesa's software one, emulated too
             lx_env.update({"SDL_VIDEO_DRIVER": "offscreen", "SDL_AUDIO_DRIVER": "dummy",
@@ -870,7 +924,9 @@ def run_one(build: str, replay: Path, out_dir: Path, args, live: list[str] | Non
         # a Mac has no timeout(1): Python ends its run at the limit instead (below)
         killer = [] if linux == "ma64" else ["timeout", "-s", "KILL", str(args.timeout)]
         run = ["env"] + [f"{k}={v}" for k, v in lx_env.items()] + killer + ["./" + exe.name] + lx_args
-        if linux_runs_here(linux):
+        if linux == "an64":
+            cmd = None  # adb's, below, once the files are there
+        elif linux_runs_here(linux):
             cmd = run
         elif docker:
             cmd = ["docker", "run", "--rm", "--platform", "linux/arm64", "-v", f"{ROOT.parent.as_posix()}:/src",
@@ -890,10 +946,17 @@ def run_one(build: str, replay: Path, out_dir: Path, args, live: list[str] | Non
     (game / "hyperion_quiet.flag").touch()
     crash_log = game / "hyperion_crash.log"
     crash_log.unlink(missing_ok=True)
+    if linux == "an64":
+        import shlex
+        android_push(game, out_dir)
     t0 = time.time()
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=game if linux else None,
-                              timeout=args.timeout if linux == "ma64" else None)
+        if linux == "an64":
+            proc = adb("shell", f"cd {linux_path(game, linux)} && " + shlex.join(run), check=False)
+            android_pull(game, out_dir)
+        else:
+            proc = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=game if linux else None,
+                                  timeout=args.timeout if linux == "ma64" else None)
     except subprocess.TimeoutExpired as e:
         # killed at the limit, as timeout -s KILL ends a Linux run (128 + SIGKILL)
         text = lambda b: b.decode(errors="replace") if isinstance(b, bytes) else (b or "")
@@ -1231,6 +1294,55 @@ def cmd_hxsuite(args) -> int:
                     hx_fresh_save(entry, rep, run_dir, ref, at, meta.get("frames") or 0, a, args.game_arg, failed)
             elif save.exists():
                 failed.append(f"{save.name}: no live reference with its checkpoint (hxrecord makes one)")
+        # An entry's "workers": the replay again on that many threads (HYPERION_WORKERS), on the
+        # first kind of files, held to the same reference: a game whose movement walk is in
+        # cells plays the same whatever the threads.
+        for n in entry.get("workers", []):
+            a = next(iter(each_source(args, "hx64")))
+            a.tag = f"{a.tag}_w{n}"
+            a.game_arg = list(args.game_arg) + hx_mod_args(entry, engine_folder("hx64", a.data))
+            os.environ["HYPERION_WORKERS"] = str(n)
+            try:
+                meta = run_one("hx64", rep, run_dir, a)
+            finally:
+                os.environ.pop("HYPERION_WORKERS", None)
+            csv = run_dir / f"{a.tag}.csv"
+            why = hx_check(meta, csv)
+            if why:
+                failed.append(f"{rep.name} {a.tag}: {why}")
+            if (ref / "hxref.csv").exists():
+                cmp = compare(parse_csv(ref / "hxref.csv"), parse_csv(csv), None, False)
+                if cmp["first_divergence"] is not None:
+                    failed.append(f"{rep.name} {a.tag}: differs from its reference at frame {cmp['first_divergence']}")
+        # An entry's "live_workers": the game played live again on that many threads, on the first
+        # kind of files, held to the same reference. A command seat thinks on the threads and a
+        # replay runs none of its thinking, so only the live game shows that the threads leave
+        # the game the same.
+        for n in entry.get("live_workers", []):
+            a = next(iter(each_source(args, "hx64")))
+            if not entry.get("map") or not (HX_MAPS / entry["map"]).exists() or not (ref / "hxref.csv").exists():
+                failed.append(f"{rep.name}: no map or reference to play it live on {n} threads")
+                continue
+            live_args = argparse.Namespace(**vars(a))
+            live_args.tag, live_args.game_arg = f"{a.tag}_live_w{n}", list(args.game_arg)
+            live_args.save_frame = 0
+            live = hx_live_args(entry, engine_folder("hx64", a.data), (run_dir / f"{live_args.tag}.rep").resolve())
+            os.environ["HYPERION_WORKERS"] = str(n)
+            try:
+                meta = run_one("hx64", rep, run_dir, live_args, live=live)
+            finally:
+                os.environ.pop("HYPERION_WORKERS", None)
+            why = meta.get("source_check") or meta.get("files_check")
+            if why:
+                failed.append(f"{rep.name} {live_args.tag}: {why}")
+            live_csv = run_dir / f"{live_args.tag}.csv"
+            cmp = compare(parse_csv(ref / "hxref.csv"), parse_csv(live_csv), None, False) if live_csv.exists() else None
+            if cmp is None or cmp["first_divergence"] is not None:
+                failed.append(f"{rep.name} {live_args.tag}: played live on {n} threads, " + (
+                    "it logged nothing" if cmp is None else
+                    f"it differs from its reference at frame {cmp['first_divergence']}"))
+            else:
+                print(f"  {rep.name}: played live on {n} threads, the same game")
     rows = write_report(out, "hxref", prov)
     for f in failed:
         print(f"  FAILED {f}")
@@ -1261,6 +1373,9 @@ def hx_live_args(e: dict, game: Path, rep: Path) -> list[str]:
         live.append(f"--mutators={e['mutators']}")
     if e.get("teams"):
         live.append(f"--teams={e['teams']}")
+    # classic's unless the entry names it, as the entries were recorded before Hyperion's
+    # became the default
+    live.append(f"--pathing={e.get('pathing') or 'classic'}")
     live += hx_mod_args(e, game)
     live += hx_mode_args(e)
     if e.get("orders"):
@@ -1314,8 +1429,10 @@ def hx_fresh_save(entry: dict, rep: Path, run_dir: Path, ref: Path, at: int, fra
 
 
 def orders_arg(entry: dict) -> str:
-    """--record-orders' value for an hxsuite entry: every n frames, queued with "queue": true."""
-    return f"{entry['orders']}" + (",queue" if entry.get("queue") else "")
+    """--record-orders' value for an hxsuite entry: every n frames, queued with "queue": true, every
+    round a move to the ground with "ground": true."""
+    return f"{entry['orders']}" + (",queue" if entry.get("queue") else "") + (",ground" if entry.get("ground") else "") + (
+        ",group" if entry.get("group") else "")
 
 
 def keep_ref(csv: Path, meta_json: Path, ref: Path, made_by: str, checkpoint: int = 0) -> None:
@@ -1330,13 +1447,14 @@ def keep_ref(csv: Path, meta_json: Path, ref: Path, made_by: str, checkpoint: in
 
 
 def copy_mod_folder(mod: str, game: Path) -> None:
-    """A mod's folder copied from engine/mods/, or from the local test mods in
-    testrun/test_mods/ (wide_test_mod.py), into the data folder of the game folder the run
-    uses."""
-    src = ROOT / "mods" / mod
+    """A mod's folder copied from engine/mods/, or one of Hyperion's own game types' from
+    engine/modes/, or a mod's from the local test mods in testrun/test_mods/ (wide_test_mod.py),
+    into the data folder of the game folder the run uses."""
+    kind = "modes" if (ROOT / "modes" / mod).is_dir() else "mods"
+    src = ROOT / kind / mod
     if not src.is_dir():
         src = TESTRUN / "test_mods" / mod
-    dst = game / "mods" / mod  # the data folder the harness gives the game (--data)
+    dst = game / kind / mod  # the data folder the harness gives the game (--data)
     for f in src.rglob("*"):
         if f.is_file():
             t = dst / f.relative_to(src)

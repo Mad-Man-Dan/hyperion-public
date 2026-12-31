@@ -153,9 +153,12 @@ class HudPlayer {
   // A design to play; the player keeps a pointer to it.
   void Load(const HudDesign *pDesign);
   const HudDesign *Design() const { return m_pDesign; }
-  // The screen's shape in pixels; LW, the screen's width in units, is 1080 * W / H.
-  void Layout(int nWidth, int nHeight);
+  // The screen's shape in pixels, and its size in units: LH is 1080 and LW 1080 * W / H, but where
+  // that is under fLeast, a screen narrower than 4:3, LW is fLeast and LH more than 1080, so the
+  // panels keep their room across.
+  void Layout(int nWidth, int nHeight, double fLeast = 1440);
   double LW() const { return m_lw; }
+  double LH() const { return m_lh; }
   void Band(double *pfLeft, double *pfWidth) const;
   // The screen's sides the design covers top to bottom, in units: from each edge, its panels as
   // tall as the screen that reach the edge or one another (a column, its filler); 0 for a side
@@ -251,6 +254,7 @@ class HudPlayer {
   std::vector<bool> m_tipHas;
   const HudDesign *m_pDesign = nullptr;
   double m_lw = 1920;
+  double m_lh = 1080;
   double m_clock = 0;
   int m_order = 0;
   std::vector<Inst> m_insts;

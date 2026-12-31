@@ -38,6 +38,7 @@ std::mutex g_mix;               // the buffers and their state, against the mixe
 std::atomic<bool> g_bForeground{true};
 std::atomic<bool> g_bBackground{false};  // Settings' Sound in the background
 std::atomic<float> g_fMaster{1.0f};      // Settings' Master volume, as a gain
+std::atomic<int> g_nSlots{0};            // Settings' Sounds at once, 0 until read
 bool g_bRemasteredVoices;                // Settings' Unit voices, read on the game's thread
 
 class SoundBuffer;
@@ -303,6 +304,33 @@ struct OneShot {
 };
 std::vector<OneShot> g_oneShots;
 
+// HYPERION_SOUND_LOG=1: once a second of sound, the most buffers mixed at once and the mix's time.
+struct MixStats {
+  int nOn = -1;  // -1 until the variable is read
+  int nFrames, nMostPlaying;
+  double dMs, dMostMs;
+};
+MixStats g_mixStats;
+
+void MixStatsAdd(int nFrames, int nPlaying, double dMs)
+{
+  MixStats &m = g_mixStats;
+  if (m.nOn < 0)
+    m.nOn = SDL_getenv("HYPERION_SOUND_LOG") != NULL && SDL_atoi(SDL_getenv("HYPERION_SOUND_LOG")) != 0 ? 1 : 0;
+  if (m.nOn == 0)
+    return;
+  m.nFrames += nFrames;
+  m.nMostPlaying = nPlaying > m.nMostPlaying ? nPlaying : m.nMostPlaying;
+  m.dMs += dMs;
+  m.dMostMs = dMs > m.dMostMs ? dMs : m.dMostMs;
+  if (m.nFrames < MIX_RATE)
+    return;
+  FrontKit::FrontLog("sound: %d buffers playing at most, the mix %.3f ms a second of sound, %.3f ms at most a pass",
+                     m.nMostPlaying, m.dMs * MIX_RATE / m.nFrames, m.dMostMs);
+  m.nFrames = m.nMostPlaying = 0;
+  m.dMs = m.dMostMs = 0.0;
+}
+
 // SDL's callback: the next stretch of output, mixed from every playing buffer.
 void SDLCALL MixCallback(void *, SDL_AudioStream *pStream, int nAdditional, int)
 {
@@ -312,11 +340,15 @@ void SDLCALL MixCallback(void *, SDL_AudioStream *pStream, int nAdditional, int)
   if (nFrames <= 0)
     return;
   std::lock_guard<std::mutex> lock(g_mix);
+  const Uint64 qStart = SDL_GetPerformanceCounter();
   g_dwPeriodFrames = static_cast<DWORD>(nFrames);
   g_mixScratch.assign(static_cast<size_t>(nFrames) * 2, 0.0f);
+  int nPlaying = 0;
   for (SoundBuffer *p : g_buffers)
-    if (p->bPlaying)
+    if (p->bPlaying) {
       p->Mix(g_mixScratch.data(), nFrames);
+      ++nPlaying;
+    }
   // muted behind another window as the game's buffers are; they play on, unheard
   const bool bShotsHeard = g_bForeground.load(std::memory_order_relaxed) || g_bBackground.load(std::memory_order_relaxed);
   for (size_t i = 0; i < g_oneShots.size();) {
@@ -342,6 +374,8 @@ void SDLCALL MixCallback(void *, SDL_AudioStream *pStream, int nAdditional, int)
     for (float &f : g_mixScratch)
       f *= fMaster;
   SDL_PutAudioStreamData(pStream, g_mixScratch.data(), nFrames * static_cast<int>(2 * sizeof(float)));
+  MixStatsAdd(nFrames, nPlaying, static_cast<double>(SDL_GetPerformanceCounter() - qStart) * 1000.0 /
+                                     static_cast<double>(SDL_GetPerformanceFrequency()));
 }
 
 bool OpenStream(void)
@@ -517,6 +551,27 @@ void PortSoundMaster(float fLevel)
 void PortSoundBackground(bool bOn)
 {
   g_bBackground.store(bOn, std::memory_order_relaxed);
+}
+
+void PortSoundSlotsSet(int nSlots)
+{
+  g_nSlots.store(nSlots < 8 ? 8 : nSlots > PORT_SOUND_SLOTS ? PORT_SOUND_SLOTS : nSlots, std::memory_order_relaxed);
+}
+
+int PortSoundSlots(void)
+{
+  int n = g_nSlots.load(std::memory_order_relaxed);
+  if (n == 0) {
+    // HYPERION_SOUNDS goes before the setting
+    double d = 8.0;
+    if (SDL_getenv("HYPERION_SOUNDS") != NULL)
+      d = SDL_atoi(SDL_getenv("HYPERION_SOUNDS"));
+    else
+      PortSettingNumber("hyperion", "soundsAtOnce", &d);
+    PortSoundSlotsSet(static_cast<int>(d));
+    n = g_nSlots.load(std::memory_order_relaxed);
+  }
+  return n;
 }
 
 // Remastered's recordings are its paid content (PortRemasteredOwned, port_casc.cpp), held for

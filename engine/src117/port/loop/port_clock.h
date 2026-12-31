@@ -13,10 +13,11 @@
 unsigned PortClockFrameMs(void);
 // Debug Tools' game clock (port_clock.cpp): each game frame, frame shown and scroll step timed
 // while it is on, for the live channel's "clock".
-// Settings' "Game frame timing" (port_clock.cpp): 1 even, 0 as 1.17; PortGameTicks is the
-// clock in ms the game loop runs its frames by.
+// How the game's frames are due (port_clock.cpp): 1 evenly, 0 by classic's timer; PortGameTicks is
+// the clock in ms the game loop runs its frames by.
 int PortFrameTiming(void);
-void PortFrameTimingSet(int nTiming);
+// Whether the replay harness runs the program (HYPERION_DLLS: its observer is injected).
+bool PortClockHarness(void);
 ULONG PortGameTicks(void);
 // The game's frames due n times as often as its speed has them (the trainer's x2 to x8):
 // the clock above runs n times as fast from now. Pacing only, so nothing the game does

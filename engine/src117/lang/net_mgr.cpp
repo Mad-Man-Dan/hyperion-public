@@ -14,6 +14,7 @@
 #include "../h/net_chat_cmds.h" // sub_470910
 #include "../h/net_record.h"   // net_record_cmd
 #include "../h/net_rand.h"     // set_rand_enabled
+#include "../h/hxseat.h"       // Hyperion: SeatOfSource
 #include "../port/render/port_overlay.h"  // Hyperion: PortOverlayAction
 #include "../port/replays/port_replay.h"  // Hyperion: PortReplayTurnsUse, PortReplayTurnsKeep
 #include "../h/game_evt.h"    // game_event_reset
@@ -22,6 +23,7 @@
 #include "../h/net_error.h"     // net_error_popup -- SendTurns
 #include "../h/CNetUnkn.h"      // CNetUnkn -- net_mgr_replay_turns
 #include "../h/replay.h"        // replay_get_total_frames, sub_480E00 -- net_mgr_replay_turns
+#include "../port/gameplay/port_groupattack.h"  // Hyperion: the group attack
 #include "../port/hud/port_hudstate.h"  // Hyperion: the HUD's data layer
 
 // KERNEL32!GetTickCount through the IAT slot 0x4EB2FC. __declspec(dllimport),
@@ -427,6 +429,7 @@ void net_process_game_turn(char *pData, unsigned int nSize, int nFlag)
       }
     }
 
+    GroupAttackCommand(pCmd, nLeft);  // Hyperion: another order ends a group attack
     switch (cmd)
     {
     case 0x05:
@@ -822,6 +825,19 @@ void net_process_game_turn(char *pData, unsigned int nSize, int nFlag)
         goto done;
       nBytes += 3;
       recv_net_cmd_SelectChunk(reinterpret_cast<const net_cmd_selectchunk_t *>(pCmd));
+      break;
+
+    // Hyperion: a chunk of a group attack (port_groupattack.h)
+    case NET_CMD_GROUP_ATTACK:
+      nLeft -= NET_CMD_GROUP_ATTACK_HEAD;
+      if (nLeft < 0)
+        goto done;
+      nBytes = pCmd[1] * 4;
+      nLeft -= nBytes;
+      if (nLeft < 0)
+        goto done;
+      nBytes += NET_CMD_GROUP_ATTACK_HEAD;
+      recv_net_cmd_GroupAttack(reinterpret_cast<const net_cmd_grouptarget_t *>(pCmd));
       break;
 
     case 0x94:
@@ -1318,6 +1334,9 @@ void net_mgr_replay_turns()
         break;
       }
     }
+    // Hyperion: a command seat's commands are recorded under its slot (hxseat.h)
+    if (SeatOfSource(byte_672BE8[i]) >= 0)
+      g_ActiveHumanID = g_ActiveNationID = SeatOfSource(byte_672BE8[i]);
     // Both loads precede the store: `mov edx, [ebx+esi*4]` comes before it.
     pTurn = reinterpret_cast<char *>(turns.pBytes);
     nSize = turns.pnSizes[i];

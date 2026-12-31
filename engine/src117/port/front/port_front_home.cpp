@@ -14,6 +14,7 @@
 #include "port_ui.h"
 #include "port_world.h"
 #include "port_front_internal.h"
+#include "port_frontdevice.h"
 
 using namespace FrontKit;
 
@@ -386,6 +387,19 @@ void DrawAvatar(float x, float y, float w, float h, void *pCtx)
   }
 }
 
+// The same at the size a device's bar has: one rim round the face.
+void DrawAvatarSmall(float x, float y, float w, float h, void *pCtx)
+{
+  const float u = Sc(1.0f), f = static_cast<const AvatarLook *>(pCtx)->fHover;
+  UiGradient(x + 10 * u, y + 10 * u, w - 20 * u, h - 20 * u, kScAvaFaceTop, kScAvaFaceBot, false, 5 * u);
+  UiRing(x + 8 * u, y + 8 * u, w - 16 * u, h - 16 * u, kScAvaOuter, 7 * u, 3 * u);
+  if (f > 0.0f) {
+    UiColor hi = kScAvaHover;
+    hi.a *= f;
+    UiRing(x + 8 * u, y + 8 * u, w - 16 * u, h - 16 * u, hi, 7 * u, 3 * u);
+  }
+}
+
 // The player card tab (front.css .d-card-tab): blurred, lit top and foot.
 void DrawCardTab(float x, float y, float w, float h, void *)
 {
@@ -439,6 +453,16 @@ void DrawTask(float x, float y, float w, float h, void *pCtx)
   }
 }
 
+// The Menu's button on a device: a raised button with its three bars.
+void DrawMenuButton(float x, float y, float w, float h, void *pCtx)
+{
+  DrawScRaised(x, y, w, h, pCtx);
+  const float u = Sc(1.0f);
+  const UiColor c = static_cast<const ScDraw *>(pCtx)->f > 0.5f ? kScIconHi : kScIcon;
+  for (int i = -1; i <= 1; ++i)
+    UiFill(x + w / 2 - 17 * u, y + h / 2 + (i * 11 - 2) * u, 34 * u, 4 * u, c, 2 * u);
+}
+
 // A notification (front.css .d-toast): SC2's toast, its gradient, rim, halo and shadow, and a
 // band of light running round its rim.
 void DrawToast(float x, float y, float w, float h, void *)
@@ -469,6 +493,22 @@ void DrawToast(float x, float y, float w, float h, void *)
 // elsewhere: the avatar and card at the right, the taskbar at the foot.
 void NavBar(void)
 {
+  const PadLeave leave;  // the shoulder buttons go along it
+  // on a device FULL_BAR of its units high, its words as large as the room beside the picture allows
+  const bool bFull = FullMenus();
+  const float fWas = UiZoom(bFull ? FULL_BAR / 72.0f / 0.9f : UiZoomNow());
+  float fWords = 21, fSides = 28;
+  if (bFull) {
+    fWords = 25;
+    fSides = 26;
+    float fNeeds = Sc(81 + 2 * 84 + 150), fLetters = 0.0f;
+    for (const NavEntry &n : kNav)
+      if (strcmp(n.pszId, "menu") != 0) {
+        fLetters += UiTextWidth(UI_FACE_WIDE, Sc(fWords), Sc(fWords) * 0.02f, Upper(PortText(n.pszLabel)).c_str());
+        fNeeds += 2 * Sc(fSides) + Sc(2);
+      }
+    fWords *= SDL_clamp((UiWidth() - fNeeds) / fLetters, 0.6f, 1.0f);
+  }
   Decl bar;
   bar.d.id = Id("bar");
   bar.d.layout.sizing.width = Grow();
@@ -494,8 +534,12 @@ void NavBar(void)
     static float fHover;
     static MarkLook look;
     const Clay_ElementId id = Id("navhome");
-    if (Clicked(id))
-      NavPick("menu");
+    if (Clicked(id)) {
+      if (g_bMods)
+        ModsClose();
+      else
+        NavPick("menu");
+    }
     const float h = Ease(&fHover, Over(id));
     const bool bHere = g_nScreen == SCREEN_HOME;
     MarkBake();
@@ -511,6 +555,18 @@ void NavBar(void)
     Close();
   }
   Divider(0);
+  const bool bSteps = PadShown() && BarSteps();
+  const auto Shoulder = [&](int nButton) {
+    Decl s;
+    s.d.layout.sizing.height = Grow();
+    s.d.layout.padding = Pad(Fs(11), Fs(11), 0, 0);
+    s.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+    Open(s);
+    PadIcon(nButton, 42, PadFront() == 0);
+    Close();
+  };
+  if (bSteps)
+    Shoulder(PAD_LB);
 
   static float fHover[8];
   static float fSel[8];
@@ -523,8 +579,11 @@ void NavBar(void)
     const Clay_ElementId id = Id("nav", k);
     const bool bHere = strcmp(n.pszId, ScreenId()) == 0 || (strcmp(n.pszId, "mods") == 0 && g_bMods);
     const bool bOn = Enabled(n.pszId);
-    if (Clicked(id) && bOn)
+    if (Clicked(id) && bOn && !(g_bMods && bHere)) {
+      if (g_bMods)
+        ModsClose();
       NavPick(n.pszId);
+    }
     looks[k].fHover = Ease(&fHover[k], bOn && Over(id));
     fSel[k] = bHere ? fminf(1.0f, fSel[k] + g_fFrameDt / 0.5f) : fmaxf(0.0f, fSel[k] - g_fFrameDt / 0.5f);
     looks[k].fSel = UiEase(fSel[k]);
@@ -532,7 +591,7 @@ void NavBar(void)
     Decl b;
     b.d.id = id;
     b.d.layout.sizing.height = Grow();
-    b.d.layout.padding = Pad(Fs(28), Fs(28), 0, 0);
+    b.d.layout.padding = Pad(Fs(fSides), Fs(fSides), 0, 0);
     b.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
     b.d.custom.customData = &items[k];
     Open(b);
@@ -544,15 +603,49 @@ void NavBar(void)
       c.g += (kScInkHi.g - c.g) * fLit;
       c.b += (kScInkHi.b - c.b) * fLit;
     }
-    const int nKey = bOn && g_nScreen == SCREEN_HOME ? KeyAt(label.c_str(), n.cKey) : -1;
+    // home alone takes the keys; a section left for another is home for its last frame, which
+    // stays on the screen until the next one draws
+    const int nKey = bOn && g_nScreen == SCREEN_HOME && !g_bMods && g_nChoice == 0 ? KeyAt(label.c_str(), n.cKey) : -1;
     if (fLit > 0.3f)
-      TextGlow(Keep(label), UI_FACE_WIDE, Fs(21), 0.02f, c, nKey);
+      TextGlow(Keep(label), UI_FACE_WIDE, Fs(fWords), 0.02f, c, nKey);
     else
-      Text(Keep(label), UI_FACE_WIDE, Fs(21), 0.02f, c, nKey);
+      Text(Keep(label), UI_FACE_WIDE, Fs(fWords), 0.02f, c, nKey);
     Close();
     Divider(k + 1);
     ++k;
   }
+  if (bSteps)
+    Shoulder(PAD_RB);
+  Close();
+  UiZoom(fWas);
+}
+
+// The profile's picture in a device's bar, with the button that opens it.
+static void ProfileSmall(const std::string &name)
+{
+  const FullUnits units;
+  static float fHover;
+  static AvatarLook look;
+  const Clay_ElementId id = Id("avatar");
+  if (Clicked(id))
+    CardToggle();
+  look.fHover = Ease(&fHover, Over(id));
+  if (PadShown() && PadFront() == 0) {
+    Decl i = Floating("cardtab", 0, -Sc(104), Sc(20), 21, CLAY_ATTACH_POINT_RIGHT_TOP, CLAY_ATTACH_POINT_RIGHT_TOP);
+    Open(i);
+    PadIcon(PAD_SELECT, 38);
+    Close();
+  }
+  Decl a = Floating("avatar", 0, -Sc(10), -Sc(3), 22, CLAY_ATTACH_POINT_RIGHT_TOP, CLAY_ATTACH_POINT_RIGHT_TOP);
+  a.d.layout.sizing.width = Fixed(Sc(86));
+  a.d.layout.sizing.height = Fixed(Sc(86));
+  a.d.layout.childAlignment.x = CLAY_ALIGN_X_CENTER;
+  a.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  static UiCustom ava = {0.0f, DrawAvatarSmall, &look};
+  a.d.custom.customData = &ava;
+  Open(a);
+  Text(Keep(name.empty() ? std::string("+") : Upper(name.substr(0, 1).c_str())), UI_FACE_WIDE, Fs(32), 0.0f,
+       look.fHover > 0.3f ? kScInkHi : kScInkNav);
   Close();
 }
 
@@ -561,7 +654,12 @@ void NavBar(void)
 // tab 355 by 50 under the bar's right end. Both open the profile (Y).
 void Profile(void)
 {
+  const PadLeave leave;  // the View button opens it
   const std::string name = ProfileCurrent();
+  if (FullMenus()) {
+    ProfileSmall(name);
+    return;
+  }
   {
     static float fHover;
     const Clay_ElementId id = Id("cardtab");
@@ -578,7 +676,10 @@ void Profile(void)
     static UiCustom tab = {0.0f, DrawCardTab, NULL};
     t.d.custom.customData = &tab;
     Open(t);
-    Text(PortText("PROFILE"), UI_FACE_TEXT, Fs(16), 0.06f, kScInkOff);
+    if (PadShown() && g_nScreen != SCREEN_SKIRMISH && PadFront() == 0)
+      PadIcon(PAD_SELECT, 25);
+    else
+      Text(PortText("PROFILE"), UI_FACE_TEXT, Fs(16), 0.06f, kScInkOff);
     UiColor c = kScInkLabel;
     c.r += (kScInkHi.r - c.r) * h;
     c.g += (kScInkHi.g - c.g) * h;
@@ -622,6 +723,25 @@ void Profile(void)
 // N still folds them.
 void Taskbar(void)
 {
+  const PadLeave leave;
+  if (FullMenus()) {
+    // a device tells the time itself: the Menu alone, at the end of the foot
+    const FullUnits units;
+    static float s_fHover;
+    static ScDraw s_look;
+    Decl d = Floating("taskmenu", 0, -Sc(12), -Sc(8), 24, CLAY_ATTACH_POINT_RIGHT_BOTTOM, CLAY_ATTACH_POINT_RIGHT_BOTTOM);
+    if (Clicked(d.d.id))
+      g_bMenuOpen = !g_bMenuOpen;
+    const float f = Ease(&s_fHover, Over(d.d.id) || g_bMenuOpen);
+    d.d.layout.sizing.width = Fixed(Sc(88));
+    d.d.layout.sizing.height = Fixed(Sc(72));
+    s_look = ScDraw{f > 0.5f ? kScButtonHi : kScButton, f, 0};
+    static UiCustom s_face = {0.0f, DrawMenuButton, &s_look};
+    d.d.custom.customData = &s_face;
+    Open(d);
+    Close();
+    return;
+  }
   struct Btn {
     const char *pszId;
     float fRight, fWidth;
@@ -667,6 +787,7 @@ void Taskbar(void)
 // True when the blackout was clicked.
 bool ScPanel(const char *pszTitle, float fWidth, float fHeight)
 {
+  PadLayer("drop");
   Decl black = Floating("menublack", 0, 0.0f, 0.0f, 60, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
   black.d.id = Id("menublack");
   black.d.layout.sizing.width = Fixed(static_cast<float>(UiWidth()));
@@ -719,7 +840,7 @@ int ScMenu(const char *pszTitle, const MenuItem *pItems, int nItems, const char 
   back.d.id = Id("menuback");
   back.d.layout.sizing.width = Fixed(Sc(355));
   back.d.layout.sizing.height = Fixed(Sc(62));
-  if (ScButton(back, pszBack, cBack, false))
+  if (ScButton(PadOn(back, PAD_EAST), pszBack, cBack, false))
     nChosen = MENU_BACK;
   Close();
   return nChosen;
@@ -739,31 +860,62 @@ void MenuPanel(void)
     Choose(kDrop[n].pszId);
 }
 
+// The planet behind the home screen: the base game's is that of the game the profile's episode is
+// in, Mar Sara for StarCraft's and Char for Brood War's.
+const char *HomeWorld(void)
+{
+  const PortMod &m = ActiveMod();
+  if (!m.bBuiltIn)
+    return m.world.c_str();
+  return CampaignEpisodeExpansion(CampaignAt()) ? "char" : "marsara";
+}
+
+// The benchmark's set-up, a screen of its own over the planet.
+void BenchFromHome(void)
+{
+  g_bMenuOpen = false;
+  g_nScreen = SCREEN_BENCH;
+  WorldSetView("campaign", false);
+  BenchOpen(false);
+}
+
 void Hero(void)
 {
   const PortMod &m = ActiveMod();
   const bool bCampaign = m.mode == "campaign";
   const bool bBuiltIn = m.bBuiltIn;
+  const bool bExpansion = bBuiltIn && CampaignEpisodeExpansion(CampaignAt());
+  // another profile chosen here may be in the other game
+  static std::string s_world;
+  if (s_world != HomeWorld()) {
+    if (!s_world.empty() && bBuiltIn)
+      WorldSetPlanet(HomeWorld(), false);
+    s_world = HomeWorld();
+  }
   Decl hero;
   hero.d.id = Id("hero");
   hero.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
-  hero.d.layout.sizing.width = Fit(Sc(900));
+  hero.d.layout.sizing.width = Fit(Sc(FullMenus() ? 1300 : 900));  // a device has a third button
   hero.d.floating.attachTo = CLAY_ATTACH_TO_ROOT;
   hero.d.floating.offset.x = Sc(70);
   hero.d.floating.offset.y = Sc(140);
   Open(hero);
-  Text(bBuiltIn ? PortText("THE GAME") : m.mode == "tool" ? PortText("A TOOL") : PortText("ACTIVE MOD"), UI_FACE_TEXT,
-       Fs(18), 0.18f, kScInkLabel);
+  if (!bBuiltIn)
+    Text(m.mode == "tool" ? PortText("A TOOL") : PortText("ACTIVE MOD"), UI_FACE_TEXT, Fs(18), 0.18f, kScInkLabel);
   Decl h2;
   h2.d.layout.padding = Pad(0, 0, Fs(4), Fs(10));
   Open(h2);
-  TextGlow(Keep(Upper(m.name.c_str())), UI_FACE_WIDE, Fs(76), 0.02f, kScInkHi, -1, 1.02f);
+  const std::string name = !bBuiltIn ? m.name : bExpansion ? "Brood War" : "StarCraft";
+  TextGlow(Keep(Upper(name.c_str())), UI_FACE_WIDE, Fs(76), 0.02f, kScInkHi, -1, 1.02f);
   Close();
   Decl p;
   p.d.layout.sizing.width = Fit(Sc(700));
   p.d.layout.padding = Pad(0, 0, 0, Fs(28));
   Open(p);
-  Text(PortText(m.line.c_str()), UI_FACE_TEXT, Fs(20), 0.0f, kScInkTip);
+  Text(!bBuiltIn ? PortText(m.line.c_str())
+       : bExpansion ? PortText("The war goes on after the fall of the Overmind.")
+                    : PortText("Terran, Zerg and Protoss at war in the Koprulu sector."),
+       UI_FACE_TEXT, Fs(20), 0.0f, kScInkTip);
   Close();
   Decl btns;
   btns.d.layout.childGap = Gap(Fs(16));
@@ -775,18 +927,21 @@ void Hero(void)
       break;
     Decl b;
     b.d.id = Id("cta", i);
+    if (i == 1)
+      b.nPad = PAD_NORTH;
     b.d.layout.sizing.width = Fit();
-    b.d.layout.sizing.width.size.minMax.min = Sc(288);
+    b.d.layout.sizing.width.size.minMax.min = Sc(FullMenus() ? 340 : 288);
     b.d.layout.sizing.height = Fixed(Sc(52));
-    if (ScButton(b, i == 0 ? PortText(m.button.c_str()) : PortText("All episodes"), 0, i == 0)) {
+    // {0} the episode's number, "Episode III"
+    const std::string label = i == 1 ? std::string(PortText("All episodes"))
+                              : bBuiltIn ? PortTextF("Continue: {0}", {PortText(CampaignEpisodeNumber(CampaignAt()))})
+                                         : std::string(PortText(m.button.c_str()));
+    if (ScButton(b, Keep(label), 0, i == 0)) {
       if (bCampaign || i == 1) {
+        CampaignContinue(bBuiltIn && i == 0);
         Choose("campaign");
       } else if (m.mode == "bench") {
-        // the benchmark's set-up, a screen of its own over the planet
-        g_bMenuOpen = false;
-        g_nScreen = SCREEN_BENCH;
-        WorldSetView("campaign", false);
-        BenchOpen(false);
+        BenchFromHome();
       } else if (m.mode == "trainer") {
         // the trainer's entry, likewise
         g_bMenuOpen = false;
@@ -825,24 +980,46 @@ void Plate(void)
   wc.d.floating.offset.x = Sc(70);
   wc.d.floating.offset.y = -Sc(50);
   Open(wc);
-  Text(PortText("IN ORBIT OVER"), UI_FACE_TEXT, Fs(16), 0.2f, kScInkOff);
   Decl b;
   b.d.layout.padding = Pad(0, 0, Fs(2), Fs(4));
   Open(b);
   TextGlow(Keep(Upper(about.pszName)), UI_FACE_WIDE, Fs(44), 0.12f, kScInkHi);
   Close();
-  Text(PortText(about.pszArea), UI_FACE_TEXT, Fs(20), 0.04f, kScInkNav);
-  Decl note;
-  note.d.layout.padding = Pad(0, 0, Fs(2), 0);
-  Open(note);
-  Text(PortText(about.pszNote), UI_FACE_TEXT, Fs(18), 0.0f, kScInkTip);
-  Close();
+  Text(PortText(about.pszFact), UI_FACE_TEXT, Fs(20), 0.04f, kScInkNav);
   Close();
 }
 
 // The notifications (front.js 2502-2542, front.css .d-toasts): SC2's toasts, 412 units wide,
 // 15 in from the right and 136 down, under the card, at most three, 5 apart; N shows and hides
-// them.
+// them. They stay NEWS_SECONDS, slide out as they came, and are dismissed, as Clear all does; the
+// time stands still while the pointer is on them or something is over the home screen.
+const float NEWS_SECONDS = 4.0f, NEWS_LEAVE = 0.3f;
+
+static void NewsLeave(void)
+{
+  static float s_fShown;
+  if (g_fEnter >= 0.0f) {  // still sliding in (Enter)
+    s_fShown = 0.0f;
+    return;
+  }
+  const bool bCovered = g_bMenuOpen || g_bSettings || g_bMods || NotesUp() || g_nConfirm != CONFIRM_NONE || ProfileOver();
+  if (s_fShown >= NEWS_SECONDS || (!bCovered && !Over(Id("toasts"))))
+    s_fShown += g_fFrameDt;
+  if (s_fShown < NEWS_SECONDS)
+    return;
+  const float e = UiEaseEven(UiSpan(s_fShown, NEWS_SECONDS, NEWS_LEAVE));
+  const UiMotion m = {1.0f - e, Sc(412 + 15) * e, 0.0f, 1.0f};
+  for (int i = 0; i < NotesToasts(); ++i)
+    if (!NotesToastGone(i))
+      UiMotionSet(Id("note", i).id, m);
+  if (NotesLeft() > 1)
+    UiMotionSet(Id("clearall").id, m);
+  if (s_fShown >= NEWS_SECONDS + NEWS_LEAVE) {
+    s_fShown = 0.0f;
+    NotesDismissAll();
+  }
+}
+
 void News(void)
 {
   if (!g_bNewsOpen)
@@ -928,6 +1105,45 @@ void News(void)
     if (ScMini(c, PortText("Clear all"), 0))
       NotesDismissAll();
   }
+  Close();
+  NewsLeave();
+}
+
+// A device's second screen (port_frontdevice.h): home's six ways in, a hand's width each. While a
+// dialog is up over the menus it only says so.
+void LowHome(void)
+{
+  const LowPane pane("Hyperion");
+  struct Way {
+    const char *pszId, *pszLabel;
+  };
+  static const Way kWays[] = {{"campaign", PT_("Campaign")},       {"skirmish", PT_("Skirmish")},
+                              {"multiplayer", PT_("Multiplayer")}, {"replays", PT_("Replays")}};
+  const float fGap = 14, fTop = 82, w = (LowWidth() - 40 - fGap) / 2, h = (LowHeight() - fTop - 20 - fGap) / 2;
+  for (int i = 0; i < 4; ++i) {
+    Decl at = Floating(NULL, 0, Sc(20 + (i % 2) * (w + fGap)), Sc(fTop + (i / 2) * (h + fGap)), 11,
+                       CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+    Open(at);
+    if (LowTile("lowway", i, w, h, PortText(kWays[i].pszLabel), Enabled(kWays[i].pszId))) {
+      if (g_bMods)
+        ModsClose();
+      NavPick(kWays[i].pszId);
+    }
+    Close();
+  }
+}
+
+void LowSay(const char *psz)
+{
+  const LowPane pane;
+  Decl d = Box("lowsay");
+  d.d.layout.sizing.width = Grow();
+  d.d.layout.sizing.height = Grow();
+  d.d.layout.childAlignment.x = CLAY_ALIGN_X_CENTER;
+  d.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  d.d.layout.padding = Pad(Fs(60), Fs(60), 0, 0);
+  Open(d);
+  Text(psz, UI_FACE_TEXT, Fs(30), 0.0f, kLbInkDesc, -1, 1.35f, true);
   Close();
 }
 

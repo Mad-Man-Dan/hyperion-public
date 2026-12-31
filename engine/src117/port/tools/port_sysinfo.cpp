@@ -548,9 +548,9 @@ std::string Settings(void)
 {
   static const char *const kNames[] = {
       "data", "classic", "remastered", "renderer", "display", "monitor", "monitorIndex", "width", "height", "view",
-      "viewWide", "vsync", "frameRate", "frameTiming", "fullColour", "art", "menus", "menuQuality", "mod", "modsFolder",
+      "viewWide", "vsync", "frameRate", "fullColour", "art", "menus", "menuQuality", "mod", "modsFolder",
       "rules", "gameCores", "workerThreads", "hardwareCursor", "runInBackground", "hdLighting", "effects",
-      "consoleLayout", "consoleSkin", "loopRest", "framesAhead", "zoomMax", "smoothCamera", "discord"};
+      "consoleLayout", "consoleSkin", "loopRest", "zoomMax", "smoothCamera", "discord"};
   std::string s;
   for (const char *pszName : kNames) {
     char sz[512];

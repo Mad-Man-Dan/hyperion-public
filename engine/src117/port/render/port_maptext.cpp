@@ -355,6 +355,9 @@ std::string MapTextUtf8(const char *psz)
   };
   while (p != NULL && *p != 0) {
     if (*p < 0x20) {
+      // a line's end keeps the words on its two sides apart
+      if (*p == '\n' && !s.empty() && s.back() != ' ')
+        s += ' ';
       ++p;
     } else if (*p < 0x80) {
       s += static_cast<char>(*p++);

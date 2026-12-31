@@ -52,6 +52,7 @@
 #include "../platform/port_util.h"  // PortReadFile
 #include "../hud/port_hud.h"
 #include "../hud/port_hudstate.h"
+#include "../hud/port_wiresheet.h"
 #include "../hud/port_hudplay.h"
 #include "../hud/port_hudshape.h"
 #include "../hud/port_hudstats.h"
@@ -63,11 +64,11 @@
 #include "../../gen/globals117.h"  // gpStatUnit
 #include "../../h/Storm.h"  // SFileLoadFile, 1.17's art for an asset's "art"
 #include "../data/port_stormapi.h"  // SFileUnloadFile
+#include "../hud/port_lowdraw.h"  // PortLowPicture
 #include "../../h/grp.h"  // FRAME
 
 namespace {
 
-const double SCREEN = 1080.0;
 const double kPi = 3.14159265358979323846;
 const double PAD = 72.0;  // the room round a run for light and layers that lean out (hudplayer.js)
 const SDL_GPUTextureFormat RGBA8 = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -144,6 +145,7 @@ Pipes g_pipes;
 bool g_bTried;
 bool g_bReady;
 Tex g_white;  // 1 x 1, behind glass with no screen to show
+Tex g_dark;   // the same, behind a lower screen's
 
 // A layer's buffers: its pixels after its effects, its glow and its contact shadow, and the
 // key of what they show.
@@ -173,6 +175,29 @@ std::vector<Run> g_runs;
 std::vector<std::vector<Part>> g_parts;     // per panel
 std::vector<std::vector<int>> g_layerRun;   // per panel and layer: its run, -1 a slot
 std::vector<int> g_order;                   // the panels bottom to top
+
+// The same of a second design played beside the game's, a lower screen's (GpuHudLow), which is put in
+// the place of the above while it is drawn.
+struct Bank {
+  std::map<unsigned long long, LayerCache> layers;
+  const HudDesign *pDesign = NULL;
+  unsigned long long nStructKey = 0;
+  std::vector<Run> runs;
+  std::vector<std::vector<Part>> parts;
+  std::vector<std::vector<int>> layerRun;
+  std::vector<int> order;
+} g_bank;
+bool g_bBank;  // it is in place now
+void BankSwap(void) {
+  g_bBank = !g_bBank;
+  std::swap(g_bank.layers, g_layers);
+  std::swap(g_bank.pDesign, g_pDesign);
+  std::swap(g_bank.nStructKey, g_nStructKey);
+  std::swap(g_bank.runs, g_runs);
+  std::swap(g_bank.parts, g_parts);
+  std::swap(g_bank.layerRun, g_layerRun);
+  std::swap(g_bank.order, g_order);
+}
 Tex g_scratch, g_scratchGlow;
 Tex g_back[7];  // the screen behind glass, as each level of its blur has it
 unsigned int g_nFrame;
@@ -328,13 +353,13 @@ void Set4(float *p, double a, double b, double c, double d) {
 
 // A shape layer's values for the shader, as hudshape.js's draw gives them.
 void ShapeParams(const HudState &s, double w, double h, double px, double margin, const double at[2], double lw,
-                 double time, HudShapeParams *u) {
+                 double lh, double time, HudShapeParams *u) {
   memset(u, 0, sizeof *u);
   Set2(u->uHalf, w / 2, h / 2);
   u->uPx = static_cast<float>(1.0 / px);
   u->uMargin = static_cast<float>(margin);
   Set2(u->uOrigin, at[0], at[1]);
-  Set2(u->uScreen, lw, SCREEN);
+  Set2(u->uScreen, lw, lh);
   u->uTime = static_cast<float>(time);
   for (int i = 0; i < 4; ++i) {
     u->uCorner[i] = static_cast<float>(s.corners[i]);
@@ -881,7 +906,7 @@ void PlatePrims(const HudLayerDef &ld, double w, double h, double px, double mar
 
 // A layer drawn into its buffers.
 void DrawLayer(SDL_GPUCommandBuffer *pCmd, const HudDrawItem &it, const HudLayerDef &ld, LayerCache *c, double px,
-               double lw, double time, SDL_GPUTexture *pBack) {
+               double lw, double lh, double time, SDL_GPUTexture *pBack) {
   const HudState &s = *it.pState;
   const double w = it.box[2], h = it.box[3], margin = it.margin;
   const int nW = static_cast<int>(ceil((w + 2 * margin) * px)), nH = static_cast<int>(ceil((h + 2 * margin) * px));
@@ -890,7 +915,7 @@ void DrawLayer(SDL_GPUCommandBuffer *pCmd, const HudDrawItem &it, const HudLayer
   // its content
   if (ld.kind == HUD_SHAPE) {
     HudShapeParams u;
-    ShapeParams(s, w, h, px, margin, it.screenAt, lw, time, &u);
+    ShapeParams(s, w, h, px, margin, it.screenAt, lw, lh, time, &u);
     Quad(pCmd, g_scratch.p, nW, nH, g_pipes.shape, pBack, g_linear, &u, sizeof u);
   } else if (ld.kind == HUD_IMAGE && DrawImage(pCmd, ld, w, h, px, margin, nW, nH, time)) {
     // drawn into the scratch
@@ -963,7 +988,7 @@ void DrawLayer(SDL_GPUCommandBuffer *pCmd, const HudDrawItem &it, const HudLayer
   c->bShadow = ld.kind == HUD_SHAPE && s.castShadow > 0 && Fit(&c->shadow, nW, nH);
   if (c->bShadow) {
     HudShapeParams u;
-    ShapeParams(s, w, h, px, margin, it.screenAt, lw, time, &u);
+    ShapeParams(s, w, h, px, margin, it.screenAt, lw, lh, time, &u);
     Quad(pCmd, c->shadow.p, nW, nH, g_pipes.shadow, pBack, g_linear, &u, sizeof u);
   }
 }
@@ -971,7 +996,8 @@ void DrawLayer(SDL_GPUCommandBuffer *pCmd, const HudDrawItem &it, const HudLayer
 // The design's runs and parts, and its panels' order.
 void Structure(const HudDesign *pDesign) {
   g_pDesign = pDesign;
-  ImagesFree();
+  if (!g_bBank)
+    ImagesFree();
   for (Run &r : g_runs)
     Free(&r.tex);
   g_runs.clear();
@@ -1072,6 +1098,7 @@ struct SheetPart {
   bool bOk = false;
 };
 std::vector<unsigned char> g_sheet, g_sheetShown;  // RGBA, kSheet square
+unsigned g_nMinimapSerial;
 SheetPart g_shMinimap, g_shPortrait, g_shSelection, g_shCard[9], g_shRes[3], g_shWire[2];
 
 // A source's pixels through the palette onto the sheet at (x, y), at most w x h of them; with
@@ -1178,6 +1205,13 @@ void SheetUpdate(void) {
     w.bOk = PortWireframeCell(anWire[i], &g_sheet[static_cast<size_t>(w.x) * 4], kSheet, 64);
   }
   if (g_sheet != g_sheetShown) {
+    if (g_sheetShown.empty())
+      ++g_nMinimapSerial;
+    for (int r = 0; r < 128 && !g_sheetShown.empty(); ++r)
+      if (memcmp(&g_sheet[static_cast<size_t>(r) * kSheet * 4], &g_sheetShown[static_cast<size_t>(r) * kSheet * 4], 128 * 4) != 0) {
+        ++g_nMinimapSerial;
+        break;
+      }
     UiPictureSet(kSheetSlot, g_sheet.data(), kSheet, kSheet);
     g_sheetShown = g_sheet;
   }
@@ -1560,6 +1594,9 @@ UiColor Rgb(unsigned int nRgb) {
   return UiColor{((nRgb >> 16) & 0xFF) / 255.0f, ((nRgb >> 8) & 0xFF) / 255.0f, (nRgb & 0xFF) / 255.0f, 1.0f};
 }
 
+// The eight ways round a figure, for its dark edge.
+const double kAround[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {0.7, 0.7}, {-0.7, 0.7}, {0.7, -0.7}, {-0.7, -0.7}};
+
 // A status kind's glyph (port_readout.h, PortReadoutGlyph) in a box of z slot units at x, y: the
 // same table the panel's own eight bits walk, here as lines of the kit's.
 void GlyphPrims(const SlotAt &at, int nKind, double x, double y, double z, UiColor c) {
@@ -1778,6 +1815,50 @@ bool GridPrims(const HudDesign *pDesign, const HudLayerDef &ld, const SlotAt &at
   return true;
 }
 
+// A control group's units in its well: up to three kinds, the strongest the largest, each with its
+// count, or in a narrow well the strongest and the group's whole count. False for a well too small
+// for a wireframe.
+bool GroupWell(const HudDesign *pDesign, const SlotAt &at, const PortHudState &st, int g, const double *q, bool bLast) {
+  if (q[2] < 36 || q[3] < 40)
+    return false;
+  const UiColor lcd = Dress(pDesign, "lcd", "#c4f4ff"), figure = Dress(pDesign, "figure", "#f2f8ff");
+  const PortHudKind *pKinds = st.aGroupKinds[g];
+  int n = 1;
+  while (q[2] >= 56 && n < PORT_HUD_GROUP_KINDS && pKinds[n].nCount > 0)
+    ++n;
+  // a figure over its wireframe, with a dark edge
+  auto Figure = [&](const std::string &s, double size, UiColor c, double x, double y, int nAlign) {
+    for (int i = 0; i < 8; ++i)
+      Text(at, UI_FACE_BOLD, size, 0, UiColor{0, 0, 0, 0.5f}, s, x + kAround[i][0] * 1.3, y + kAround[i][1] * 1.3, nAlign);
+    Text(at, UI_FACE_BOLD, size, 0, c, s, x, y, nAlign);
+  };
+  auto Wire = [&](int nType, double x, double y, double w, double h) {
+    const double s = std::min(w, h);
+    const SDL_FRect r = Rect(at, x + (w - s) / 2, y + (h - s) / 2, s, s);
+    PortWireDraw(nType, r.x, r.y, r.w, UiColor{0.24f, 0.83f, 0.24f, 0.95f * at.fAlpha});
+  };
+  if (n == 1) {
+    const int nCount = q[2] >= 56 ? pKinds[0].nCount : st.anGroups[g];
+    Wire(pKinds[0].nType, q[0] + 2, q[1] + 5, q[2] - 4, q[3] - 8);
+    Figure(std::to_string(nCount), 14, figure, q[0] + q[2] - 4, q[1] + q[3] - 9, 2);
+  } else {
+    const double x = q[0] + 3, y = q[1] + 4, w = q[2] - 7, h = q[3] - 8, w0 = w * 0.62, w1 = w - w0, h1 = (h - 1) / 2;
+    Wire(pKinds[0].nType, x, y, w0, h);
+    for (int k = 1; k < n; ++k)
+      Wire(pKinds[k].nType, x + w0 + 1, y + (k - 1) * (h1 + 1), w1, h1);
+    Figure(std::to_string(pKinds[0].nCount), 14, figure, x + w0 - 1, y + h - 7, 2);
+    for (int k = 1; k < n; ++k)
+      Figure(std::to_string(pKinds[k].nCount), 11, figure, x + w + 0.5, y + (k - 1) * (h1 + 1) + h1 - 5, 2);
+  }
+  Figure(std::to_string(g), 13, lcd, q[0] + 4, q[1] + 8.5, 0);
+  if (bLast) {
+    const SDL_FRect r = Rect(at, q[0], q[1], q[2], q[3]), foot = Rect(at, q[0], q[1] + q[3] - 3, q[2], 3);
+    UiRing(r.x, r.y, r.w, r.h, Alpha(lcd, at.fAlpha), 0.0f, static_cast<float>(1.5 * at.k));
+    UiFill(foot.x, foot.y, foot.w, foot.h, Alpha(lcd, at.fAlpha));
+  }
+  return true;
+}
+
 // A slot's content into the UI kit's list.
 void SlotPrims(const HudDesign *pDesign, const HudLayerDef &ld, const SlotAt &at, const PortHudState &st) {
   if (SlotHidden(ld.nSlot))
@@ -1831,7 +1912,7 @@ void SlotPrims(const HudDesign *pDesign, const HudLayerDef &ld, const SlotAt &at
                                     : std::to_string(st.nSupplyUsed) + "/" + std::to_string(st.nSupplyMax);
       const UiColor c = i < 2 ? text : st.nSupplyUsed > st.nSupplyMax ? alert : figure;
       const double x = q[0] + ch * 0.2 + icon + ch * 0.25;
-      double size = 22;  // stepped down until the cell holds it, as the page does
+      double size = ch > 50 ? ch * 0.6 : 22;  // stepped down until the cell holds it, as the page does
       while (size > 11 && x + TextWidth(at, UI_FACE_TEXT, size, 0, fig) > q[0] + q[2])
         size -= 1;
       Text(at, UI_FACE_TEXT, size, 0, c, fig, x, q[1] + ch / 2, 0);
@@ -1869,7 +1950,7 @@ void SlotPrims(const HudDesign *pDesign, const HudLayerDef &ld, const SlotAt &at
     break;
   }
   case HUD_SLOT_GROUPS: {
-    // the ten wells: the key, and the count once the group has units; the last recalled lit
+    // the ten wells: the key, and what is in the group; the last recalled lit
     const std::vector<std::array<double, 4>> places = Places(ld, at, 10);
     for (int i = 0; i < 10 && i < static_cast<int>(places.size()); ++i) {
       const std::array<double, 4> &q = places[i];
@@ -1879,6 +1960,8 @@ void SlotPrims(const HudDesign *pDesign, const HudLayerDef &ld, const SlotAt &at
         const SDL_FRect r = Rect(at, q[0], q[1], q[2], q[3]);
         UiFill(r.x, r.y, r.w, r.h, Alpha(lcd, 0.16f * at.fAlpha));
       }
+      if (bHas && GroupWell(pDesign, at, st, g, q.data(), bLast))
+        continue;
       const double size = bHas ? (bMech ? 13 : 15) : (bMech ? 17 : 19);
       Text(at, UI_FACE_BOLD, size, 0, bHas ? lcd : lcdOff, std::to_string(g), q[0] + q[2] / 2,
            q[1] + q[3] * (bHas ? 0.34 : 0.5), 1);
@@ -1956,6 +2039,54 @@ void SlotPrims(const HudDesign *pDesign, const HudLayerDef &ld, const SlotAt &at
   }
 }
 
+// The last stage of a design's draw: the runs and the slots on the target, panel by panel,
+// from the runs' textures and the slots' list as staged (GpuUiStage).
+void Compose(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pTarget, bool bSwap, Uint32 nWidth, Uint32 nHeight,
+             const Mat &K, double px, const std::vector<HudPanelFrame> &panels,
+             const std::vector<std::vector<std::array<int, 2>>> &slotPart, bool bSlots) {
+  SDL_GPUColorTargetInfo target;
+  SDL_zero(target);
+  target.texture = pTarget;
+  target.load_op = SDL_GPU_LOADOP_LOAD;
+  target.store_op = SDL_GPU_STOREOP_STORE;
+  SDL_GPURenderPass *pPass = SDL_BeginGPURenderPass(pCmd, &target, 1, NULL);
+  for (int p : g_order) {
+    const HudPanelFrame &pf = panels[p];
+    if (!pf.bVisible)
+      continue;
+    const Mat P(pf.m);
+    for (const Part &part : g_parts[p]) {
+      if (part.nRun < 0) {
+        if (bSlots)
+          GpuUiDrawPart(pCmd, pPass, nWidth, nHeight, slotPart[p][part.nLayer][0], slotPart[p][part.nLayer][1], bSwap);
+        continue;
+      }
+      const Run &run = g_runs[part.nRun];
+      if (run.tex.p == NULL)
+        continue;
+      const Mat m = K * P * Mat(run.tex.w / px, 0, 0, run.tex.h / px, -PAD, -PAD);
+      SDL_BindGPUGraphicsPipeline(pPass, run.bAdd ? (bSwap ? g_pipes.addSwap : g_pipes.add)
+                                                  : (bSwap ? g_pipes.overSwap : g_pipes.over));
+      Place(pCmd, pPass, run.tex.p, m, static_cast<int>(nWidth), static_cast<int>(nHeight), pf.opacity);
+    }
+  }
+  SDL_EndGPURenderPass(pPass);
+}
+
+// What the game's HUD put on the window last (Draw with bHits), for the frame shown again
+// while the game's frame runs on the tick thread (GpuFrameIsAgain): the last stage is drawn
+// again from this, and the design is neither stepped nor asked what it shows, which reads
+// the game. It names the runs by their place in g_runs, so a design structured again drops it.
+struct {
+  bool bOk = false;
+  Uint32 nWidth = 0, nHeight = 0;
+  Mat K;
+  double px = 1.0;
+  std::vector<HudPanelFrame> panels;
+  std::vector<std::vector<std::array<int, 2>>> slotPart;
+  std::vector<UiPrim> slotPrims;
+} g_kept;
+
 // The design pPlayer plays, drawn into pTarget, nWidth x nHeight: the swapchain (bSwap), else a
 // texture of RGBA8 (Settings' HUD tab's picture); the screen is box. st is what its slots show,
 // nKey the design's loads, so its structure is made again when they change, and bHits keeps the
@@ -1967,6 +2098,8 @@ void Draw(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pTarget, bool bSwap, Uint3
   const HudDesign *pDesign = pPlayer->Design();
   if (pDesign != g_pDesign || nKey != g_nStructKey) {
     g_nStructKey = nKey;
+    if (!g_bBank)
+      g_kept.bOk = false;
     Structure(pDesign);
   }
   ++g_nFrame;
@@ -1981,7 +2114,7 @@ void Draw(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pTarget, bool bSwap, Uint3
   }
   const std::vector<HudDrawItem> &items = pPlayer->Frame(env);
   const std::vector<HudPanelFrame> &panels = pPlayer->PanelFrames();
-  const double k = box.h / SCREEN;     // the window's pixels a unit
+  const double k = box.h / pPlayer->LH();  // the window's pixels a unit
   const double px = std::min(3.0, k);  // a layer's buffer's
   const double lw = pPlayer->LW();
   const double time = pPlayer->Clock() / 1000.0;
@@ -2032,7 +2165,7 @@ void Draw(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pTarget, bool bSwap, Uint3
     PortHudReadoutRoom(&nRoomW, &nRoomH);
     PortReadoutRoomSet(nRoomW, nRoomH);
   }
-  SDL_GPUTexture *pBack = g_white.p;
+  SDL_GPUTexture *pBack = g_bBank ? g_dark.p : g_white.p;
   if (pDesign->bGlass && drawFrame) {
     SDL_GPUTexture *p = Backdrop(pCmd, static_cast<int>(box.w), static_cast<int>(box.h), pDesign->nGlassPasses, drawFrame);
     if (p != NULL)
@@ -2074,7 +2207,7 @@ void Draw(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pTarget, bool bSwap, Uint3
     LayerCache &c = g_layers[id];
     c.bSeen = true;
     if (c.key != key || c.img.p == NULL) {
-      DrawLayer(pCmd, it, ld, &c, px, lw, time, pBack);
+      DrawLayer(pCmd, it, ld, &c, px, lw, pPlayer->LH(), time, pBack);
       c.key = key;
     }
     itemKey[i] = id;
@@ -2183,34 +2316,18 @@ void Draw(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pTarget, bool bSwap, Uint3
     slotPrims.assign(pPrims, pPrims + n);
   }
   const bool bSlots = GpuUiStage(pCmd, slotPrims.data(), static_cast<int>(slotPrims.size()), bSwap);
-  // the runs and the slots on the screen, panel by panel
-  SDL_GPUColorTargetInfo target;
-  SDL_zero(target);
-  target.texture = pTarget;
-  target.load_op = SDL_GPU_LOADOP_LOAD;
-  target.store_op = SDL_GPU_STOREOP_STORE;
-  SDL_GPURenderPass *pPass = SDL_BeginGPURenderPass(pCmd, &target, 1, NULL);
-  for (int p : g_order) {
-    const HudPanelFrame &pf = panels[p];
-    if (!pf.bVisible)
-      continue;
-    const Mat P(pf.m);
-    for (const Part &part : g_parts[p]) {
-      if (part.nRun < 0) {
-        if (bSlots)
-          GpuUiDrawPart(pCmd, pPass, nWidth, nHeight, slotPart[p][part.nLayer][0], slotPart[p][part.nLayer][1], bSwap);
-        continue;
-      }
-      const Run &run = g_runs[part.nRun];
-      if (run.tex.p == NULL)
-        continue;
-      const Mat m = K * P * Mat(run.tex.w / px, 0, 0, run.tex.h / px, -PAD, -PAD);
-      SDL_BindGPUGraphicsPipeline(pPass, run.bAdd ? (bSwap ? g_pipes.addSwap : g_pipes.add)
-                                                  : (bSwap ? g_pipes.overSwap : g_pipes.over));
-      Place(pCmd, pPass, run.tex.p, m, static_cast<int>(nWidth), static_cast<int>(nHeight), pf.opacity);
-    }
+  Compose(pCmd, pTarget, bSwap, nWidth, nHeight, K, px, panels, slotPart, bSlots);
+  // the game's HUD on the window: its last stage kept, for the frame shown again
+  if (bHits && bSwap) {
+    g_kept.bOk = true;
+    g_kept.nWidth = nWidth;
+    g_kept.nHeight = nHeight;
+    g_kept.K = K;
+    g_kept.px = px;
+    g_kept.panels = panels;
+    g_kept.slotPart = slotPart;
+    g_kept.slotPrims = slotPrims;
   }
-  SDL_EndGPURenderPass(pPass);
 }
 
 // Settings' HUD tab's map picture, on the GPU while the tab shows it (GpuHudPreview).
@@ -2221,10 +2338,23 @@ unsigned long long g_nPreviewMapKey;
 
 void GpuHudDraw(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pSwap, Uint32 nWidth, Uint32 nHeight, const SDL_FRect &box,
                 const std::function<void(SDL_GPUTexture *, int, int)> &drawFrame) {
+  if (GpuFrameIsAgain()) {
+    // the frame shown again while the game's frame runs: the design's last stage as it was
+    if (g_kept.bOk && g_kept.nWidth == nWidth && g_kept.nHeight == nHeight && Init()) {
+      const bool bSlots = GpuUiStage(pCmd, g_kept.slotPrims.data(), static_cast<int>(g_kept.slotPrims.size()), true);
+      Compose(pCmd, pSwap, true, nWidth, nHeight, g_kept.K, g_kept.px, g_kept.panels, g_kept.slotPart, bSlots);
+    }
+    return;
+  }
+  g_kept.bOk = false;
   if (box.w < 1.0f || box.h < 1.0f)
     return;
   const HudEnv *pEnv = NULL;
   HudPlayer *pPlayer = PortHudFrameBegin(static_cast<int>(box.w), static_cast<int>(box.h), &pEnv);
+  // the shaders are made while the design waits to come in, under a match's black: on a phone it
+  // takes a third of a second, which would stop the picture just before the countdown
+  if (pPlayer == NULL && PortConsoleHudOn())
+    Init();
   if (pPlayer == NULL || !Init()) {
     // no design over the console: a mod's readout has the panel's own room, not the room a
     // design was giving it before the player went back to the classic console
@@ -2279,7 +2409,42 @@ void GpuHudPreview(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pTarget, Uint32 n
   g_pHiddenNow = NULL;
 }
 
+void PortHudMinimap(float x, float y, float fSide) {
+  if (!g_shMinimap.bOk)
+    return;
+  double fit[4];
+  HudFit(g_shMinimap.w, g_shMinimap.h, x, y, fSide, fSide, fit);
+  UiPicturePart(static_cast<float>(fit[0]), static_cast<float>(fit[1]), static_cast<float>(fit[2]), static_cast<float>(fit[3]),
+                kSheetSlot, static_cast<float>(g_shMinimap.x), static_cast<float>(g_shMinimap.y),
+                static_cast<float>(g_shMinimap.x + g_shMinimap.w), static_cast<float>(g_shMinimap.y + g_shMinimap.h),
+                UiColor{1, 1, 1, 1}, true);
+}
+
+unsigned int PortHudMinimapSerial(void) { return g_nMinimapSerial; }
+
+void GpuHudLow(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pTarget, Uint32 nWidth, Uint32 nHeight, const PortLowPicture &p) {
+  if (!Init())
+    return;
+  if (g_dark.p == NULL && Fit(&g_dark, 1, 1)) {
+    SDL_GPUColorTargetInfo t;
+    SDL_zero(t);
+    t.texture = g_dark.p;
+    t.load_op = SDL_GPU_LOADOP_CLEAR;
+    t.clear_color = SDL_FColor{0.01f, 0.015f, 0.022f, 1.0f};
+    t.store_op = SDL_GPU_STOREOP_STORE;
+    SDL_EndGPURenderPass(SDL_BeginGPURenderPass(pCmd, &t, 1, NULL));
+  }
+  static const std::vector<bool> s_none;
+  const SDL_FRect box = {p.x, p.y, p.w, p.h};
+  g_pHiddenNow = &s_none;
+  BankSwap();
+  Draw(pCmd, pTarget, false, nWidth, nHeight, box, p.pPlayer, *p.pEnv, *p.pState, (2ull << 40) | p.nKey, false, nullptr);
+  BankSwap();
+  g_pHiddenNow = NULL;
+}
+
 void GpuHudRelease(void) {
+  g_kept.bOk = false;
   SDL_GPUGraphicsPipeline **const apPipes[] = {&g_pipes.shape, &g_pipes.shadow, &g_pipes.fx, &g_pipes.blur,
                                                &g_pipes.down, &g_pipes.up, &g_pipes.over, &g_pipes.add,
                                                &g_pipes.atop, &g_pipes.overSwap, &g_pipes.addSwap};
@@ -2297,6 +2462,15 @@ void GpuHudRelease(void) {
     Free(&e.second.shadow);
   }
   g_layers.clear();
+  for (Run &r : g_bank.runs)
+    Free(&r.tex);
+  for (auto &e : g_bank.layers) {
+    Free(&e.second.img);
+    Free(&e.second.glow);
+    Free(&e.second.shadow);
+  }
+  g_bank = Bank();
+  Free(&g_dark);
   for (Tex &t : g_back)
     Free(&t);
   Free(&g_scratch);

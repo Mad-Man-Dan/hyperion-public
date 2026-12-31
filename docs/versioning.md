@@ -46,7 +46,7 @@ An entry is a release or an announcement:
 | `line` | the notification's one line, 110 characters at most; the summary when absent |
 | `media` | what plays in the entry's frame, in turn (below) |
 | `new`, `improved`, `changed`, `fixed` | the release's items, each `{"title", "text"}`; shown as New features, Improvements, Changes and Bug fixes, and left out when empty |
-| `body` | an announcement's paragraphs |
+| `body` | an announcement's paragraphs, or a release's opening words, shown before its items and at the top of its GitHub release |
 
 Media, in a 16:9 frame under the summary, shown only when an entry has some:
 

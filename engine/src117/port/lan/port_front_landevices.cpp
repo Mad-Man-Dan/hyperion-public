@@ -355,7 +355,7 @@ void DeviceCard(const PortJson &d, bool bPane)
     Decl c = Box("lncardclose");
     c.d.layout.sizing.height = Fixed(Sc(36));
     c.d.layout.sizing.width = Fixed(Sc(120));
-    if (ScMini(c, PortText("Close"), 'C') || bOut)
+    if (ScMini(PadOn(c, PAD_EAST), PortText("Close"), 'C') || bOut)
       g_nDeviceOpen = 0;
   }
   Close();
@@ -507,7 +507,6 @@ void DevicesTab(float x, float y, float w, float h, float px, float pw)
   body.d.layout.padding = Pad(Fs(16), Fs(16), Fs(8), Fs(8));
   body.d.layout.childGap = Gap(Fs(4));
   body.d.clip.vertical = true;
-  const bool bOverBody = Over(body.d.id);
   Open(body);
   if (list.empty())
     Fine(all.empty()          ? PortText("Nobody has joined yet. The Room tab\xe2\x80\x99s join card says how.")
@@ -515,7 +514,7 @@ void DevicesTab(float x, float y, float w, float h, float px, float pw)
                               : PortText("Nobody matches. Clear the search to see everyone."),
          kLbInkDesc, 16);
   const int nFit = SDL_max(1, static_cast<int>((h - 230) / 62));
-  g_nFirst += WheelRows(bOverBody, 1);  // its rows are tall
+  g_nFirst += WheelRows(body.d.id, 1);  // its rows are tall
   // the selection stays in view
   const int nSelAt = static_cast<int>(std::find(g_shown.begin(), g_shown.end(), g_nSel) - g_shown.begin());
   if (nSelAt < static_cast<int>(g_shown.size())) {

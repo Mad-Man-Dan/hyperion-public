@@ -1,6 +1,7 @@
 // port_vision.cpp -- vision, detection and parasite for the slots past 7
 // (playervision.h). The tile sets are sized for the largest map and made on the
 // first game that has such slots; the sprite and unit sets follow 1.17's tables.
+#include "../../h/mask.h"  // MaskStampHxBeforeRead
 #include <windows.h>
 #include <limits.h>
 #include <stdio.h>
@@ -158,21 +159,33 @@ void VisionHxReveal(bool bExplored) {
   }
 }
 
+PlayerSet *VisionHxHiddenRaw() {
+  return g_hxPlayers ? g_pHidden : NULL;
+}
+
+PlayerSet *VisionHxUnexploredRaw() {
+  return g_hxPlayers ? g_pUnexplored : NULL;
+}
+
 PlayerSet *VisionHxHidden() {
+  MaskStampHxBeforeRead();  // a caller with the whole mask (mask.cpp's own stamps make none)
   return g_hxPlayers ? g_pHidden : NULL;
 }
 
 PlayerSet *VisionHxUnexplored() {
+  MaskStampHxBeforeRead();
   return g_hxPlayers ? g_pUnexplored : NULL;
 }
 
 bool VisionHxTileSeen(int nTile, int nSlot) {
+  MaskStampHxBeforeRead();
   if (nSlot < PLAYER_LOBBY_117)
     return (gpSquareMap[nTile] & (1u << nSlot)) == 0;
   return g_hxPlayers && g_pHidden != NULL && !g_pHidden[nTile].Has(nSlot);
 }
 
 bool VisionHxTileExplored(int nTile, int nSlot) {
+  MaskStampHxBeforeRead();
   if (nSlot < PLAYER_LOBBY_117)
     return (gpSquareMap[nTile] & (1u << (nSlot + 8))) == 0;
   return g_hxPlayers && g_pUnexplored != NULL && !g_pUnexplored[nTile].Has(nSlot);
@@ -201,6 +214,7 @@ PlayerSet VisionHxSprite(const CSprite *pSprite) {
 }
 
 PlayerSet VisionHxRect(int nX, int nY, int nW, int nH, bool bExplored) {
+  MaskStampHxBeforeRead();
   const PlayerSet *p = bExplored ? g_pUnexplored : g_pHidden;
   if (!g_hxPlayers || p == NULL)
     return PlayerSet::None();
@@ -290,6 +304,45 @@ void VisionHxCircleNote(const CUnit *pUnit, const point16_t *pSizes) {
   g_aheadRects.push_back(r);
 }
 
+void VisionHxCirclesOwed(const CUnit *const *ppUnits, int nUnits, const point16_t *pSizes, unsigned char *pbOwed) {
+  MaskStampHxBeforeRead();  // here, so that the threads' reads find nothing put off
+  const bool bSets = g_hxPlayers != 0;
+  const PlayerSet qHighSlots = PlayerSetHigh();
+  const int kOwedPart = 1024;
+  PortWorkersFor((nUnits + kOwedPart - 1) / kOwedPart, [=](int k) {
+    const int nEnd = nUnits < (k + 1) * kOwedPart ? nUnits : (k + 1) * kOwedPart;
+    for (int i = k * kOwedPart; i < nEnd; ++i) {
+      const CUnit *pUnit = ppUnits[i];
+      const CSprite *pSprite = pUnit->pSprite;
+      unsigned char bOwed = (pUnit->dwFlags & 0x300) ? 2 : 0;
+      if (pSprite == NULL) {
+        pbOwed[i] = bOwed | 1;
+        continue;
+      }
+      const int nSprite = SpriteIndex(pSprite);
+      bool bStep = nSprite < 0;
+      int x, y, w, h;
+      if (bStep || (pSprite->flags.b & 0x20)) {
+        // a hidden sprite keeps what it holds
+      } else if (!VisionTileRect(PosS(pSprite->wPosX), PosS(pSprite->wPosY), pSizes[pUnit->wType].x,
+                                 pSizes[pUnit->wType].y, gwMapWidth, gwMapHeight, &x, &y, &w, &h)) {
+        bStep = pSprite->bVisibilityFlags != 0;
+      } else if (static_cast<BYTE>(tiles_seen_mask(x, y, w, h)) != pSprite->bVisibilityFlags) {
+        bStep = true;
+      } else if (bSets) {
+        bStep = (VisionHxRect(x, y, w, h, false) & qHighSlots) != g_spriteSeen[nSprite];
+      }
+      const CUnit *pTurret = pUnit->subunit;
+      if (!bStep && pTurret != NULL && !(pTurret->pSprite->flags.b & 0x20)) {
+        const int nTurret = SpriteIndex(pTurret->pSprite);
+        bStep = nTurret < 0 || pTurret->pSprite->bVisibilityFlags != pSprite->bVisibilityFlags ||
+                g_spriteSeen[nTurret] != g_spriteSeen[nSprite];
+      }
+      pbOwed[i] = bOwed | (bStep ? 1 : 0);
+    }
+  });
+}
+
 void VisionHxCirclesBegin() {
   g_bAheadOpen = false;
   // Fewer units read in place unless checked: waking the pool costs about 80 us a frame, repaid
@@ -334,7 +387,10 @@ void VisionHxCirclesBegin() {
       a.dwStamp.store(dwStamp, std::memory_order_release);
     }
   };
-  g_pAheadBatch = PortWorkersPost(nParts, g_aheadFn);
+  // all read before the walk: a unit takes the walk about 60 ns, less than the pool takes to
+  // reach the parts, which beside the walk read only about one unit in thirty
+  PortWorkersJoin(PortWorkersPost(nParts, g_aheadFn));
+  g_pAheadBatch = NULL;
   g_bAheadOpen = true;
 }
 
@@ -413,10 +469,12 @@ void ViewHxReset(bool bPlayback) {
 }
 
 bool ViewHxTileSeen(int nTile) {
+  MaskStampHxBeforeRead();
   return g_viewHigh.Any() && g_pHidden != NULL && (~g_pHidden[nTile] & g_viewHigh).Any();
 }
 
 bool ViewHxTileExplored(int nTile) {
+  MaskStampHxBeforeRead();
   return g_viewHigh.Any() && g_pUnexplored != NULL && (~g_pUnexplored[nTile] & g_viewHigh).Any();
 }
 
@@ -439,6 +497,35 @@ bool ViewHxSpriteSeen(const CSprite *pSprite) {
   return bSeen;
 }
 
+// In a game of 64 the armies of the players gone stood by the thousand on the minimap and not
+// on the map, shown only where a player left passed by.
+static std::vector<unsigned char> g_viewGiven;  // by sprite
+static std::vector<int> g_viewGivenMarked;
+
+bool ViewGivenMark(void) {
+  for (int i : g_viewGivenMarked)
+    g_viewGiven[i] = 0;
+  g_viewGivenMarked.clear();
+  if (g_viewGiven.size() < static_cast<size_t>(g_pools.sprites))
+    g_viewGiven.resize(g_pools.sprites, 0);
+  for (const CUnit *pUnit = CUnit::GetPlayerUnitList(11); pUnit != NULL; pUnit = pUnit->pPlayerUnitNext) {
+    const CSprite *apSprites[2] = {pUnit->pSprite, pUnit->subunit != NULL ? pUnit->subunit->pSprite : NULL};
+    for (const CSprite *pSprite : apSprites) {
+      const int i = pSprite != NULL ? SpriteIndex(pSprite) : -1;
+      if (i >= 0 && static_cast<size_t>(i) < g_viewGiven.size() && g_viewGiven[i] == 0) {
+        g_viewGiven[i] = 1;
+        g_viewGivenMarked.push_back(i);
+      }
+    }
+  }
+  return !g_viewGivenMarked.empty();
+}
+
+bool ViewGiven(const CSprite *pSprite) {
+  const int i = SpriteIndex(pSprite);
+  return i >= 0 && static_cast<size_t>(i) < g_viewGiven.size() && g_viewGiven[i] != 0;
+}
+
 bool ViewHxDetected(const CUnit *pUnit) {
   return g_viewHigh.Any() && (UnitDetection(pUnit) & g_viewHigh).Any();
 }
@@ -456,6 +543,12 @@ bool SpriteSeenBy(const CSprite *pSprite, int nSlot) {
   if (nSlot < PLAYER_LOBBY_117)
     return (pSprite->bVisibilityFlags & (1u << nSlot)) != 0;
   return g_hxPlayers && VisionHxSprite(pSprite).Has(nSlot);
+}
+
+PlayerSet SpriteSeenSet(const CSprite *pSprite) {
+  PlayerSet q = g_hxPlayers ? VisionHxSprite(pSprite) : PlayerSet::None();
+  q = q & ~PlayerSetLow();
+  return q | PlayerSet::FromBits(pSprite->bVisibilityFlags);
 }
 
 PlayerSet VisionHxParasite(const CUnit *pUnit) {

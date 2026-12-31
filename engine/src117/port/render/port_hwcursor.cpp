@@ -15,7 +15,10 @@
 #include "port_overlay.h"
 #include "port_present.h"  // PortPresentPaletteRGB
 #include "port_view.h"     // g_portView
+#include "../gameplay/port_touch.h"  // PortTouchOn
+#include "../loop/port_tick.h"  // PortTickShows
 #include "../front/port_ui.h"
+#include "../platform/port_winmsg.h"  // WinMsgMouseLast
 #include "../../gen/globals117.h"  // gCursorPos_g
 
 // cur.cpp's animation record and its frame counter, bound by name (abs_globals.py): the record's
@@ -221,12 +224,23 @@ namespace {
 
 const int kCursorSlot = 35;  // its picture's slot (port_ui.h)
 bool g_bAbove;               // drawn above, as last shown
+// The cursor as the overlay last drew it, for a frame shown again while the game's frame runs
+// (PortCursorAgain): its primitive in the overlay's list, where a game pixel is in the window,
+// the frame's offsets, and the mouse messages there had been.
+struct {
+  bool bOk;
+  int nPrim;
+  float fX, fY, k;
+  int nOffX, nOffY;
+  unsigned int nSerial;
+} g_drawn;
 FRAME g_aboveFrame;          // the frame in the slot, and its colours
 unsigned char g_aboveRgb[768];
 int g_nAboveW, g_nAboveH;
 
 bool AboveShown(void)
 {
+  g_drawn.bOk = false;  // until this build draws it (AboveDraw)
   const bool bAbove = PortCursorAbove();
   if (bAbove != g_bAbove) {
     g_bAbove = bAbove;
@@ -242,7 +256,7 @@ bool AboveDraw(int nWidth, int nHeight, float fX, float fY, float fW, float fH)
   (void)fH;
   const WORD *const pAnim = sgpCurAnim_g;
   if (pAnim == NULL || *pAnim == 0 || !_img_list[0].bInUse || g_portView.nWidth <= 0 ||
-      PortOverlayHas(PORT_OVERLAY_HIDES_CURSOR))
+      PortOverlayHas(PORT_OVERLAY_HIDES_CURSOR) || PortTouchOn())
     return false;
   const FRAME &f = reinterpret_cast<const FRAME *>(reinterpret_cast<const char *>(pAnim) + 6)[sgdwCurFrame_g % *pAnim];
   unsigned char rgb[768];
@@ -273,7 +287,22 @@ bool AboveDraw(int nWidth, int nHeight, float fX, float fY, float fW, float fH)
   const float k = fW / static_cast<float>(g_portView.nWidth);
   const float x = fX + static_cast<float>(gCursorPos_g[0] - kHotOffset + f.bOffsetX) * k;
   const float y = fY + static_cast<float>(gCursorPos_g[1] - kHotOffset + f._unmapped_01) * k;
+  int nBefore = 0, nAfter = 0;
+  UiPrims(&nBefore);
   UiPicture(x, y, g_nAboveW * k, g_nAboveH * k, kCursorSlot, UiColor{1.0f, 1.0f, 1.0f, 1.0f}, 0.0f, true);
+  UiPrims(&nAfter);
+  if (nAfter == nBefore + 1) {
+    int nUnusedX, nUnusedY;
+    UINT_PTR wUnused;
+    g_drawn.bOk = true;
+    g_drawn.nPrim = nBefore;
+    g_drawn.fX = fX;
+    g_drawn.fY = fY;
+    g_drawn.k = k;
+    g_drawn.nOffX = f.bOffsetX;
+    g_drawn.nOffY = f._unmapped_01;
+    g_drawn.nSerial = WinMsgMouseLast(&nUnusedX, &nUnusedY, &wUnused);
+  }
   return true;
 }
 
@@ -286,9 +315,29 @@ PORT_OVERLAY_LAYER(kCursorLayer);
 bool PortCursorAbove(void)
 {
   // over a HUD design, and over a layer whose panels are the console's (an add-on's); and
-  // under a layer that hides it, where the frame drawn above is none
-  return (PortConsoleHudOn() || PortOverlayHas(PORT_OVERLAY_CONSOLE | PORT_OVERLAY_HIDES_CURSOR)) && !g_bShown &&
-         gwGameMode == 3;
+  // under a layer that hides it, where the frame drawn above is none; and wherever frames are
+  // shown again while the game's frame runs, so that the cursor can move in them
+  return (PortConsoleHudOn() || PortOverlayHas(PORT_OVERLAY_CONSOLE | PORT_OVERLAY_HIDES_CURSOR) || PortTickShows() ||
+          PortTouchOn()) &&
+         !g_bShown && gwGameMode == 3;
+}
+
+void PortCursorAgain(UiPrim *pPrims, int nPrims)
+{
+  if (!g_drawn.bOk || g_drawn.nPrim >= nPrims)
+    return;
+  // a mouse message taken in since the cursor was drawn says where it will be
+  int nX, nY;
+  const unsigned int nSerial = PortCursorLive(&nX, &nY);
+  if (nSerial == 0 || nSerial == g_drawn.nSerial)
+    return;
+  const float x = g_drawn.fX + static_cast<float>(nX - kHotOffset + g_drawn.nOffX) * g_drawn.k;
+  const float y = g_drawn.fY + static_cast<float>(nY - kHotOffset + g_drawn.nOffY) * g_drawn.k;
+  UiPrim &prim = pPrims[g_drawn.nPrim];
+  if (prim.rect[0] != x || prim.rect[1] != y)
+    PortTickCount(PORT_TICK_CURSOR);
+  prim.rect[0] = x;
+  prim.rect[1] = y;
 }
 
 void PortHwCursorFree(void)

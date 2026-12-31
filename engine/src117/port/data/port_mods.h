@@ -1,5 +1,5 @@
 // port_mods.h -- the mods Hyperion knows:
-// StarCraft and Brood War, built in, then each folder under mods\ in the player data
+// the base game (StarCraft and Brood War), built in, then each folder under mods\ in the player data
 // folder that holds a mod.json. One is active at a time, kept in the settings file
 // ("hyperion", "mod", its id); the front end's Mods screen chooses it and its home screen
 // starts what the mod offers.
@@ -30,7 +30,8 @@ struct PortMod {
   std::string modeBlock;          // a mode mod's "mode" block as JSON text, "" for none
   std::vector<PortModDependency> depends;  // the mods whose data loads before its own
   bool bBuiltIn = false;
-  bool bExpansion = false;        // a built-in game: Brood War rather than StarCraft
+  bool bOwnMode = false;          // one of Hyperion's own game types, from modes\: no mod to a player
+  bool bExpansion = false;        // it is played on Brood War where a game does not choose
   bool bChannel = false;          // a tool mod: the live channel opens while it is active (port_control.h)
   // What the home screen's main button starts: "campaign" for the built-in games, or a
   // mode of the mod's own ("canvas"), with the button's label and the mode's values.
@@ -39,8 +40,9 @@ struct PortMod {
   std::string tileset;
 };
 
-// Every mod, the built-in ones first, then the installed ones in their folders' order.
-// Read on first use; PortModsRescan reads mods\ again.
+// Every mod, the built-in ones first, then the installed ones in their folders' order, then
+// Hyperion's own game types (bOwnMode), which the Mods screen leaves out. Read on first use;
+// PortModsRescan reads mods\ and modes\ again.
 const std::vector<PortMod> &PortMods(void);
 void PortModsRescan(void);
 
@@ -57,6 +59,9 @@ void PortModAllowChannel(int i);
 
 // The folder installed mods are read from, ending in a backslash.
 std::string PortModsFolder(void);
+// The folder Hyperion's own game types are read from, ending in a backslash: modes\ in the data
+// folder, or HYPERION_MODES, which a LAN room's own Hyperions are given.
+std::string PortModesFolder(void);
 // The folders in it that were left out, each with why (--mod-check).
 const std::vector<std::string> &PortModsSkipped(void);
 

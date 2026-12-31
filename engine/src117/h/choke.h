@@ -26,6 +26,10 @@ struct TAreaFixup {
   // a 64-byte table). void -- the one caller discards EAX.
   static void CreateNodes(WORD wArea);
 };
+
+// Hyperion: true from a CreateNodes until realize_fixups, while regions are out of their
+// neighbours' path lists and the region search's answers are not the map's own.
+extern bool g_bAreaFixupsOpen;
 OC_X86_LAYOUT(offsetof(TAreaFixup, wArea) == 0x08, "TAreaFixup::wArea");
 OC_X86_LAYOUT(offsetof(TAreaFixup, awPaths) == 0x0A, "TAreaFixup::awPaths");
 OC_X86_LAYOUT(sizeof(TAreaFixup) == 0x0C, "CreateNodes: lea eax, [esi*2+0Ch]");

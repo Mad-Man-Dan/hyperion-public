@@ -1230,7 +1230,9 @@ are three pages at 16:9 and two at 21:9 and 32:9.
 
 **`places` on the groups slot** gives each of the ten groups its own box, in the order 1 to 9
 then 0, `[x, y, w, h]` in the slot's units, as the card's `places` do. The game draws in each
-the group's number, its count and its first unit's icon, and marks the group last recalled.
+the group's number and its units, and marks the group last recalled: in a box at least 56 by 40 up
+to three kinds' wireframes with their counts, the strongest the largest; in one 36 to 56 wide the
+strongest's, with the group's count; in a smaller one its count and its first unit's icon.
 Without `places` the groups lay out as a row, as before. Keys: a number recalls its group (twice
 quickly centres the camera on it), Ctrl with a number sets it, Shift adds to it.
 
@@ -1328,6 +1330,9 @@ The names, all read-only, all things the player can see:
 | `selection.subgroup`, `selection.subgroups` | the active subgroup's unit name, and how many unit types are selected |
 | `group.0.count` to `group.9.count` | the units in each control group |
 | `group.last` | the group last recalled, 0 to 9, or -1 |
+| `low.page` | the page that is up on a device's second screen, a number from 0 |
+| `low.map` | with a second screen in use, whether the page there leaves the map out |
+| `low.follow` | whether the second screen turns to the orders as units are selected |
 | `mode.<key>` | a value the game's mode set by that name (`../../docs/mod-data.md`, "A game mode"); empty in a game with no mode, or before the mode sets it. A value that reads as a number is one |
 
 A name's parts may be numbers (`group.3.count`); every name is still checked against this list,

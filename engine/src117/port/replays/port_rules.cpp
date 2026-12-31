@@ -12,6 +12,10 @@
 #include "../gameplay/port_teams.h"         // TeamsThisGame
 #include "../gameplay/port_ai.h"            // AiChosenThisGame
 #include "../gameplay/port_handicap.h"      // HandicapChosenThisGame
+#include "../gameplay/port_formations.h"    // FormationsChosenThisGame
+#include "../gameplay/port_groupattack.h"   // GroupAttackWanted
+#include "../gameplay/port_pathing.h"       // PathingChosenThisGame
+#include "../../h/cells.h"                  // CellsChosenThisGame
 #include "../gameplay/port_mutators.h"      // MutatorsChosenThisGame
 #include "../data/port_mode.h"              // PortModeChosenThisGame
 #include "../gameplay/port_session.h"       // Session
@@ -51,9 +55,14 @@ unsigned ChosenOptions() {
   const char *pszBudget = getenv("HYPERION_PATH_BUDGET");
   return (pszBudget != NULL && strcmp(pszBudget, "117") == 0 ? HX_OPT_PATH_BUDGET_117 : 0) |
          (TeamsThisGame() ? HX_OPT_TEAMS : 0) | (AiChosenThisGame() ? HX_OPT_AI_LEVELS : 0) |
+         (AiSeatsChosenThisGame() ? HX_OPT_SEATS : 0) |
          (PortBenchStressChosen() ? HX_OPT_STRESS : 0) | (HandicapChosenThisGame() ? HX_OPT_HANDICAP : 0) |
          (MutatorsChosenThisGame() ? HX_OPT_MUTATORS : 0) | (PortModeChosenThisGame() ? HX_OPT_MODE : 0) |
-         HX_OPT_ORDER_QUEUE | HX_OPT_SELECTION;
+         (FormationsChosenThisGame() ? HX_OPT_FORMATIONS : 0) | (PathingChosenThisGame() ? HX_OPT_PATHING : 0) |
+         (FormationsChosenThisGame() && PathingChosenThisGame() ? HX_OPT_FORMATION_WAY : 0) |
+         (CellsChosenThisGame() ? HX_OPT_CELLS : 0) | (PathingLanesChosenThisGame() ? HX_OPT_LANES : 0) |
+         (PathingCrowdsChosenThisGame() ? HX_OPT_CROWDS : 0) |
+         HX_OPT_ORDER_QUEUE | HX_OPT_SELECTION | HX_OPT_SPRITE_SIGHT | HX_OPT_GROUP_ATTACK;
 }
 
 }  // namespace
@@ -89,9 +98,14 @@ void RulesForGame() {
     // stress run (port_bench.h), a handicap (port_handicap.h) and a mutator (port_mutators.h)
     g_hxRulesGame = ChosenHyperion() || g_hxModGame || TeamsThisGame() || AiChosenThisGame() ||
                     PortBenchStressChosen() || HandicapChosenThisGame() || MutatorsChosenThisGame() ||
-                    PortModeChosenThisGame();
+                    PortModeChosenThisGame() || FormationsChosenThisGame() || PathingChosenThisGame() ||
+                    (gbMultiPlayerMode == 0 && GroupAttackWanted());
     g_hxRuleOptions = ChosenOptions();
   }
+  FormationsGameBegin();  // a load's paces come with it (HXST, FormationsLoad)
+  GroupAttackGameBegin();
+  FormationsChooseNet(-1);  // a room's choices are for its one game
+  PathingChooseNet(-1);
 }
 
 void RulesChooseNext(int nHyperion) {

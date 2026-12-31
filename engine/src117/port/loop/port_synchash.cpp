@@ -13,7 +13,7 @@
 // game was played from: the camera and the lobby's bytes in GAME, the cell map and creep edges
 // the screen draws, the square map's bit 30 (cellscrl.cpp), an image's map and screen place,
 // redraw flag and colouring, a unit's under-attack notice and minimap blink, a sprite's slot,
-// selection and flashing, the second thingy pool (the building copies each player's fog keeps),
+// selection, teammates' circles and flashing, the second thingy pool (the building copies each player's fog keeps),
 // and the black X the local player's right-clicks move (show_target_x).
 #include <windows.h>
 #include <stdio.h>
@@ -26,6 +26,7 @@
 
 #include "CUnit.h"
 #include "CSprite.h"
+#include "cells.h"
 #include "CImage.h"
 #include "CBullet.h"
 #include "CThingy.h"
@@ -52,10 +53,13 @@
 #include "../platform/port_standalone.h"  // PortOriginalAddress, PortOriginalSpans
 #include "port_workers.h"         // PortWorkersFor
 #include "../gameplay/port_richbases.h"  // RichBasesTable
+#include "../gameplay/port_formations.h"  // FormationsPaceTable
+#include "../gameplay/port_groupattack.h"  // GroupAttackState
 #include "../../gen/globals117.h"
 #define SAVE117_TABLES
 #include "../../gen/save117.h"
 #include "../platform/port_globals117.h"
+#include "../../h/CUnitBounds.h"  // FinderIdxSync
 
 // A save117.h made before the types last changed builds and runs wrong: it is made from
 // probes of the compiled types, tools/wide_globals.py and then tools/save_layouts.py.
@@ -748,6 +752,7 @@ void Unit(Hasher &h, const CUnit *pUnit) {
 }
 
 void Units(Hasher &h) {
+  FinderIdxSync();  // the finder indices into the units
   std::vector<BYTE> abUsed(g_pools.units);
   UnitsUsed(abUsed.data(), &h);
   static Tapes s_tapes;
@@ -762,6 +767,22 @@ void Units(Hasher &h) {
   // the rich resources and loads of a game with rich bases
   if (const unsigned char *pRich = RichBasesTable())
     h.Bytes(pRich, static_cast<size_t>(g_pools.units));
+  // the paces of a game with formations
+  if (const int *pPace = FormationsPaceTable())
+    h.Bytes(pPace, static_cast<size_t>(g_pools.units) * sizeof(int));
+  if (const int *pRec = FormationsPaceRecords())
+    h.Bytes(pRec, static_cast<size_t>(g_pools.units) * 4 * sizeof(int));
+  // and the routes of a game with a formed group's one route
+  for (int nPart = 0; nPart < 2; nPart++) {
+    size_t nBytes = 0;
+    if (const void *pWay = FormationsWayState(nPart, &nBytes))
+      h.Bytes(static_cast<const unsigned char *>(pWay), nBytes);
+  }
+  // and the targets of a game with group attacks
+  size_t nBytes = 0;
+  for (int nPart = 0; const void *pPart = GroupAttackState(nPart, &nBytes); nPart++)
+    if (nBytes != 0)
+      h.Bytes(static_cast<const unsigned char *>(pPart), nBytes);
 }
 
 void Objects(Hasher &h) {
@@ -873,7 +894,10 @@ void Image(Hasher &h, const CImage *pImage) {
   Record(h, SAVE117_CImage, reinterpret_cast<const BYTE *>(&c));
 }
 
-// A sprite less its slot, list links, selection and flashing, then its images in order.
+// A sprite less its slot, list links, selection and flashing, then its images in order. Its
+// flags' bits 1 and 2 count the local player's teammates who have it selected
+// (CSprite::AllocCircle), so they differ between the seats of a team game and are left out
+// with the selection's bit.
 void Sprite(Hasher &h, const CSprite *pSprite) {
   if (pSprite == NULL || !InPool(pSprite, sgSprites, sizeof sgSprites)) {
     h.Word(0);
@@ -882,9 +906,27 @@ void Sprite(Hasher &h, const CSprite *pSprite) {
   h.Word(SpriteKey(pSprite));
   BYTE abFlags;
   memcpy(&abFlags, &pSprite->flags, 1);
-  h.Word(pSprite->bVisibilityFlags | pSprite->bElevationLevel << 8 | (abFlags & ~0x09u) << 16 |
+  h.Word(pSprite->bVisibilityFlags | pSprite->bElevationLevel << 8 | (abFlags & ~0x0Fu) << 16 |
          static_cast<uint64_t>(pSprite->bGrpWidth) << 24 | static_cast<uint64_t>(pSprite->bGrpHeight) << 32);
-  h.Pointer(pSprite->pMainImage);
+  // The main image by its key. One that has ended while another of the sprite's plays on (a
+  // dying flyer's, whose burst is an overlay) leaves the pointer at whatever took its place
+  // in the pool, which a game and its replay fill in different orders, the local view's
+  // sprites being from it: a game of cells hashes it as gone.
+  bool bGone = false;
+  if (CellsGame() && pSprite->pMainImage != NULL) {
+    bGone = true;
+    int nSeen = 0;
+    for (const CImage *p = pSprite->pImageHead;
+         p != NULL && (InPool(p, sgImages, sizeof sgImages) || Circle(p)) && nSeen < g_pools.images; p = p->pNext, nSeen++)
+      if (p == pSprite->pMainImage) {
+        bGone = false;
+        break;
+      }
+  }
+  if (bGone)
+    h.Word(1);
+  else
+    h.Pointer(pSprite->pMainImage);
   if (g_hxPlayers) {
     const PlayerSet q = VisionHxSprite(pSprite);
     for (int w = 0; w < SetWords(); w++)

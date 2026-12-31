@@ -24,8 +24,11 @@
 #include "port_mask.h"  // PortMaskBits
 #include "port_present.h"  // PortPresentGpu, PortScreenCoverCopied, PortScreenCoverClear
 #include "port_view.h"
+#include "../loop/port_workers.h"  // PortWorkersFor
 #include "port_scene.h"
 #include "port_looks.h"  // PortLookNow, PortLooksGpu
+#include "port_teamcolor.h"  // PortTeamRampShown
+#include "oc_data.h"  // OC_VA
 #include "../data/port_stormbase.h"  // PortMemSize
 #include "../platform/port_globals117.h"
 
@@ -57,6 +60,9 @@ extern DWORD sgbShowAll_g;    // 0x67CC88, a replay's whole map shown
 extern DWORD gdwReplayVisionMask;  // 0x67CC84, the players a replay is seen as
 extern DWORD gdwLocalMask;    // 0x672668, the player's sight in each tile's bits
 extern DWORD sgdwCurrentDrawColor;  // 0x5D6E38, the colour slot sub_41D740 put in the remap
+extern BYTE _gbRemapColorTbl[256] OC_UNALIGNED;  // 0x501021, a sprite's colours, the player's at 8 to 15
+#define shiftDark_g (reinterpret_cast<const BYTE (*)[256]>(OC_VA(0x66DD20u)))  // 32 shades of darkness
+#define byte_666460 (reinterpret_cast<const BYTE *>(OC_VA(0x666460u)))  // a colour's brightness, 0 to 8
 
 enum {
   CV5_GROUP_WORDS = 26,   // a group of the .cv5 is 52 bytes
@@ -202,7 +208,31 @@ int PortSceneSkipDraw(void)
 // A frame's pixels into the atlas, once; its entry. The codes are rle_creep's
 // (port_draw.cpp): each line a run of codes until the width is used up, 0x80 and up
 // skipping, 0x40 and up repeating the next byte, anything lower copying.
+struct SceneFrameSeen {
+  const FRAME *pFrame;
+  unsigned int nEntry, nPass;
+};
+static SceneFrameSeen g_frameSeen[4096];
+static unsigned int g_nFramePass = 1;  // PortSceneMapBegin's count
+
+static unsigned int SceneFrameEntryOf(const FRAME *pFrame);
+
+// A frame's entry, looked up in full once a pass: its art does not change during one, and the
+// first line's print with the map's search was a twelfth of a huge view's pass.
 static unsigned int SceneFrameEntry(const FRAME *pFrame)
+{
+  SceneFrameSeen &seen =
+      g_frameSeen[static_cast<unsigned int>(reinterpret_cast<uintptr_t>(pFrame) >> 3) * 0x9E3779B1u >> 20];
+  if (seen.pFrame == pFrame && seen.nPass == g_nFramePass && g_bRecording)
+    return seen.nEntry;
+  seen.pFrame = pFrame;
+  seen.nPass = g_nFramePass;
+  seen.nEntry = SceneFrameEntryOf(pFrame);
+  return seen.nEntry;
+}
+
+// A frame's print: where its codes are, its size and the codes of its first line.
+static unsigned long long SceneFramePrint(const FRAME *pFrame)
 {
   const int nWidth = pFrame->bWidth;
   const int nHeight = pFrame->bHeight;
@@ -229,6 +259,14 @@ static unsigned int SceneFrameEntry(const FRAME *pFrame)
         break;
     }
   }
+  return nPrint;
+}
+
+static unsigned int SceneFrameEntryOf(const FRAME *pFrame)
+{
+  const int nWidth = pFrame->bWidth;
+  const int nHeight = pFrame->bHeight;
+  const unsigned long long nPrint = SceneFramePrint(pFrame);
   std::unordered_map<const FRAME *, SceneFrameKey>::const_iterator it = g_frameEntry.find(pFrame);
   if (it != g_frameEntry.end() && it->second.nPrint == nPrint)
     return it->second.nEntry;
@@ -286,8 +324,29 @@ static unsigned int SceneTableStore(const unsigned char *pBytes, unsigned int nB
 struct SceneTableSeen {
   const void *pTable;
   unsigned int nBytes, nColor, nAt, nPass;
+  unsigned int nChecked;  // a large table's: its first bytes compared in the pass
 };
+enum { TABLE_LARGE = 0xFFFFFFFFu };  // nColor of a large table's place
 static SceneTableSeen g_tableSeen[1024];
+// The large tables' places, apart from the remaps', which would push them out. A tileset's
+// translucency is the same for every colour and through a pass. The cloak's is not: its rows 8
+// to 15 are staged again for each sprite's colour (prepare_visible_cloak_draw, which tells of
+// it with PortSceneTableStaged), so its place is kept by the colour staged.
+static SceneTableSeen g_tableLarge[256];
+static const void *g_pStagedTable;
+static unsigned int g_nStagedColor;
+
+static SceneTableSeen &SceneLargeSeen(const void *pTable, unsigned int nKey)
+{
+  return g_tableLarge[(static_cast<unsigned int>(reinterpret_cast<uintptr_t>(pTable) >> 4) ^ nKey * 0x85EBCA6Bu) *
+                          0x9E3779B1u >> 24];
+}
+
+void PortSceneTableStaged(const void *pTable, unsigned int nColor)
+{
+  g_pStagedTable = pTable;
+  g_nStagedColor = nColor & 0xFF;
+}
 static unsigned int g_nTablePass = 1;  // PortSceneMapBegin's count
 
 // A table's bytes into the store, once; where they are. Found again by where the pass
@@ -295,6 +354,31 @@ static unsigned int g_nTablePass = 1;  // PortSceneMapBegin's count
 static unsigned int SceneTable(const void *pTable, unsigned int nBytes)
 {
   const unsigned char *pBytes = static_cast<const unsigned char *>(pTable);
+  // A table larger than a remap is a translucency's, the tileset's own: the same for every
+  // colour and through a pass, and each frame reads its first rows. One copy, of the most rows
+  // asked for, serves them all, compared with the game's once a pass: comparing and hashing up
+  // to 64 KB at each of a huge view's frames was an eighth of its drawing.
+  if (nBytes > 256) {
+    const unsigned int nKey = pTable == g_pStagedTable ? g_nStagedColor : TABLE_LARGE;
+    SceneTableSeen &large = SceneLargeSeen(pTable, nKey);
+    if (large.pTable == pTable && large.nColor == nKey && nBytes <= large.nBytes &&
+        large.nAt + large.nBytes <= g_tables.size()) {
+      if (large.nPass == g_nTablePass && nBytes <= large.nChecked)
+        return large.nAt;
+      if (memcmp(&g_tables[large.nAt], pBytes, nBytes) == 0) {
+        large.nPass = g_nTablePass;
+        large.nChecked = nBytes;
+        return large.nAt;
+      }
+    }
+    large.pTable = pTable;
+    large.nBytes = nBytes;
+    large.nColor = nKey;
+    large.nPass = g_nTablePass;
+    large.nChecked = nBytes;
+    large.nAt = SceneTableStore(pBytes, nBytes);
+    return large.nAt;
+  }
   const unsigned int nColor = static_cast<unsigned int>(sgdwCurrentDrawColor);
   SceneTableSeen &seen =
       g_tableSeen[(reinterpret_cast<uintptr_t>(pTable) >> 4 ^ nBytes ^ nColor * 0x9E3779B1u >> 22) & 1023];
@@ -371,6 +455,8 @@ void PortSceneMapLoaded(void)
   g_entries.clear();
   g_pixels.clear();
   g_frameEntry.clear();
+  ++g_nFramePass;  // and what a pass found of them
+  ++g_nTablePass;
   g_glyphEntry.clear();
   g_tables.clear();
   g_tableAt.clear();
@@ -550,6 +636,11 @@ static bool SceneRecording(void)
 int PortSceneRle(unsigned int nKind, int nX, int nY, const void *pFrame, const void *pClip,
                   const void *pTable, unsigned int nTableBytes, unsigned int nParam)
 {
+#ifdef HX_DESIGN
+  // an image of a sprite an effect stands in for: taken, and nothing drawn
+  if (PortLookNow() == PORT_LOOK_VEIL)
+    return 1;
+#endif
   if (!SceneRecording())
     return 0;
   const int *pnClip = static_cast<const int *>(pClip);  // left, top, width, height
@@ -620,6 +711,232 @@ void PortSceneImage(int nImage, int nFrame, int nGrpWidth, int nGrpHeight)
   g_nArt = nImage < 0 ? SCENE_NONE
                       : (static_cast<unsigned int>(nImage) & 0xFFFF) | (static_cast<unsigned int>(nFrame) << 16);
   g_nArtGrp = (static_cast<unsigned int>(nGrpWidth) & 0xFFFF) | (static_cast<unsigned int>(nGrpHeight) << 16);
+}
+
+// ---------------------------------------------------------------------------
+// The sprite pass in parts (port_scene.h). A part's thread reads the atlas and the table store
+// and writes only its own store; the game's thread joins the stores in order, and draws by
+// itself, between two runs of a part, each sprite a part could not record.
+
+struct ScenePart {
+  std::vector<ScenePrim> prims;
+  std::vector<unsigned int> art, grp;
+  std::vector<unsigned char> color;
+  SceneFrameSeen aSeen[1024];  // the frames the part has looked up this pass
+  // the translucencies it has compared with the store's copy this pass
+  struct Large {
+    const void *pTable;
+    unsigned int nAt, nChecked, nPass;
+  } aLarge[8];
+};
+static std::vector<ScenePart *> g_parts;
+static unsigned int g_anPartTable[256];  // each colour slot's remap in the table store
+static unsigned int g_nPartShadow;       // a shadow's shade
+static unsigned int g_nPartBright;       // and the colours' brightness
+
+bool PortScenePartsBegin(int nParts)
+{
+  if (!SceneRecording() || !SceneGpuOnly() || !g_primLook.empty() || PortLookNow() != 0)
+    return false;
+  while (g_parts.size() < static_cast<size_t>(nParts))
+    g_parts.push_back(new ScenePart());
+  for (int i = 0; i < nParts; ++i) {
+    g_parts[i]->prims.clear();
+    g_parts[i]->art.clear();
+    g_parts[i]->grp.clear();
+    g_parts[i]->color.clear();
+  }
+  // each slot's remap as sub_41D740 leaves it, found or stored as the single walk finds it
+  const DWORD dwWas = sgdwCurrentDrawColor;
+  BYTE abWas[8];
+  memcpy(abWas, &_gbRemapColorTbl[8], 8);
+  for (int c = 0; c < 256; ++c) {
+    sgdwCurrentDrawColor = static_cast<DWORD>(c);
+    memcpy(&_gbRemapColorTbl[8], PortTeamRampShown(c), 8);
+    g_anPartTable[c] = SceneTable(_gbRemapColorTbl, 256);
+  }
+  sgdwCurrentDrawColor = dwWas;
+  memcpy(&_gbRemapColorTbl[8], abWas, 8);
+  g_nPartShadow = SceneTable(shiftDark_g[18], 256);
+  g_nPartBright = SceneTable(byte_666460, 256);
+  return true;
+}
+
+// A translucency's place in the store for a part, which only reads: the place the game's
+// thread last gave it (SceneTable's large tables), where the store's copy has the rows asked
+// for and they are the table's now. SCENE_NONE otherwise.
+static unsigned int ScenePartLarge(ScenePart *pPart, const void *pTable, unsigned int nBytes)
+{
+  ScenePart::Large &mine = pPart->aLarge[(reinterpret_cast<uintptr_t>(pTable) >> 8) & 7];
+  if (mine.pTable == pTable && mine.nPass == g_nTablePass && nBytes <= mine.nChecked)
+    return mine.nAt;
+  if (pTable == g_pStagedTable)
+    return SCENE_NONE;
+  const SceneTableSeen &large = SceneLargeSeen(pTable, TABLE_LARGE);
+  if (large.pTable != pTable || large.nColor != TABLE_LARGE || nBytes > large.nBytes ||
+      large.nAt + large.nBytes > g_tables.size() || memcmp(&g_tables[large.nAt], pTable, nBytes) != 0)
+    return SCENE_NONE;
+  mine.pTable = pTable;
+  mine.nAt = large.nAt;
+  mine.nChecked = nBytes;
+  mine.nPass = g_nTablePass;
+  return mine.nAt;
+}
+
+ScenePart *PortScenePartAt(int nPart)
+{
+  return g_parts[nPart];
+}
+
+bool PortScenePartImage(ScenePart *pPart, int nDraw, bool bMirror, int nX, int nY, const void *pFrame,
+                        int nClipLeft, int nClipTop, int nClipWidth, int nClipHeight, unsigned int nColor,
+                        const void *pTable, unsigned int nArg, unsigned int nArt, unsigned int nArtGrp)
+{
+  const FRAME *const pArt = static_cast<const FRAME *>(pFrame);
+  SceneFrameSeen &seen =
+      pPart->aSeen[static_cast<unsigned int>(reinterpret_cast<uintptr_t>(pArt) >> 3) * 0x9E3779B1u >> 22];
+  if (seen.pFrame != pArt || seen.nPass != g_nFramePass) {
+    std::unordered_map<const FRAME *, SceneFrameKey>::const_iterator it = g_frameEntry.find(pArt);
+    if (it == g_frameEntry.end() || it->second.nPrint != SceneFramePrint(pArt))
+      return false;
+    seen.pFrame = pArt;
+    seen.nPass = g_nFramePass;
+    seen.nEntry = it->second.nEntry;
+  }
+  ScenePrim prim;
+  prim.nX = nX;
+  prim.nY = nY;
+  prim.nEntry = seen.nEntry;
+  prim.nClip0 = (static_cast<unsigned int>(nClipLeft) & 0xFFFF) | (static_cast<unsigned int>(nClipTop) << 16);
+  prim.nClip1 = (static_cast<unsigned int>(nClipWidth) & 0xFFFF) | (static_cast<unsigned int>(nClipHeight) << 16);
+  prim.nParam = 0;
+  switch (nDraw) {
+  case SCENE_PART_SHADOW:
+    prim.nKind = SCENE_PRIM_SHADOW;
+    prim.nTable = g_nPartShadow;
+    break;
+  case SCENE_PART_EFFECT:
+    prim.nKind = SCENE_PRIM_EFFECT;
+    prim.nTable = ScenePartLarge(pPart, pTable, (g_entries[prim.nEntry].nMax + 1) * 256);
+    if (prim.nTable == SCENE_NONE)
+      return false;
+    break;
+  case SCENE_PART_DISTORT:
+    prim.nKind = SCENE_PRIM_DISTORT;
+    prim.nTable = g_nPartBright;
+    break;
+  case SCENE_PART_UNCLOAKED:
+    prim.nKind = SCENE_PRIM_UNCLOAKED;
+    prim.nTable = g_anPartTable[nColor & 0xFF];
+    prim.nParam = (nArg & 0xFF) | (g_nPartBright << 8);
+    break;
+  default:
+    prim.nKind = SCENE_PRIM_NORMAL;
+    prim.nTable = g_anPartTable[nColor & 0xFF];
+    break;
+  }
+  if (bMirror)
+    prim.nKind |= SCENE_PRIM_MIRROR;
+  pPart->prims.push_back(prim);
+  pPart->art.push_back(nArt);
+  pPart->grp.push_back(nArtGrp);
+  pPart->color.push_back(static_cast<unsigned char>(nColor));
+  return true;
+}
+
+unsigned int PortScenePartCount(const ScenePart *pPart)
+{
+  return static_cast<unsigned int>(pPart->prims.size());
+}
+
+void PortScenePartCut(ScenePart *pPart, unsigned int nCount)
+{
+  pPart->prims.resize(nCount);
+  pPart->art.resize(nCount);
+  pPart->grp.resize(nCount);
+  pPart->color.resize(nCount);
+}
+
+void PortScenePartJoin(const ScenePart *pPart, unsigned int nFirst, unsigned int nEnd)
+{
+  if (nFirst >= nEnd)
+    return;
+  // the lists beside the primitives are as long as them only where one was last written
+  g_primArt.resize(g_prims.size(), SCENE_NONE);
+  g_primGrp.resize(g_prims.size(), 0);
+  g_primColor.resize(g_prims.size(), 0);
+  g_prims.insert(g_prims.end(), pPart->prims.begin() + nFirst, pPart->prims.begin() + nEnd);
+  g_primArt.insert(g_primArt.end(), pPart->art.begin() + nFirst, pPart->art.begin() + nEnd);
+  g_primGrp.insert(g_primGrp.end(), pPart->grp.begin() + nFirst, pPart->grp.begin() + nEnd);
+  g_primColor.insert(g_primColor.end(), pPart->color.begin() + nFirst, pPart->color.begin() + nEnd);
+}
+
+unsigned int PortScenePrimCount(void)
+{
+  return static_cast<unsigned int>(g_prims.size());
+}
+
+static ScenePart g_partsCheck;  // what the parts recorded, while the single walk records again
+
+void PortScenePartsCheckBegin(unsigned int nFrom)
+{
+  g_primArt.resize(g_prims.size(), SCENE_NONE);
+  g_primGrp.resize(g_prims.size(), 0);
+  g_primColor.resize(g_prims.size(), 0);
+  g_partsCheck.prims.assign(g_prims.begin() + nFrom, g_prims.end());
+  g_partsCheck.art.assign(g_primArt.begin() + nFrom, g_primArt.end());
+  g_partsCheck.grp.assign(g_primGrp.begin() + nFrom, g_primGrp.end());
+  g_partsCheck.color.assign(g_primColor.begin() + nFrom, g_primColor.end());
+  g_prims.resize(nFrom);
+  g_primArt.resize(nFrom);
+  g_primGrp.resize(nFrom);
+  g_primColor.resize(nFrom);
+}
+
+void PortScenePartsCheckEnd(unsigned int nFrom, unsigned int nSprites, const unsigned int *pnByGame, int nWhys)
+{
+  static unsigned int s_nPasses, s_nBad;
+  g_primArt.resize(g_prims.size(), SCENE_NONE);
+  g_primGrp.resize(g_prims.size(), 0);
+  g_primColor.resize(g_prims.size(), 0);
+  const size_t nNow = g_prims.size() - nFrom, nWere = g_partsCheck.prims.size();
+  size_t nDiffer = nNow > nWere ? nNow - nWere : nWere - nNow;
+  size_t nFirst = SIZE_MAX;
+  for (size_t i = 0; i < nNow && i < nWere; ++i) {
+    ScenePrim was = g_partsCheck.prims[i];
+    const ScenePrim &now = g_prims[nFrom + i];
+    if ((was.nKind & 0xFF) == SCENE_PRIM_EFFECT && was.nKind == now.nKind && was.nEntry == now.nEntry &&
+        was.nTable != now.nTable) {
+      const size_t nBytes = (static_cast<size_t>(g_entries[was.nEntry].nMax) + 1) * 256;
+      if (was.nTable + nBytes <= g_tables.size() && now.nTable + nBytes <= g_tables.size() &&
+          memcmp(&g_tables[was.nTable], &g_tables[now.nTable], nBytes) == 0)
+        was.nTable = now.nTable;
+    }
+    if (memcmp(&now, &was, sizeof(ScenePrim)) != 0 ||
+        g_primArt[nFrom + i] != g_partsCheck.art[i] || g_primGrp[nFrom + i] != g_partsCheck.grp[i] ||
+        g_primColor[nFrom + i] != g_partsCheck.color[i]) {
+      ++nDiffer;
+      if (nFirst == SIZE_MAX)
+        nFirst = i;
+    }
+  }
+  s_nBad += nDiffer != 0;
+  if (nDiffer != 0 || s_nPasses++ % 64 == 0)
+    if (FILE *f = fopen("hyperion_scene_parts.log", "a")) {
+      fprintf(f, "pass %u: %u sprites, %u primitives, %u differ; by the game's thread", s_nPasses, nSprites,
+              static_cast<unsigned int>(nNow), static_cast<unsigned int>(nDiffer));
+      for (int i = 0; i < nWhys; ++i)
+        if (pnByGame[i] != 0)
+          fprintf(f, " %d:%u", i, pnByGame[i]);
+      if (nFirst != SIZE_MAX) {
+        const ScenePrim &a = g_prims[nFrom + nFirst], &b = g_partsCheck.prims[nFirst];
+        fprintf(f, " (the first at %u: kind %x/%x at %d,%d/%d,%d entry %u/%u table %u/%u colour %u/%u)",
+                static_cast<unsigned int>(nFirst), a.nKind, b.nKind, a.nX, a.nY, b.nX, b.nY, a.nEntry, b.nEntry,
+                a.nTable, b.nTable, g_primColor[nFrom + nFirst], g_partsCheck.color[nFirst]);
+      }
+      fprintf(f, ", %u passes differed so far\n", s_nBad);
+      fclose(f);
+    }
 }
 
 // The uncloaked part of a cloaking unit: the remap and the brightness table both.
@@ -915,6 +1232,7 @@ int PortSceneMapBegin(void)
   g_bReady = false;
   g_bZoomPass = false;
   ++g_nTablePass;
+  ++g_nFramePass;
   g_fogLight.bOn = false;
   g_prims.clear();
   g_primArt.clear();
@@ -930,10 +1248,32 @@ int PortSceneMapBegin(void)
 
 // The squares of the map a primitive reaches, as a rectangle of pixels, inclusive;
 // false when it reaches none, or is a distortion.
+// Whether the pass being described has its distortions in the squares (SceneFrame's nDistortIn).
+static bool g_bDistortIn;
+
+// A distortion is a pass of the GPU's with a copy of the rows it reads, and the primitives after
+// it another; a view over an army of cloaked units has thousands. In the scene's own pass
+// instead (scene.hlsl, MapBefore) it costs its own pixels a second walk of their square's list.
+// What differs is a distortion over another's pixel, which then reads what is under the other's
+// shimmer; a few of them at the game's own size are drawn as classic draws them.
+static bool SceneDistortIn(int nStep, unsigned int nDistorts)
+{
+  static int s_nAsked = -1;  // 0 by the view, 1 never, 2 always
+  if (s_nAsked < 0) {
+    const char *psz = getenv("HYPERION_SCENE_DISTORT");
+    s_nAsked = psz == NULL ? 0 : strcmp(psz, "batch") == 0 ? 1 : strcmp(psz, "pass") == 0 ? 2 : 0;
+  }
+  if (nDistorts == 0 || !SceneGpuOnly() || s_nAsked == 1)
+    return false;
+  // (in past 32 and out again under 24, so a view with about that many keeps to one way: the
+  // two differ where one distortion lies over another)
+  return s_nAsked == 2 || nStep >= 2 || nDistorts > (g_bDistortIn ? 24u : 32u);
+}
+
 static bool ScenePrimBox(const ScenePrim &prim, int nWidth, int *pnLeft, int *pnTop, int *pnRight, int *pnBottom)
 {
   const unsigned int nKind = prim.nKind & 0xFF;
-  if (nKind == SCENE_PRIM_DISTORT)
+  if (nKind == SCENE_PRIM_DISTORT && !g_bDistortIn)
     return false;
   if (nKind == SCENE_PRIM_FOG) {
     *pnLeft = 0;
@@ -992,6 +1332,80 @@ bool PortSceneRunBox(const ScenePrim *pPrims, unsigned int nFirst, unsigned int 
   return true;
 }
 
+// fn(square, primitive) for each square each of the primitives nFirst up to nLast reaches.
+template <class Fn>
+static void SceneBinWalk(unsigned int nFirst, unsigned int nLast, int nWidth, int nRows, int nBin, int nBinsX,
+                         const Fn &fn)
+{
+  for (unsigned int i = nFirst; i < nLast; ++i) {
+    int nLeft, nTop, nRight, nBottom;
+    if (!ScenePrimBox(g_prims[i], nWidth, &nLeft, &nTop, &nRight, &nBottom))
+      continue;
+    if (nRight < 0 || nBottom < 0 || nLeft >= nWidth || nTop >= nRows)
+      continue;
+    const int bx0 = (nLeft < 0 ? 0 : nLeft) / nBin;
+    const int by0 = (nTop < 0 ? 0 : nTop) / nBin;
+    const int bx1 = (nRight >= nWidth ? nWidth - 1 : nRight) / nBin;
+    const int by1 = (nBottom >= nRows ? nRows - 1 : nBottom) / nBin;
+    for (int by = by0; by <= by1; ++by)
+      for (int bx = bx0; bx <= bx1; ++bx)
+        fn(static_cast<size_t>(by) * nBinsX + bx, i);
+  }
+}
+
+// The squares of a long pass on the worker threads: the primitives in runs, a thread a run. Each
+// run counts its own in each square; a square's list is then the runs' in their order, so each
+// run knows where its own go and writes only there. The lists are the single walk's.
+static void SceneBinParts(unsigned int nFirst, unsigned int nLast, int nWidth, int nRows, int nBin, int nBinsX,
+                          size_t nBins, std::vector<unsigned int> &binStart, std::vector<unsigned int> &binList)
+{
+  enum { RUNS_MAX = 16, BINS_A_PART = 4096 };
+  static std::vector<unsigned int> s_aCount[RUNS_MAX];
+  const int nRuns = PortWorkersCount() < RUNS_MAX ? PortWorkersCount() : RUNS_MAX;
+  const unsigned int nEach = (nLast - nFirst + nRuns - 1) / nRuns;
+  const auto runOf = [=](int k, unsigned int *pnFrom, unsigned int *pnTo) {
+    *pnFrom = nFirst + nEach * k < nLast ? nFirst + nEach * k : nLast;
+    *pnTo = *pnFrom + nEach < nLast ? *pnFrom + nEach : nLast;
+  };
+  PortWorkersFor(nRuns, [&](int k) {
+    std::vector<unsigned int> &count = s_aCount[k];
+    count.assign(nBins, 0);
+    unsigned int nFrom, nTo;
+    runOf(k, &nFrom, &nTo);
+    SceneBinWalk(nFrom, nTo, nWidth, nRows, nBin, nBinsX, [&](size_t b, unsigned int) { ++count[b]; });
+  });
+  // each run's count becomes where its own start in the square's list; the square's count
+  binStart.resize(nBins + 1);
+  const int nBinParts = static_cast<int>((nBins + BINS_A_PART - 1) / BINS_A_PART);
+  PortWorkersFor(nBinParts, [&](int nPart) {
+    const size_t nEnd = static_cast<size_t>(nPart + 1) * BINS_A_PART < nBins ? static_cast<size_t>(nPart + 1) * BINS_A_PART : nBins;
+    for (size_t b = static_cast<size_t>(nPart) * BINS_A_PART; b < nEnd; ++b) {
+      unsigned int nAt = 0;
+      for (int k = 0; k < nRuns; ++k) {
+        const unsigned int c = s_aCount[k][b];
+        s_aCount[k][b] = nAt;
+        nAt += c;
+      }
+      binStart[b] = nAt;
+    }
+  });
+  unsigned int nAt = 0;
+  for (size_t b = 0; b < nBins; ++b) {
+    const unsigned int c = binStart[b];
+    binStart[b] = nAt;
+    nAt += c;
+  }
+  binStart[nBins] = nAt;
+  binList.resize(nAt ? nAt : 1);
+  PortWorkersFor(nRuns, [&](int k) {
+    std::vector<unsigned int> &at = s_aCount[k];
+    unsigned int nFrom, nTo;
+    runOf(k, &nFrom, &nTo);
+    SceneBinWalk(nFrom, nTo, nWidth, nRows, nBin, nBinsX,
+                 [&](size_t b, unsigned int i) { binList[binStart[b] + at[b]++] = i; });
+  });
+}
+
 // Each square's primitives, in order: those from nFirst up to nLast, over nWidth x nRows; the
 // squares SCENE_BIN pixels of a layer nLayerW by nLayerRows with nStep of nWidth's to a pixel.
 static void SceneBin(unsigned int nFirst, unsigned int nLast, int nWidth, int nRows, int nStep, int nLayerW,
@@ -1004,6 +1418,51 @@ static void SceneBin(unsigned int nFirst, unsigned int nLast, int nWidth, int nR
   const size_t nBins = static_cast<size_t>(nBinsX) * nBinsY;
   unsigned int i;
 
+  *pnBinsX = nBinsX;
+  *pnBinsY = nBinsY;
+  // HYPERION_SCENE_PARTS: 0 the single walk here as for the draw list, check its lists beside
+  // the threads'
+  static int s_nCheck = -1;  // 0 the threads', 1 both and compared, 2 the single walk
+  if (s_nCheck < 0) {
+    const char *psz = getenv("HYPERION_SCENE_PARTS");
+    s_nCheck = psz == NULL ? 0 : strcmp(psz, "check") == 0 ? 1 : atoi(psz) != 0 ? 0 : 2;
+  }
+  if (s_nCheck != 2 && nLast - nFirst >= 16384 && PortWorkersCount() > 1) {
+    SceneBinParts(nFirst, nLast, nWidth, nRows, nBin, nBinsX, nBins, binStart, binList);
+    if (s_nCheck == 0)
+      return;
+    static unsigned int s_nChecks, s_nBad;
+    std::vector<unsigned int> start, list;
+    g_binCount.assign(nBins, 0);
+    for (int pass = 0; pass < 2; ++pass) {
+      if (pass == 1) {
+        start.resize(nBins + 1);
+        unsigned int nAt = 0;
+        for (size_t b = 0; b < nBins; ++b) {
+          start[b] = nAt;
+          nAt += g_binCount[b];
+          g_binCount[b] = start[b];
+        }
+        start[nBins] = nAt;
+        list.resize(nAt ? nAt : 1);
+      }
+      SceneBinWalk(nFirst, nLast, nWidth, nRows, nBin, nBinsX, [&](size_t b, unsigned int n) {
+        if (pass == 0)
+          ++g_binCount[b];
+        else
+          list[g_binCount[b]++] = n;
+      });
+    }
+    const bool bDiffer = start != binStart || list != binList;
+    s_nBad += bDiffer;
+    if (bDiffer || s_nChecks++ % 256 == 0)
+      if (FILE *f = fopen("hyperion_scene_parts.log", "a")) {
+        fprintf(f, "squares %u: %u primitives in %u squares, %s, %u differed so far\n", s_nChecks, nLast - nFirst,
+                static_cast<unsigned int>(nBins), bDiffer ? "the lists differ" : "the same lists", s_nBad);
+        fclose(f);
+      }
+    return;
+  }
   g_binCount.assign(nBins, 0);
   for (int pass = 0; pass < 2; ++pass) {
     if (pass == 1) {
@@ -1140,6 +1599,12 @@ static void SceneCapture(const unsigned char *pCopied)
   g_frame.nStep = nStep;
   g_frame.nLayerW = ((nWidth + nStep - 1) / nStep + 3) & ~3;
   g_frame.nLayerRows = (nRows + nStep - 1) / nStep;
+  // (counted as far as the answer needs: the first from a step of 2, the 33rd before)
+  unsigned int nDistorts = 0;
+  for (unsigned int i = 0; i < nMapPrims && nDistorts < (nStep >= 2 ? 1u : 33u); ++i)
+    nDistorts += (g_prims[i].nKind & 0xFF) == SCENE_PRIM_DISTORT;
+  g_bDistortIn = SceneDistortIn(nStep, nDistorts);
+  g_frame.nDistortIn = g_bDistortIn ? 1 : 0;
   SceneBin(0, nMapPrims, nWidth, nRows, nStep, g_frame.nLayerW, g_frame.nLayerRows, g_binStart, g_binList,
            &g_frame.nBinsX, &g_frame.nBinsY);
   g_frame.pBinStart = &g_binStart[0];
@@ -1241,9 +1706,36 @@ void PortSceneScreenDone(const struct _HSTRANS *pMask)
   PortViewSoftCover(pCopied);  // the software's render view, zoomed under SDL's renderer
 }
 
+// The layer's step for the render view being drawn, 1 outside one.
+static int g_nRenderStep = 1;
+
 void PortSceneRenderBegin(void)
 {
   g_bRenderSlots = true;
+  g_nRenderStep =
+      SceneGpuOnly() ? PortGpuSceneStep(g_portRender.nWidth, g_portRender.nRows, g_portRender.fZoom) : 1;
+}
+
+int PortSceneFar(void)
+{
+  static int s_nFrom = -1;
+  if (s_nFrom < 0) {
+    char sz[16];
+    const DWORD n = GetEnvironmentVariableA("HYPERION_SCENE_FAR", sz, sizeof sz);
+    s_nFrom = n > 0 && n < sizeof sz ? atoi(sz) : 4;
+  }
+  return g_bRecording && g_bRenderSlots && s_nFrom > 0 && g_nRenderStep >= s_nFrom ? 1 : 0;
+}
+
+int PortSceneFarNoShadows(void)
+{
+  static int s_nOff = -1;
+  if (s_nOff < 0) {
+    char sz[16];
+    const DWORD n = GetEnvironmentVariableA("HYPERION_SCENE_FAR_SHADOWS", sz, sizeof sz);
+    s_nOff = n > 0 && n < sizeof sz && atoi(sz) != 0 ? 0 : 1;
+  }
+  return s_nOff && PortSceneFar();
 }
 
 // A slot as cell_draw_mtx and cell_draw_creep leave it for megatile wMtx at tile nX, nY.
@@ -1290,7 +1782,9 @@ int PortSceneRingFill(void)
   // the slots are read where this ring puts each tile: with the tables of a ring of another
   // width, a tile's slot of that ring held it still and its slot of this one was left as it was
   RingTables(nRingX, nRingY);
-  for (int nRow = 0; nRow < nRingY; ++nRow) {
+  // A row's tiles: those whose slot is not the tile's as it is are written, or with bFill
+  // false only looked for, true when there is one.
+  const auto row = [=, &nWritten](int nRow, bool bFill) {
     const int y = nY0 + nRow;
     const bool bPast = static_cast<unsigned int>(y) >= static_cast<unsigned int>(nMapH);
     int nTiles = nRingX;
@@ -1314,12 +1808,30 @@ int PortSceneRingFill(void)
                         : held.nEdge == SCENE_NONE))
           continue;
       }
+      if (!bFill)
+        return true;
       if (SceneSlot *pSlot = SceneSlotFor(x, y)) {
         SceneSlotFill(pSlot, wMtx, x, y, nEdge);
         ++nWritten;
       }
     }
+    return false;
+  };
+  // a large view's rows with a slot to write are found on the worker threads, which write
+  // nothing: a whole 1,024-tile map's view is a million slots, few of them changed in a frame
+  static std::vector<unsigned char> s_due;
+  const bool bDue = !bAll && nRingX * nRingY >= 0x10000 && PortWorkersCount() >= 2;
+  if (bDue) {
+    s_due.assign(nRingY, 0);
+    const int nPart = 16;
+    PortWorkersFor((nRingY + nPart - 1) / nPart, [&row, nRingY, nPart](int k) {
+      for (int i = k * nPart; i < nRingY && i < (k + 1) * nPart; ++i)
+        s_due[i] = row(i, false);
+    });
   }
+  for (int nRow = 0; nRow < nRingY; ++nRow)
+    if (!bDue || s_due[nRow])
+      row(nRow, true);
   if (bKept)
     PortScenePassKeepDiffer("the render view's ring", nWritten);
   return 1;
@@ -1328,6 +1840,7 @@ int PortSceneRingFill(void)
 void PortSceneRenderEnd(void)
 {
   g_bRenderSlots = false;
+  g_nRenderStep = 1;
   if (!g_bRecording)
     return;
   g_bZoomPass = true;

@@ -102,7 +102,8 @@ Very Hard, Very Hard against Very Hard, Elite against Hard; an hour of game at t
 ```
 
 `type` is `ffa`, every computer for itself, unless it says `melee`, 1.17's Melee, where a
-single-player game puts every computer on one side (`port_bench.h`), so they never fight.
+single-player game puts every computer on one side (`port_bench.h`), so they never fight. `teams:1,1,2,2` is a
+game of allies, a team a player in slot order, played as the benchmark's `--teams` plays one.
 
 Game n plays the next map, levels and races of each list, and the seed `first_seed + n - 1`; a
 map is a name or a path, found as the live channel's `map_load` finds one
@@ -161,8 +162,8 @@ past the lab's 30 s watchdog keeps its workers.
 The wall (`port_labwall.cpp`) is a tile a worker, as many across as makes them largest. A tile
 is its game's map, fitted below a strip with the game's time, its number and how many times
 real time it runs (from `STATUS`). On the map are its resources, from the map's scenario, and
-its units, from the samples: a dot in its player's colour (1.17's, as the benchmark's minimap
-has them), a building larger and square. The wall draws 50 ms behind the last sample and glides
+its units, from the samples: a dot in its player's colour (1.17's twelve by slot, grey past
+them: the wall has only the samples, not the worker's game), a building larger and square. The wall draws 50 ms behind the last sample and glides
 each unit from the sample before to the last one by its id (each sample's units are sorted by
 id as they come); a unit new in the last one comes in, and one gone flashes where it was for
 0.35 s. A game's end is a band across its tile for 1.6 s, the winner's colour and name or

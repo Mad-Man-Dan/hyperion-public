@@ -477,6 +477,11 @@ void gamemap_priority_update()
 
     int nTop = gwScreenTileY_g - 4;
     int nBottom = gwScreenTileY_g + 0x194;
+    // Hyperion: a view far out is more rows than classic's 404, and the sprites below them
+    // were left out of the picture's lower part: the view's own rows, and room below as above
+    const int nViewBottom = (glScrollPixelY + g_portView.nMapRows + 640) / 32;
+    if (nBottom < nViewBottom)
+        nBottom = nViewBottom;
     sgdwYScanEnd_g = nBottom;
     if (nTop < 0)
         nTop = 0;
@@ -486,6 +491,9 @@ void gamemap_priority_update()
         nBottom = nMapHeight - 1;
         sgdwYScanEnd_g = nBottom;
     }
+    // Hyperion: not the rows and sprites too far from the view to show in it (CSprite.h)
+    nBottom = PriorityListCull(glScrollPixelX, glScrollPixelY, nTop, nBottom);
+    sgdwYScanEnd_g = nBottom;
     CSprite::PriorityAddRange(nTop, nBottom);
 }
 

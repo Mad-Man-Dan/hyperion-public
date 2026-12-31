@@ -169,6 +169,8 @@ void PortPathsSplitCommandLine(const char *pszLine, char *pszGame, size_t cchGam
         PathsOption(szWord, "--mode", &pEnd, pOptions->szMode) ||
         PathsOption(szWord, "--mode-seed", &pEnd, pOptions->szModeSeed) ||
         PathsOption(szWord, "--rules", &pEnd, pOptions->szRules) ||
+        PathsOption(szWord, "--formations", &pEnd, pOptions->szFormations) ||
+        PathsOption(szWord, "--pathing", &pEnd, pOptions->szPathing) ||
         PathsOption(szWord, "--mod", &pEnd, pOptions->szMod) ||
         PathsOption(szWord, "--computer-race", &pEnd, pOptions->szComputerRace) ||
         PathsOption(szWord, "--players", &pEnd, pOptions->szPlayers) ||
@@ -190,6 +192,7 @@ void PortPathsSplitCommandLine(const char *pszLine, char *pszGame, size_t cchGam
         PathsOption(szWord, "--bench-type", &pEnd, pOptions->szBenchType) ||
         PathsOption(szWord, "--bench-army", &pEnd, pOptions->szBenchArmy) ||
         PathsOption(szWord, "--bench-pools", &pEnd, pOptions->szBenchPools) ||
+        PathsOption(szWord, "--bench-armies", &pEnd, pOptions->szBenchArmies) ||
         PathsOption(szWord, "--room-key", &pEnd, pOptions->szRoomKey) ||
         PathsOption(szWord, "--room-name", &pEnd, pOptions->szRoomName) ||
         PathsOption(szWord, "--room-password", &pEnd, pOptions->szRoomPassword) ||

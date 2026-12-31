@@ -28,6 +28,12 @@ bool PortSoundSource(PortSoundSourceFn pfn);
 // keeps the buffers DirectSound would mute playing behind another window.
 void PortSoundMaster(float fLevel);
 void PortSoundBackground(bool bOn);
+// Settings' Sounds at once ("soundsAtOnce"): how many of the game's sounds play together, the
+// slots snd.cpp chooses among, 8 as classic up to PORT_SOUND_SLOTS. Read from the settings the
+// first time it is asked for, then as Settings changes it.
+enum { PORT_SOUND_SLOTS = 128 };
+int PortSoundSlots(void);
+void PortSoundSlotsSet(int nSlots);
 // Settings' Unit voices: with Remastered ("unitVoices" 1), open_wav_file (snd.cpp) takes a sound
 // under sound\ from the Remastered install when it has one by that name. PortSoundRemastered
 // gives the file in Storm's memory, which the caller frees, or NULL to load 1.17's.

@@ -11,10 +11,14 @@
 // CSprite::Draw spliced in, so Draw's definition has to stay here, and
 // CSprite::SightHashUpdate carries __declspec(noinline) to keep PriorityAddRange's call.
 #include "oc_data.h"  // Hyperion: OC_VA
+#include <limits.h>  // Hyperion: INT_MIN, INT_MAX
 #include "../h/playervision.h"  // Hyperion: the slots past 7
 #include "../h/playertables.h"  // Hyperion: player slots past 11
 #include "../port/data/port_formats.h"  // Hyperion
 #include "../h/hxrules.h"  // Hyperion: HxRules, for SpriteGrpWidth
+#include "../h/prefetch.h"  // Hyperion: HX_PREFETCH
+#include "../port/render/port_draw.h"  // Hyperion: the sprite routines an image's draw function is
+#include "../port/render/port_glide.h"  // Hyperion: a sprite drawn between its last two places
 #include "../port/render/port_lights.h"  // Hyperion: PortLightImage, PortLightsBegin, PortLightsEnd
 #include "../port/render/port_looks.h"  // Hyperion: a unit's look
 #include "../port/render/port_mapmark.h"  // Hyperion: a mod's marks painted on the ground
@@ -41,8 +45,10 @@
 #include "../h/maplimits.h"  // Hyperion: maps past 256 tiles
 #include "../h/hxrules.h"  // Hyperion: HxLimits, the draw order's wide key
 #include "../h/typelimits.h"  // Hyperion: a mod's types
+#include "../port/loop/port_workers.h"  // Hyperion: PortWorkersFor
 #include "../port/replays/port_snap.h"  // Hyperion: the trainer's snapshots hold it
 #include "../h/selectlimits.h"  // Hyperion: SELECTION_MAX, SELECTION_HUMANS
+#include "../h/cells.h"  // Hyperion: a cell's walk puts off animations and draw rows
 
 // grp.h is here because CSprite::Draw computes a frame pointer to hand to the image's own
 // render procedure, and CSprite::Init reads GROUP::wMaxWidth and wMaxHeight to cache the
@@ -393,6 +399,7 @@ CSprite *CSprite::Create(int nSpriteID, int x, int y, BYTE bPlayer) {
   reinterpret_cast<CLink *>(pSprite)->PrependThis(
       reinterpret_cast<CLink **>(&g_spriteRowHead[nTile]),
       reinterpret_cast<CLink **>(&g_spriteRowTail[nTile]));
+  PortGlideNew(pSprite->wIndex);  // Hyperion: not the slot's last sprite's way (port_glide.h)
   return pSprite;
 }
 
@@ -444,13 +451,75 @@ void CalcAllDrawRects() {
 // the view's, which the state check leaves out (port_synchash.cpp, Image), and a click is
 // tested against rows in view. On a large map this was every image of the game each drawn
 // frame (analysis-render.md, option 1).
-void CalcDrawRectsInRows(DWORD yTop, DWORD yBottom) {
-  for (DWORD y = yTop; y <= yBottom && y < gwMapHeight; y++) {
+// A wide view's rows are split among the worker threads: an image's update writes only its own
+// fields, each image is in one sprite and each sprite in one row, and nothing else runs.
+// The draw list's sides on the map, in pixels (PriorityListCull).
+static int g_nListLeft = INT_MIN, g_nListRight = INT_MAX;
+// What HYPERION_LIST_CHECK reads: classic's last row and the view's corner.
+static int g_nListClassicBottom, g_nListScrollX, g_nListScrollY;
+
+int PriorityListCull(int nScrollX, int nScrollY, int nTop, int nBottom) {
+  g_nListLeft = INT_MIN;
+  g_nListRight = INT_MAX;
+  g_nListClassicBottom = nBottom;
+  g_nListScrollX = nScrollX;
+  g_nListScrollY = nScrollY;
+  static int s_nClassic = -1;  // HYPERION_LIST_CLASSIC=1: classic's list, to compare with
+  if (s_nClassic < 0) {
+    const char *psz = getenv("HYPERION_LIST_CLASSIC");
+    s_nClassic = psz != NULL && atoi(psz) == 1 ? 1 : 0;
+  }
+  if (s_nClassic != 0 || PortLooksAny())
+    return nBottom;
+  // an image's offset is a signed byte each way; the health bars', the selection's and the
+  // placement's groups are no wider than a unit; and some room for a camera that moves
+  // between the list and the draw
+  int nHalf = (ImageGroupsSide() + 1) / 2;
+  if (nHalf < 320)
+    nHalf = 320;
+  const int nReach = 128 + nHalf + PortLightsReach() + 64;
+  g_nListLeft = nScrollX - nReach;
+  g_nListRight = nScrollX + g_portView.nWidth + nReach;
+  int nLast = (nScrollY + g_portView.nMapRows + nReach) / 32;
+  if (nLast < nTop + 13)
+    nLast = nTop + 13;  // the rows the sight hash folds (CSprite::SightHashUpdate)
+  return nBottom < nLast ? nBottom : nLast;
+}
+
+static void DrawRectsRows(DWORD yTop, DWORD yEnd) {
+  const int nLeft = g_nListLeft, nRight = g_nListRight;
+  for (DWORD y = yTop; y < yEnd; y++) {
     for (CSprite *pSprite = g_spriteRowHead[y]; pSprite; pSprite = pSprite->pNext) {
+      const int x = PosS(pSprite->wPosX);
+      if (x < nLeft || x > nRight)
+        continue;
+      // a sprite that moved in the last step, drawn part of the way back (port_glide.h)
+      int nDx, nDy;
+      if (PortGlideOf(pSprite->wIndex, x, PosS(pSprite->wPosY), &nDx, &nDy)) {
+        for (CImage *pImage = pSprite->pImageHead; pImage; pImage = pImage->pNext)
+          pImage->DrawUpdateRectBy(nDx, nDy);
+        continue;
+      }
       for (CImage *pImage = pSprite->pImageHead; pImage; pImage = pImage->pNext)
         pImage->DrawUpdateRect();
     }
   }
+}
+
+void CalcDrawRectsInRows(DWORD yTop, DWORD yBottom) {
+  const DWORD yEnd = yBottom + 1 < gwMapHeight ? yBottom + 1 : gwMapHeight;
+  if (yTop >= yEnd)
+    return;
+  const DWORD nPart = 8;
+  const int nParts = static_cast<int>((yEnd - yTop + nPart - 1) / nPart);
+  if (nParts < 8 || PortWorkersCount() < 2) {
+    DrawRectsRows(yTop, yEnd);
+    return;
+  }
+  PortWorkersFor(nParts, [yTop, yEnd, nPart](int k) {
+    const DWORD y0 = yTop + k * nPart;
+    DrawRectsRows(y0, y0 + nPart < yEnd ? y0 + nPart : yEnd);
+  });
 }
 
 // The bare image walk, and the shape eleven
@@ -692,6 +761,223 @@ void CSprite::Draw() {
     PortLookSpriteDrawn(this, nLook);  // Hyperion: its look's plume over it
 }
 
+// Hyperion: a long draw list recorded for the GPU's scene by the worker threads, a run of the
+// list's sprites a thread (port_scene.h, the sprite pass in parts). With the GPU alone drawing
+// the map, CSprite::Draw comes to one report for each image shown: its frame, where, and the
+// table its draw function reads. DrawPartSprite makes the same reports of a sprite whose images
+// are all drawn plainly, as a shadow, or in a player's colour, into its part's own store, and
+// are all drawn plainly, as a shadow, in a player's colour, translucent, or as an enemy's
+// cloaked unit, into its part's own store, and reads nothing a draw changes; an image's light
+// it keeps for the join. A sprite with anything else (a selection's mark, the viewer's own
+// cloaked unit, whose remap rows are staged for it, a warping building, a frame not yet in the
+// atlas) it leaves to the game's thread, which draws it with CSprite::Draw where the parts are
+// joined, between the sprites before and after it in the list. Presentation only.
+// HYPERION_SCENE_PARTS=0 is the single walk; =check makes that walk as well and compares
+// (hyperion_scene_parts.log).
+enum { DRAW_PART_SPRITES = 384, DRAW_PARTS_FROM = 2048 };
+
+// An image's light, told to the lights where the parts are joined (PortLightImage).
+struct DrawPartLight {
+  DWORD nSprite;  // its sprite's place in the part
+  unsigned int nImage;
+  int nMapX, nMapY;
+};
+
+struct DrawPartStop {
+  unsigned int nAt;  // the part's primitives before it
+  CSprite *pSprite;  // drawn by the game's thread
+  int nWhy;
+  DWORD nSprite;     // its place in the part
+};
+// What a part's thread leaves beside its primitives.
+struct DrawPartSide {
+  std::vector<DrawPartStop> stops;
+  std::vector<DrawPartLight> lights;
+};
+// How the pass draws a cloaked unit's distortion (PortRleDrawInvis).
+enum { DRAW_PART_INVIS_DISTORT, DRAW_PART_INVIS_NONE, DRAW_PART_INVIS_GAME };
+// Why a part left a sprite to the game's thread; from DRAW_PART_OTHER on, the draw function
+// (the image's palette type) it does not record.
+enum { DRAW_PART_DONE, DRAW_PART_CLOAK, DRAW_PART_LIGHT, DRAW_PART_MARK, DRAW_PART_FRAME, DRAW_PART_OTHER, DRAW_PART_WHYS = DRAW_PART_OTHER + 19 };
+
+static int DrawPartSprite(CSprite *pSprite, ScenePart *pPart, DrawPartSide *pSide, DWORD nSprite,
+                          bool bNoSmallShadows, int nInvis, bool bKeepDirty) {
+  // a cloak's remap rows are staged for the sprite's own draws (prepare_visible_cloak_draw)
+  if (pSprite->pMainImage != 0 && (BYTE)(pSprite->pMainImage->bPaletteType - 5) <= 2)
+    return DRAW_PART_CLOAK;
+  static void *const s_pfnNormal = reinterpret_cast<void *>(&PortRleDrawNormal);
+  static void *const s_pfnNormalFlip = reinterpret_cast<void *>(&PortRleDrawNormalHflip);
+  static void *const s_pfnShadow = reinterpret_cast<void *>(&PortRleDrawShadow);
+  static void *const s_pfnShadowFlip = reinterpret_cast<void *>(&PortRleDrawShadowHflip);
+  static void *const s_pfnSide = reinterpret_cast<void *>(&rle_draw_playerside);
+  static void *const s_pfnSideFlip = reinterpret_cast<void *>(&rle_draw_playerside_hflip);
+  static void *const s_pfnEffect = reinterpret_cast<void *>(&PortRleDrawEffect);
+  static void *const s_pfnEffectFlip = reinterpret_cast<void *>(&PortRleDrawEffectHflip);
+  static void *const s_pfnInvis = reinterpret_cast<void *>(&rle_draw_invis);
+  static void *const s_pfnInvisFlip = reinterpret_cast<void *>(&rle_draw_invis_hflip);
+  static void *const s_pfnHidden = reinterpret_cast<void *>(&PortRleDrawInvis);
+  static void *const s_pfnHiddenFlip = reinterpret_cast<void *>(&PortRleDrawInvisHflip);
+  BYTE bColor = get_unit_color_override(pSprite->bCreator);  // sub_41D740's slot
+
+  for (CImage *pImage = pSprite->pImageTail; pImage; pImage = pImage->pPrev) {
+    if (pImage->flags.w & 0x40)
+      continue;
+    if (PortLightImageGives(pImage->wImageID)) {
+      const DrawPartLight light = {nSprite, pImage->wImageID, pImage->wMapX, pImage->wMapY};
+      pSide->lights.push_back(light);
+    }
+    const short h = pImage->wDrawHeight, w = pImage->wDrawWidth;
+    if (h <= 0 || w <= 0)
+      continue;
+    if (!((pImage->flags.w & 1) || IsInvalSet(pImage)))
+      continue;
+    // a selection's mark or health bar (PortSelectionImageShown, g_bHpBarsLast)
+    if (pImage->bPaletteType == 0x0B || (pImage->wImageID >= 0x231 && pImage->wImageID <= 0x244))
+      return DRAW_PART_MARK;
+    if (!GroupHasFrame(pImage->pGroup, pImage->wFrameIndex))
+      return DRAW_PART_FRAME;
+    const FRAME *pFrame = &pImage->pGroup->frames[pImage->wFrameIndex];
+    void *const pfn = pImage->pfnRender;
+    const unsigned int nArt = (static_cast<unsigned int>(pImage->wImageID) & 0xFFFF) |
+                              (static_cast<unsigned int>(pImage->wFrameIndex) << 16);
+    const unsigned int nArtGrp = (static_cast<unsigned int>(pImage->pGroup->wMaxWidth) & 0xFFFF) |
+                                 (static_cast<unsigned int>(pImage->pGroup->wMaxHeight) << 16);
+    int nDraw = SCENE_PART_NORMAL;
+    bool bMirror;
+    BYTE bDrawn = bColor;
+    if (pfn == s_pfnNormal || pfn == s_pfnNormalFlip) {
+      bMirror = pfn == s_pfnNormalFlip;
+    } else if (pfn == s_pfnShadow || pfn == s_pfnShadowFlip) {
+      if (bNoSmallShadows && pFrame->bWidth <= 64 && pFrame->bHeight <= 64)
+        continue;  // left out of a far view (PortRleDrawShadow)
+      nDraw = SCENE_PART_SHADOW;
+      bMirror = pfn == s_pfnShadowFlip;
+    } else if (pfn == s_pfnEffect || pfn == s_pfnEffectFlip) {
+      nDraw = SCENE_PART_EFFECT;
+      bMirror = pfn == s_pfnEffectFlip;
+    } else if (pfn == s_pfnHidden || pfn == s_pfnHiddenFlip) {
+      // rle_draw_invis_asm: an enemy's cloaked unit, the distortion alone
+      if (nInvis == DRAW_PART_INVIS_GAME)
+        return DRAW_PART_OTHER + 3;
+      if (nInvis == DRAW_PART_INVIS_NONE)
+        continue;
+      nDraw = SCENE_PART_DISTORT;
+      bMirror = pfn == s_pfnHiddenFlip;
+    } else if (pfn == s_pfnInvis || pfn == s_pfnInvisFlip) {
+      // rle_draw_invis: the distortion, then the brighter colours of the unit's own
+      if (nInvis == DRAW_PART_INVIS_GAME)
+        return DRAW_PART_OTHER + 3;
+      bMirror = pfn == s_pfnInvisFlip;
+      if (nInvis == DRAW_PART_INVIS_DISTORT &&
+          !PortScenePartImage(pPart, SCENE_PART_DISTORT, bMirror, pImage->wScreenX, pImage->wScreenY, pFrame,
+                              pImage->wGrpX, pImage->wGrpY, w, h, bDrawn, NULL, 0, nArt, nArtGrp))
+        return DRAW_PART_FRAME;
+      nDraw = SCENE_PART_UNCLOAKED;
+    } else if (pfn == s_pfnSide || pfn == s_pfnSideFlip) {
+      // rle_draw_playerside: the image's own slot, and the sprite's put back through the
+      // override once more
+      bMirror = pfn == s_pfnSideFlip;
+      bDrawn = get_unit_color_override(pImage->coloringData.b);
+      bColor = get_unit_color_override(bColor);
+    } else {
+      return DRAW_PART_OTHER + (pImage->bPaletteType < 18 ? pImage->bPaletteType : 18);
+    }
+    if (!PortScenePartImage(pPart, nDraw, bMirror, pImage->wScreenX, pImage->wScreenY, pFrame, pImage->wGrpX,
+                            pImage->wGrpY, w, h, bDrawn,
+                            reinterpret_cast<const void *>(static_cast<DWORD_PTR>(pImage->coloringData.dw)),
+                            static_cast<unsigned int>(pImage->coloringData.dw), nArt, nArtGrp))
+      return DRAW_PART_FRAME;
+  }
+  if (!bKeepDirty)
+    for (CImage *pImage = pSprite->pImageTail; pImage; pImage = pImage->pPrev)
+      pImage->flags.w &= 0xFFFE;
+  return DRAW_PART_DONE;
+}
+
+// The list's n sprites, ppList[n - 1] the first drawn. False when the pass is not one to
+// record in parts, with nothing drawn.
+static bool DrawAllParts(CSprite **ppList, DWORD n) {
+  static int s_nMode = -1;  // 0 the single walk, 1 in parts, 2 both and compared
+  if (s_nMode < 0) {
+    const char *psz = getenv("HYPERION_SCENE_PARTS");
+    s_nMode = psz == NULL ? 1 : strcmp(psz, "check") == 0 ? 2 : atoi(psz) != 0 ? 1 : 0;
+  }
+  // (one thread would record the parts one after another, each with its own lookups)
+  if (s_nMode == 0 || n < DRAW_PARTS_FROM || PortLooksAny() || PortWorkersCount() <= 1)
+    return false;
+  const int nParts = static_cast<int>((n + DRAW_PART_SPRITES - 1) / DRAW_PART_SPRITES);
+  if (!PortScenePartsBegin(nParts))
+    return false;
+  static std::vector<DrawPartSide> s_sides;
+  if (s_sides.size() < static_cast<size_t>(nParts))
+    s_sides.resize(nParts);
+  const bool bNoSmallShadows = PortSceneFarNoShadows() != 0;
+  const int nInvis = PortRleInvisFar();
+  const bool bCheck = s_nMode == 2;
+  // the check's two walks start from the same staged cloak rows (prepare_visible_cloak_draw)
+  BYTE abCloakRows[0x800];
+  if (bCheck && dword_508890 != 0)
+    memcpy(abCloakRows, reinterpret_cast<BYTE *>(dword_508890) + 0x800, sizeof abCloakRows);
+
+  PortWorkersFor(nParts, [=](int nPart) {
+    ScenePart *const pPart = PortScenePartAt(nPart);
+    DrawPartSide &side = s_sides[nPart];
+    side.stops.clear();
+    side.lights.clear();
+    const DWORD nFirst = n - 1 - static_cast<DWORD>(nPart) * DRAW_PART_SPRITES;
+    const DWORD nCount = nFirst + 1 < DRAW_PART_SPRITES ? nFirst + 1 : DRAW_PART_SPRITES;
+    for (DWORD k = 0; k < nCount; ++k) {
+      const DWORD i = nFirst - k;
+      // the sprites ahead are far apart in memory (priority_iter_next)
+      if (i >= 8) {
+        HX_PREFETCH(ppList[i - 8]);
+        HX_PREFETCH(ppList[i - 4]->pImageTail);
+      }
+      const unsigned int nAt = PortScenePartCount(pPart);
+      const size_t nLights = side.lights.size();
+      const int nWhy = DrawPartSprite(ppList[i], pPart, &side, k, bNoSmallShadows, nInvis, bCheck);
+      if (nWhy != DRAW_PART_DONE) {
+        PortScenePartCut(pPart, nAt);
+        side.lights.resize(nLights);
+        const DrawPartStop stop = {nAt, ppList[i], nWhy, k};
+        side.stops.push_back(stop);
+      }
+    }
+  });
+
+  const unsigned int nFrom = PortScenePrimCount();
+  unsigned int anByGame[DRAW_PART_WHYS] = {};
+  for (int nPart = 0; nPart < nParts; ++nPart) {
+    const ScenePart *const pPart = PortScenePartAt(nPart);
+    const DrawPartSide &side = s_sides[nPart];
+    unsigned int nAt = 0;
+    size_t nLight = 0;
+    for (const DrawPartStop &stop : side.stops) {
+      PortScenePartJoin(pPart, nAt, stop.nAt);
+      nAt = stop.nAt;
+      // the lights in the list's order, as the lights keep the first of a pass
+      for (; nLight < side.lights.size() && side.lights[nLight].nSprite < stop.nSprite; ++nLight)
+        PortLightImage(side.lights[nLight].nImage, side.lights[nLight].nMapX, side.lights[nLight].nMapY);
+      stop.pSprite->Draw();
+      ++anByGame[stop.nWhy];
+    }
+    PortScenePartJoin(pPart, nAt, PortScenePartCount(pPart));
+    for (; nLight < side.lights.size(); ++nLight)
+      PortLightImage(side.lights[nLight].nImage, side.lights[nLight].nMapX, side.lights[nLight].nMapY);
+  }
+  if (bCheck) {
+    PortScenePartsCheckBegin(nFrom);
+    if (dword_508890 != 0)
+      memcpy(reinterpret_cast<BYTE *>(dword_508890) + 0x800, abCloakRows, sizeof abCloakRows);
+    PortLightsBegin();
+    g_nHpBars = 0;
+    for (DWORD i = n; i-- > 0;)
+      ppList[i]->Draw();
+    PortScenePartsCheckEnd(nFrom, n, anByGame, DRAW_PART_WHYS);
+  }
+  return true;
+}
+
 // Draw every sprite the priority list hands
 //           back, in list order. The body is CSprite::Draw spliced in by /Ob2, so
 //           Draw's definition above has to stay in this TU; 1.17 inlined it too.
@@ -701,8 +987,18 @@ void CSprite::DrawAll() {
   PortMapMarkRecord();  // Hyperion: the ground's marks, which the sprites then cover (port_mapmark.h)
   g_bHpBarsLast = true;  // Hyperion: the health bars after every sprite (above)
   g_nHpBars = 0;
-  for (CSprite *pSprite = priority_iter_begin(); pSprite;
-       pSprite = priority_iter_next())
+  CSprite *pSprite = priority_iter_begin();
+#if !defined(_M_IX86)
+  if (pSprite != 0) {  // Hyperion: a long list in parts on the worker threads (above)
+    DWORD nRest;
+    CSprite **const ppList = priority_iter_rest(&nRest);
+    if (DrawAllParts(ppList, nRest + 1))
+      pSprite = 0;
+    else
+      pSprite = priority_iter_resume(nRest);
+  }
+#endif
+  for (; pSprite; pSprite = priority_iter_next())
     pSprite->Draw();
   g_bHpBarsLast = false;
   for (int i = 0; i < g_nHpBars; ++i) {
@@ -940,8 +1236,10 @@ sprite_key_t CSprite::GetSpritePriority() {
   // bits each, a row past 8,191 pixels spilling into the elevation's: the same fields in
   // the same order, wider. The index holds 20 bits, the flag one, the row 24 with
   // a bias for a row above the map, the elevation the bits above. A 1.17 game keeps 1.17's
-  // key, so it draws as 1.17 does.
-  if (HxLimits()) {
+  // key, so it draws as 1.17 does. The pool is asked too: a game by Hyperion's rules on a
+  // classic map has the large one, and an index past 13 bits covers the flag that puts a
+  // turret over its tank.
+  if (HxLimits() || g_pools.sprites > 0x2000) {
     const sprite_key_t qRow = static_cast<sprite_key_t>((static_cast<int>(nRow) + 0x8000) & 0xFFFFFF);
     return static_cast<sprite_key_t>(this->bElevationLevel) << 45 | qRow << 21 |
            static_cast<sprite_key_t>((this->flags.b & 0x10) != 0) << 20 | this->wIndex;
@@ -1449,25 +1747,145 @@ BYTE CSprite::RemoveTeamCircle() {
 //           visibility byte meets the local player's mask, the replay arm uses the replay
 //           mask and also admits creator 11 when "show all" is on. SightHashUpdate is called,
 //           not inlined (its __declspec(noinline)).
+// HYPERION_LIST_CHECK=1: every seen sprite classic lists and the list leaves out is given its
+// rectangles and tested. None of its images may show in the view, nor a light of one reach it;
+// one that does is logged, and every 600 lists how many sprites the last left out.
+static void PriorityListCheck(DWORD yTop, DWORD yBottom) {
+  static unsigned s_nLists, s_nBad;
+  const int nViewRight = g_nListScrollX + g_portView.nWidth, nViewBottom = g_nListScrollY + g_portView.nMapRows;
+  unsigned nOut = 0;
+  for (DWORD y = yTop; y <= static_cast<DWORD>(g_nListClassicBottom); y++) {
+    for (CSprite *pSprite = g_spriteRowHead[y]; pSprite; pSprite = pSprite->pNext) {
+      const int x = PosS(pSprite->wPosX);
+      if (y <= yBottom && x >= g_nListLeft && x <= g_nListRight)
+        continue;
+      const bool bSeen = gPlayback == 0 ? (pSprite->bVisibilityFlags & (BYTE)gdwLocalMask) != 0
+                                        : (pSprite->bVisibilityFlags & (BYTE)gdwReplayVisionMask) ||
+                                              (sgbShowAll_g && pSprite->bCreator == 0x0B) || ViewHxSpriteSeen(pSprite);
+      if (!bSeen)
+        continue;
+      ++nOut;
+      for (CImage *pImage = pSprite->pImageHead; pImage; pImage = pImage->pNext) {
+        if (pImage->flags.w & 0x40)
+          continue;
+        pImage->DrawUpdateRect();
+        const bool bShows = static_cast<short>(pImage->wDrawWidth) > 0 && static_cast<short>(pImage->wDrawHeight) > 0;
+        const int nLight = PortLightImageReach(pImage->wImageID);
+        const int nMapX = pImage->wMapX, nMapY = pImage->wMapY;
+        const bool bLights = nLight > 0 && nMapX > g_nListScrollX - nLight && nMapX < nViewRight + nLight &&
+                             nMapY > g_nListScrollY - nLight && nMapY < nViewBottom + nLight;
+        if ((bShows || bLights) && s_nBad++ < 200)
+          if (FILE *f = fopen("hyperion_list_check.log", "a")) {
+            fprintf(f, "left out and %s: sprite %d image %d at %d,%d, the view %d,%d to %d,%d, the list's sides %d and %d, row %u of %u\n",
+                    bShows ? "shown" : "lighting", static_cast<int>(pSprite->wSpriteID), static_cast<int>(pImage->wImageID),
+                    nMapX, nMapY, g_nListScrollX, g_nListScrollY, nViewRight, nViewBottom, g_nListLeft, g_nListRight, y,
+                    yBottom);
+            fclose(f);
+          }
+      }
+    }
+  }
+  if (s_nLists++ % 600 == 0)
+    if (FILE *f = fopen("hyperion_list_check.log", "a")) {
+      fprintf(f, "list %u: %u seen sprites left out, rows %u to %u of classic's %d, %u faults so far\n", s_nLists, nOut,
+              yTop, yBottom, g_nListClassicBottom, s_nBad);
+      fclose(f);
+    }
+}
+
+// Hyperion: a flat list's rows read on the worker threads, sixteen rows a part: each part's
+// sprites with their keys and their rows of the sight hash, then taken into the list part by
+// part. The list is put in order afterwards (PriorityFlatOrder) and a row's bit turns the same
+// in any order, so the list and the hash are the walk's below. The rows of a whole 1,024-tile
+// map hold 90,000 sprites, each a read of memory far from the last.
+struct ListItem {
+  sprite_key_t qKey;
+  CSprite *pSprite;  // NULL: seen and past the list's sides
+  int nHashRow;      // -1: none
+};
+
+static void PriorityAddRangeParts(DWORD yTop, DWORD yBottom) {
+  static std::vector<std::vector<ListItem> > s_parts;
+  const int nLeft = g_nListLeft, nRight = g_nListRight;
+  const bool bLive = gPlayback == 0;
+  const bool bGiven = !bLive && sgbShowAll_g != 0 && ViewGivenMark();
+  const DWORD nPart = 16;
+  const int nParts = static_cast<int>((yBottom - yTop + nPart) / nPart);
+  if (s_parts.size() < static_cast<size_t>(nParts))
+    s_parts.resize(nParts);
+  PortWorkersFor(nParts, [=](int k) {
+    std::vector<ListItem> &out = s_parts[k];
+    out.clear();
+    const DWORD y0 = yTop + k * nPart;
+    const DWORD y1 = y0 + nPart - 1 < yBottom ? y0 + nPart - 1 : yBottom;
+    for (DWORD y = y0; y <= y1; y++) {
+      for (CSprite *pSprite = g_spriteRowHead[y]; pSprite; pSprite = pSprite->pNext) {
+        const bool bSeen = bLive ? (pSprite->bVisibilityFlags & (BYTE)gdwLocalMask) != 0
+                                 : (pSprite->bVisibilityFlags & (BYTE)gdwReplayVisionMask) ||
+                                       (sgbShowAll_g && pSprite->bCreator == 0x0B) || ViewHxSpriteSeen(pSprite);
+        const int x = PosS(pSprite->wPosX);
+        const bool bListed = x >= nLeft && x <= nRight;
+        ListItem item;
+        if (bSeen) {
+          item.nHashRow = priority_hash_row(pSprite);
+          if (!bListed && item.nHashRow < 0)
+            continue;
+        } else if (bGiven && bListed && !(pSprite->flags.b & 0x20) && ViewGiven(pSprite)) {
+          item.nHashRow = -1;
+        } else {
+          continue;
+        }
+        item.pSprite = bListed ? pSprite : NULL;
+        item.qKey = bListed ? pSprite->GetSpritePriority() : 0;
+        out.push_back(item);
+      }
+    }
+  });
+  for (int k = 0; k < nParts; ++k)
+    for (const ListItem &item : s_parts[k])
+      priority_take(item.pSprite, item.qKey, item.nHashRow);
+}
+
 void CSprite::PriorityAddRange(DWORD yTop, DWORD yBottom) {
   priority_init();
+  // Hyperion: a seen sprite past the list's sides is not listed (PriorityListCull); its row's
+  // bit of the sight hash turns as if it were
+  const int nLeft = g_nListLeft, nRight = g_nListRight;
 
-  if (gPlayback == 0) {
+  if (priority_flat() && yBottom >= yTop + 127 && PortWorkersCount() >= 2) {
+    PriorityAddRangeParts(yTop, yBottom);
+  } else if (gPlayback == 0) {
     for (DWORD y = yTop; y <= yBottom; y++) {
       for (CSprite *pSprite = g_spriteRowHead[y]; pSprite;
            pSprite = pSprite->pNext) {
-        if (pSprite->bVisibilityFlags & (BYTE)gdwLocalMask)
-          priority_add(pSprite);
+        if (pSprite->bVisibilityFlags & (BYTE)gdwLocalMask) {
+          const int x = PosS(pSprite->wPosX);
+          if (x < nLeft || x > nRight)
+            priority_skip(pSprite);
+          else
+            priority_add(pSprite);
+        }
       }
     }
   } else {
+    // Hyperion: Show All shows the units given to the neutral slot too (playervision.h)
+    const bool bGiven = sgbShowAll_g != 0 && ViewGivenMark();
     for (DWORD y = yTop; y <= yBottom; y++) {
       for (CSprite *pSprite = g_spriteRowHead[y]; pSprite;
            pSprite = pSprite->pNext) {
         if ((pSprite->bVisibilityFlags & (BYTE)gdwReplayVisionMask) ||
             (sgbShowAll_g && pSprite->bCreator == 0x0B) ||
-            ViewHxSpriteSeen(pSprite))  // Hyperion: the viewer's slots past 7 (stage D)
-          priority_add(pSprite);
+            ViewHxSpriteSeen(pSprite)) {  // Hyperion: the viewer's slots past 7 (stage D)
+          const int x = PosS(pSprite->wPosX);
+          if (x < nLeft || x > nRight)
+            priority_skip(pSprite);
+          else
+            priority_add(pSprite);
+        } else if (bGiven && !(pSprite->flags.b & 0x20) && ViewGiven(pSprite)) {
+          const int x = PosS(pSprite->wPosX);
+          if (x >= nLeft && x <= nRight)
+            priority_show(pSprite);
+        }
       }
     }
   }
@@ -1476,6 +1894,9 @@ void CSprite::PriorityAddRange(DWORD yTop, DWORD yBottom) {
     sgbVisHashEnabled_g = 0;
     CSprite::SightHashUpdate(yTop);
   }
+  static const bool s_bCheck = getenv("HYPERION_LIST_CHECK") != NULL;  // Hyperion
+  if (s_bCheck)
+    PriorityListCheck(yTop, yBottom);
 }
 
 // Pixel Y to tile row, clamped to the map.
@@ -1513,6 +1934,7 @@ void prepare_visible_cloak_draw(BYTE bPaletteType, BYTE bPlayer) {
 
   for (int i = 0; i < 8; i++)
     memcpy(pDst + i * 0x100, pBase + (byte_529056[nColor][i] << 8), 0x100);
+  PortSceneTableStaged(pBase, nColor);  // Hyperion: the table store keeps it by the colour
 }
 
 // Clear the team-circle counter and remove
@@ -1597,6 +2019,10 @@ void CSprite::MakeDirty() {
 //           every iteration since the call can move it. Two nested ifs, or the inverted
 //           `continue` form, flip the branch senses.
 void CSprite::SetAnimation(BYTE bAnim, int bForce) {
+  if (CellsWalking()) {  // Hyperion: set at the walk's end, in the walk's order (cells.h)
+    CellAnimation(this, bAnim, bForce);
+    return;
+  }
   for (CImage *pImage = this->pImageHead; pImage; pImage = pImage->pNext)
     if (bForce || !(this->flags.b & 0x80))
       pImage->SetAnimation(bAnim);
@@ -1923,6 +2349,81 @@ void CSprite::Update() {
   }
 }
 
+// Hyperion: Update's quiet part (cells.h), on any thread: the images in their order while
+// each one's update procedure is the empty one and its script meets only opcodes that change
+// nothing but the unit and its sprite (CImage::RunScript stops before another). False when it
+// stopped, with the image and whether inside its script; no image is removed here, as only an
+// opcode that is not quiet removes one. The view's images (a circle, a bar) are passed over,
+// so that where it stops is the game's alone; UpdateView updates them.
+bool CSprite::UpdateQuiet(CImage **ppImage, bool *pbScript, bool *pbView) {
+  for (CImage *pImage = this->pImageHead; pImage; pImage = pImage->pNext) {
+    if (ImageOfView(pImage)) {
+      *pbView = true;
+      continue;
+    }
+    if (!ImageUpdateQuiet(pImage)) {
+      *ppImage = pImage;
+      *pbScript = false;
+      return false;
+    }
+    pImage->pfnUpdate(pImage);
+    t_pCell->bScriptStopped = false;
+    pImage->RunScript(reinterpret_cast<BYTE *>(&pImage->wIscriptHeader), 0, 0);
+    if (t_pCell->bScriptStopped) {
+      *ppImage = pImage;
+      *pbScript = true;
+      return false;
+    }
+  }
+  return true;
+}
+
+// Hyperion: the rest of Update from the image its quiet part stopped at: that image's
+// update procedure unless it stopped inside its script, its script, then the images after it
+// as Update takes them, and the view's images last. An image that is gone by now (another
+// unit's step removed it) ends the game's images' update there.
+void CSprite::UpdateRest(CImage *pFrom, bool bScript) {
+  CImage *pImage = this->pImageHead;
+  while (pImage && pImage != pFrom)
+    pImage = pImage->pNext;
+  while (pImage) {
+    CImage *pNext = pImage->pNext;
+    if (ImageOfView(pImage)) {
+      pImage = pNext;
+      continue;
+    }
+    if (!bScript)
+      pImage->pfnUpdate(pImage);
+    bScript = false;
+    pImage->RunScript(reinterpret_cast<BYTE *>(&pImage->wIscriptHeader), 0, 0);
+    if (!this->pImageHead) {
+      int nTile = this->GetYTile();
+      reinterpret_cast<CLink *>(this)->Unlink(
+          reinterpret_cast<CLink **>(&g_spriteRowHead[nTile]),
+          reinterpret_cast<CLink **>(&g_spriteRowTail[nTile]));
+      reinterpret_cast<CLink *>(this)->PrependThis(
+          reinterpret_cast<CLink **>(&sprites_sgpFreeHead),
+          reinterpret_cast<CLink **>(&sprites_sgpFreeTail));
+    }
+    pImage = pNext;
+  }
+  if (this->pImageHead)
+    UpdateView();
+}
+
+// Hyperion: the update of the view's images, which the quiet part passed over.
+void CSprite::UpdateView() {
+  CImage *pImage = this->pImageHead;
+  while (pImage) {
+    CImage *pNext = pImage->pNext;
+    if (ImageOfView(pImage)) {
+      pImage->pfnUpdate(pImage);
+      pImage->RunScript(reinterpret_cast<BYTE *>(&pImage->wIscriptHeader), 0, 0);
+    }
+    pImage = pNext;
+  }
+}
+
 // The inverse of EncodeListForSave: every
 //           1-based pool id stored in a pointer field is turned back into the pointer.
 //           CImage::GetImage is a real call; GetSprite above is inlined.
@@ -2048,6 +2549,7 @@ __declspec(noinline) BYTE CSprite::RemoveCircle() {
 void CSprite::SetPosition(upos_t x, upos_t y) {
   if (this->wPosX == x && PosU(this->wPosY) == y)
     return;
+  PortGlideMoved(this->wIndex, PosS(this->wPosX), PosS(this->wPosY));  // Hyperion (port_glide.h)
   int nOldRow = this->wPosY / 32;
   if (nOldRow < 0)
     nOldRow = 0;
@@ -2061,15 +2563,38 @@ void CSprite::SetPosition(upos_t x, upos_t y) {
   else if (nNewRow >= gwMapHeight)
     nNewRow = gwMapHeight - 1;
   if (nOldRow != nNewRow) {
-    reinterpret_cast<CLink *>(this)->Unlink(
-        reinterpret_cast<CLink **>(&g_spriteRowHead[nOldRow]),
-        reinterpret_cast<CLink **>(&g_spriteRowTail[nOldRow]));
-    reinterpret_cast<CLink *>(this)->PrependThis(
-        reinterpret_cast<CLink **>(&g_spriteRowHead[nNewRow]),
-        reinterpret_cast<CLink **>(&g_spriteRowTail[nNewRow]));
+    if (CellsWalking()) {
+      // Hyperion: a row's list crosses the cells, so the sprite changes rows at the walk's end
+      CellSpriteRow(this, nOldRow);
+    } else {
+      reinterpret_cast<CLink *>(this)->Unlink(
+          reinterpret_cast<CLink **>(&g_spriteRowHead[nOldRow]),
+          reinterpret_cast<CLink **>(&g_spriteRowTail[nOldRow]));
+      reinterpret_cast<CLink *>(this)->PrependThis(
+          reinterpret_cast<CLink **>(&g_spriteRowHead[nNewRow]),
+          reinterpret_cast<CLink **>(&g_spriteRowTail[nNewRow]));
+    }
   }
   for (CImage *pImage = this->pImageHead; pImage != 0; pImage = pImage->pNext)
     pImage->flags.w |= 1;
+}
+
+// Hyperion: the sprite from the draw row it was in as a cell's walk began to the one it stands
+// in now (cells.h), as SetPosition moves it.
+void SpriteRowMove(CSprite *pSprite, int nOldRow) {
+  int nNewRow = PosS(pSprite->wPosY) / 32;
+  if (nNewRow < 0)
+    nNewRow = 0;
+  else if (nNewRow >= gwMapHeight)
+    nNewRow = gwMapHeight - 1;
+  if (nOldRow == nNewRow)
+    return;
+  reinterpret_cast<CLink *>(pSprite)->Unlink(
+      reinterpret_cast<CLink **>(&g_spriteRowHead[nOldRow]),
+      reinterpret_cast<CLink **>(&g_spriteRowTail[nOldRow]));
+  reinterpret_cast<CLink *>(pSprite)->PrependThis(
+      reinterpret_cast<CLink **>(&g_spriteRowHead[nNewRow]),
+      reinterpret_cast<CLink **>(&g_spriteRowTail[nNewRow]));
 }
 
 // Restores the selection state after

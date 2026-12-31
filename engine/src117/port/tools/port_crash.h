@@ -25,6 +25,11 @@ void __cdecl PortCrashCritical(const char *pszText);
 // av, abort, terminate, throw, invalid or purecall; where is "menus" or "game".
 void __cdecl PortCrashTest(const char *pszWhere);
 
+// Called on a thread that runs the game's frames in the main thread's place (port_tick.cpp): a
+// fault on it is reported as one on the game's thread, with the replay so far, and room is
+// kept on its stack for the report of an overflow.
+void __cdecl PortCrashGameThread(void);
+
 // Another thread's call stack, a line a frame, for the start-up's watchdog (port_startup.cpp):
 // its length, 0 where it cannot be read (off Windows).
 int __cdecl PortCrashThreadStack(void *hThread, char *buf, int cb);

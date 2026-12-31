@@ -328,6 +328,7 @@ void DrawFace(float x, float y, float w, float h, void *)
 // name will not do.
 void NameForm(const char *pszOk)
 {
+  DialogIsUp();
   Decl f;
   f.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
   f.d.layout.sizing.width = Grow();
@@ -343,14 +344,14 @@ void NameForm(const char *pszOk)
   Open(row);
   Decl ok;
   ok.d.id = Id("pfok");
-  ok.d.layout.sizing.width = Fixed(Sc(150));
+  ok.d.layout.sizing.width = Fixed(Sc(190));
   ok.d.layout.sizing.height = Fixed(Sc(48));
   const bool bOk = ScButton(ok, pszOk, 0, true) || Key(VK_RETURN);
   Decl no;
   no.d.id = Id("pfno");
-  no.d.layout.sizing.width = Fixed(Sc(150));
+  no.d.layout.sizing.width = Fixed(Sc(190));
   no.d.layout.sizing.height = Fixed(Sc(48));
-  const bool bNo = ScButton(no, PortText("Cancel"), 0, false);
+  const bool bNo = ScButton(PadOn(no, PAD_EAST), PortText("Cancel"), 0, false);
   Close();
   if (!g_msg.empty())
     Text(Keep(g_msg), UI_FACE_TEXT, Fs(16), 0.0f, kScInkAccept, -1, 1.3f);
@@ -371,6 +372,7 @@ void Card(void)
 {
   const std::string me = ProfileCurrent();
   Decl p;
+  PadLayer("pfcard");
   p.d.id = Id("pfcard");
   p.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
   p.d.layout.sizing.width = Fixed(Sc(422));
@@ -482,9 +484,9 @@ void Card(void)
   } else {
     Decl nb;
     nb.d.id = Id("pfnew");
-    nb.d.layout.sizing.width = Fixed(Sc(250));
+    nb.d.layout.sizing.width = Fixed(Sc(290));
     nb.d.layout.sizing.height = Fixed(Sc(48));
-    if (ScButton(nb, PortText("New Profile"), 'W', false))
+    if (ScButton(PadOn(nb, PAD_NORTH), PortText("New Profile"), 'W', false))
       FormOpen(FORM_NEW, "");
   }
   // the whole of every profile (campaign.js's profiles dialog)
@@ -492,7 +494,7 @@ void Card(void)
   mg.d.id = Id("pfmanage");
   mg.d.layout.sizing.width = Fixed(Sc(320));
   mg.d.layout.sizing.height = Fixed(Sc(48));
-  if (ScButton(mg, PortText("Manage Profiles"), 'G', false))
+  if (ScButton(PadOn(mg, PAD_WEST), PortText("Manage Profiles"), 'G', false))
     ProfilesOpen();
   Close();
 
@@ -885,7 +887,7 @@ void ImportDialog(void)
   Decl no = Box("pfino");
   no.d.layout.sizing.width = Fixed(Sc(200));
   no.d.layout.sizing.height = Fixed(Sc(52));
-  const bool bNo = ScButton(no, PortText("Cancel"), 'C', false);
+  const bool bNo = ScButton(PadOn(no, PAD_EAST), PortText("Cancel"), 'C', false);
   Spacer();
   Text(PortText(
            "Settings stay Hyperion\xe2\x80\x99s own; the original\xe2\x80\x99s are in its registry key and are not "
@@ -1113,14 +1115,11 @@ void Manager(void)
     Decl r = Box("pmrow", i);
     const bool bOn = i == g_nSel;
     const bool bHot = Over(r.d.id);
-    if (bTop && Clicked(r.d.id)) {
-      const Uint64 nNow = SDL_GetTicks();
-      const bool bDouble = g_nLastClickRow == i && nNow - g_nLastClick < 450;
-      g_nLastClick = nNow;
-      g_nLastClickRow = i;
+    if (bOn)
+      PadStart(r.d.id);
+    if (bTop && RowPicked(r.d.id)) {
       g_nSel = i;
-      if (bDouble) {
-        g_nLastClickRow = -1;
+      if (DoubleClicked(r.d.id)) {
         ProfileChoose();
       }
     }
@@ -1200,9 +1199,9 @@ void Manager(void)
   ch.d.layout.sizing.height = Fixed(Sc(52));
   const bool bChoose = ScButton(ch, PortText("Choose"), 'E', true, bAny);
   Decl nw = Box("pmnew");
-  nw.d.layout.sizing.width = Fixed(Sc(225));
+  nw.d.layout.sizing.width = Fixed(Sc(270));
   nw.d.layout.sizing.height = Fixed(Sc(52));
-  const bool bNew = ScButton(nw, PortText("New Profile"), 'W', false);
+  const bool bNew = ScButton(PadOn(nw, PAD_NORTH), PortText("New Profile"), 'W', false);
   Decl de = Box("pmdelete");
   de.d.layout.sizing.width = Fixed(Sc(200));
   de.d.layout.sizing.height = Fixed(Sc(52));
@@ -1210,7 +1209,7 @@ void Manager(void)
   Decl cl = Box("pmclose");
   cl.d.layout.sizing.width = Fixed(Sc(200));
   cl.d.layout.sizing.height = Fixed(Sc(52));
-  const bool bClose = ScButton(cl, PortText("Close"), 'C', false);
+  const bool bClose = ScButton(PadOn(cl, PAD_EAST), PortText("Close"), 'C', false);
   Close();
   Close();  // the dialog
   if (!bTop)
@@ -1229,6 +1228,7 @@ void Manager(void)
 void NameDialog(void)
 {
   const bool bNew = g_nForm == FORM_NEW;
+  const ZoomIn zoom(760);
   DialogOpen("pfname", 760, 300, 260, 74);
   // {0} the profile being renamed
   DialogTitle(bNew ? PortText("NEW PROFILE")
@@ -1278,6 +1278,10 @@ void ManageKeys(void)
 // computer and no profile yet, it offers to import them instead.
 void FirstRun(void)
 {
+  DialogIsUp();
+  PadBox("pfflow");
+  const float fTop = Sc(260);
+  const ZoomIn zoom(860);
   Decl scrim;
   scrim.d.id = Id("pfscrim");
   scrim.d.layout.sizing.width = Fixed(static_cast<float>(UiWidth()));
@@ -1296,7 +1300,7 @@ void FirstRun(void)
   d.d.floating.attachTo = CLAY_ATTACH_TO_ROOT;
   d.d.floating.attachPoints.element = CLAY_ATTACH_POINT_CENTER_TOP;
   d.d.floating.attachPoints.parent = CLAY_ATTACH_POINT_CENTER_TOP;
-  d.d.floating.offset.y = Sc(260);
+  d.d.floating.offset.y = fTop;
   d.d.floating.zIndex = 79;
   static UiCustom frame = {0.0f, DrawScFrame, const_cast<UiColor *>(&kScFillSolid)};
   d.d.custom.customData = &frame;
@@ -1341,7 +1345,7 @@ void FirstRun(void)
   no.d.id = Id("pfflowno");
   no.d.layout.sizing.width = Fixed(Sc(250));
   no.d.layout.sizing.height = Fixed(Sc(52));
-  const bool bNo = ScButton(no, PortText("Cancel"), 0, false);
+  const bool bNo = ScButton(PadOn(no, PAD_EAST), PortText("Cancel"), 0, false);
   Close();
   // 1.17's IDs found on this computer: bring them over instead of starting afresh
   if (g_list.empty() && FoundCount() > 0) {
@@ -1362,7 +1366,7 @@ void FirstRun(void)
     Decl ib;
     ib.d.id = Id("pfflowimport");
     ib.d.layout.sizing.height = Fixed(Sc(36));
-    if (ScMini(ib, PortText("Import Them"), 0) && !g_bImport)
+    if (ScMini(PadOn(ib, PAD_NORTH), PortText("Import Them"), 0) && !g_bImport)
       ImportOpen();
     Close();
   }
@@ -1457,6 +1461,13 @@ void ProfileClose(void)
   g_nDelete = -1;
   if (g_nForm != FORM_FIRST)
     FormOpen(FORM_NONE, "");
+}
+
+bool ProfileCardUp(void) { return g_bOpen; }
+
+bool ProfileOver(void)
+{
+  return g_nForm == FORM_FIRST || g_bManage || g_bOpen;
 }
 
 bool ProfileGate(const char *pszThen)

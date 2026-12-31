@@ -32,6 +32,10 @@ void ini_file_close(BYTE bFatal);
 // 0x4CE5A0. Nullary; EAX at the ret is inherited and init_program discards it.
 void ini_file_init();
 
+// Hyperion: the player's own game speed, which ini_file_close saves: bOwn takes gOptions as it,
+// else gOptions goes back to it, after a game that had a speed of its own.
+void PortSpeedKeep(bool bOwn);
+
 // 0x4CE6A0. Nullary; ini_file_init, the one caller, discards EAX.
 void set_default_prefs();
 

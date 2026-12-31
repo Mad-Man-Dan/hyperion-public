@@ -4,7 +4,9 @@ Starts Hyperion on a map as a Use Map Settings game (--ums), so no computer play
 melee rule ends the game, with the live channel open. Then for each route and each unit
 type it spawns a group for the local player beside its start location and moves it to a
 point across the map, stepping the game and reading where each unit is, and removes the
-group after (the channel's clear). It reports, per route and unit type, how many arrived
+group after (the channel's clear). With --group the group is selected and sent as a player
+sends it, by the channel's command, so the game's group move gives each unit its point
+(classic's, or with --formations on a formation's slot). It reports, per route and unit type, how many arrived
 and when, how long their paths were against the straight line, where the others ended,
 and what the pathing counted meanwhile (h/port_pathstats.h): the region searches and local
 searches, and those that ran out of room or settled for the closest place; then the run's
@@ -13,6 +15,8 @@ group.
 
     python tools/pathbench.py "testrun/play/maps/Hyperion/Big Game Hunters 4x4.hxm"
     python tools/pathbench.py <map> --units zergling,dragoon,tank,scv --count 12 --routes 4
+    python tools/pathbench.py <map> --units marine,dragoon --count 40 --group --formations on
+    python tools/pathbench.py <map> --units marine,dragoon --count 40 --group --pathing hyperion
 
 The routes go from the local player's start to the points that mirror it across the
 map's middle, both axes and each, and to the middle itself, so on a symmetric map they end
@@ -47,7 +51,7 @@ ARRIVED = 128        # pixels from the target that count as there
 CROWD = 256          # ... and that count as in the crowd there, held up by the ones that arrived
 STILL = 8            # pixels a unit must move in STILL_FOR frames not to count as standing
 STILL_FOR = 480
-KEYS = ("area_searches", "area_capped", "area_short", "local_searches", "local_capped", "local_short",
+KEYS = ("area_searches", "area_capped", "area_short", "area_route", "local_searches", "local_capped", "local_short",
         "local_nodes")
 
 
@@ -145,36 +149,57 @@ def reachable(c, start, target):
     return None
 
 
-def run_route(c, units, count, start, target, player):
+def run_route(c, units, count, start, target, player, group=False):
     sx, sy = start
     tx, ty = target
     straight = math.hypot(tx - sx, ty - sy)
     before = call(c, "pathstats")
     groups = {}
     for unit in units:
-        a = call(c, "spawn", unit=UNITS[unit][0], x=sx, y=sy, count=count, move=[tx, ty], player=player)
+        if group:
+            a = call(c, "spawn", unit=UNITS[unit][0], x=sx, y=sy, count=count, player=player)
+        else:
+            a = call(c, "spawn", unit=UNITS[unit][0], x=sx, y=sy, count=count, move=[tx, ty], player=player)
         groups[unit] = a["ids"]
     frame0 = a["frame"]
+    if group:
+        # the group as a player sends it: selected where it was made, then a move to the target
+        call(c, "select", x=sx, y=sy, radius=96 + 12 * count, player=player)
+        call(c, "command", x=tx, y=ty, order="move")
+    arrive = ARRIVED + (16 * math.sqrt(count * len(units)) if group else 0)  # a block's slots spread round the point
     limit = int(straight / min(UNITS[u][1] for u in units) * 1.5) + 1500
     seen = {i: {"length": 0.0, "last": None, "arrived": None, "dead": False, "track": []}
             for ids in groups.values() for i in ids}
     ids = list(seen)
+    owner = {i: unit for unit, uids in groups.items() for i in uids}
+    spreads = {unit: [] for unit in groups}
     frame = frame0
     while frame - frame0 < limit:
         step(c)
         u = call(c, "units", ids=ids)
         frame = u["frame"]
+        # how the group holds together on the way: its moving units' mean distance from their middle
+        moving = {unit: [] for unit in groups}
+        for r in u["units"]:
+            if r["alive"] and seen[r["id"]]["arrived"] is None:
+                moving[owner[r["id"]]].append((r["x"], r["y"]))
+        for unit, pts in moving.items():
+            if len(pts) >= len(groups[unit]) // 2 and len(pts) >= 2:
+                mx = sum(p[0] for p in pts) / len(pts)
+                my = sum(p[1] for p in pts) / len(pts)
+                spreads[unit].append(sum(math.hypot(p[0] - mx, p[1] - my) for p in pts) / len(pts))
         for r in u["units"]:
             s = seen[r["id"]]
             if not r["alive"]:
                 s["dead"] = True
                 continue
             p = (r["x"], r["y"])
+            s["state"] = [r.get("order"), r.get("to")]
             if s["last"] is not None:
                 s["length"] += math.hypot(p[0] - s["last"][0], p[1] - s["last"][1])
             s["last"] = p
             s["track"].append((frame, p))
-            if s["arrived"] is None and math.hypot(p[0] - tx, p[1] - ty) <= ARRIVED:
+            if s["arrived"] is None and math.hypot(p[0] - tx, p[1] - ty) <= arrive:
                 s["arrived"] = frame - frame0
         if all(s["arrived"] is not None or s["dead"] for s in seen.values()):
             break
@@ -197,12 +222,24 @@ def run_route(c, units, count, start, target, player):
                 if back and math.hypot(s["last"][0] - back[-1][0], s["last"][1] - back[-1][1]) < STILL:
                     still += 1
         ratios = sorted(s["length"] / straight for s in g if s["arrived"] is not None)
+        # how the group stood at the end: its box and its units' median distance from the target
+        last = [s["last"] for s in g if not s["dead"] and s["last"] is not None]
+        box = ([max(p[0] for p in last) - min(p[0] for p in last), max(p[1] for p in last) - min(p[1] for p in last)]
+               if last else None)
+        dists = sorted(math.hypot(p[0] - tx, p[1] - ty) for p in last)
         out["units"][unit] = {
             "count": len(uids), "arrived": len(arrived), "dead": sum(s["dead"] for s in g), "still": still,
             "median": arrived[len(arrived) // 2] if arrived else None,
             "ratio": round(ratios[len(ratios) // 2], 3) if ratios else None,
-            "crowd": len(crowd), "boxed": len(boxed), "stuck": len(stuck),
+            "crowd": len(crowd), "boxed": len(boxed), "stuck": len(stuck), "box": box,
+            "spread": round(dists[len(dists) // 2]) if dists else None,
+            "way_spread": round(sorted(spreads[unit])[len(spreads[unit]) // 2]) if spreads[unit] else None,
+            "way_spread_max": round(max(spreads[unit])) if spreads[unit] else None,
+            "ends": [list(p) for p in last],
             "stuck_at": [list(e) for e in stuck], "boxed_at": [list(e) for e in boxed],
+            # each stuck unit's last order and move target
+            "stuck_state": [s.get("state") for s in g if s["arrived"] is None and not s["dead"] and
+                            s["last"] is not None and tuple(s["last"]) in set(map(tuple, stuck))],
         }
     return out
 
@@ -226,9 +263,9 @@ def total(result):
          "local_capped": round(k["local_capped"] / max(1, k["local_searches"]), 4)}
     result["total"] = t
     print("  total: %d/%d arrived (%d in the crowd), %d stuck on the way, %d boxed in at the spawn, %d dead; "
-          "region searches %d, %.1f%% capped; local searches %d, %.1f%% capped; median path x%s" % (
+          "region searches %d, %.1f%% capped, %d answered by a route; local searches %d, %.1f%% capped; median path x%s" % (
               n["arrived"] + n["crowd"], n["count"], n["crowd"], n["stuck"], n["boxed"], n["dead"],
-              k["area_searches"], 100 * t["area_capped"], k["local_searches"], 100 * t["local_capped"], t["ratio"]),
+              k["area_searches"], 100 * t["area_capped"], k.get("area_route", 0), k["local_searches"], 100 * t["local_capped"], t["ratio"]),
           flush=True)
 
 
@@ -246,6 +283,12 @@ def main():
     ap.add_argument("--budget", choices=("map", "117"), default="map",
                     help="the region search's budget on a map past 256 tiles: the map's (default), or "
                          "1.17's, for a baseline (HYPERION_PATH_BUDGET)")
+    ap.add_argument("--group", action="store_true",
+                    help="send each group as a player does, selected and moved by the channel's command")
+    ap.add_argument("--formations", choices=("on", "off"),
+                    help="the game by Hyperion's rules, with formations on or off (--formations)")
+    ap.add_argument("--pathing", choices=("classic", "hyperion", "cells", "lanes"),
+                    help="the game by Hyperion's rules, with classic's pathfinder or Hyperion's (--pathing)")
     args = ap.parse_args()
     units = args.units.split(",")
     for unit in units:
@@ -259,11 +302,17 @@ def main():
     exe = replaytest.HX64_EXE
     # the harness's game folder is its data folder too (M1a), and the window stays off the
     # screen, where a click would end the channel's stepping
+    extra = ["--rules", "hyperion", "--formations", args.formations] if args.formations else []
+    if args.pathing:
+        extra += (["--rules", "hyperion"] if not extra else []) + ["--pathing", args.pathing]
+    else:
+        extra += ["--pathing", "classic"]  # Hyperion's is the default otherwise
     proc = subprocess.Popen([str(exe), "--data=%s" % exe.parent, "--map=%s" % mp, "--ums",
-                             "--seed=%d" % args.seed, "--control=%d" % args.port],
+                             "--seed=%d" % args.seed, "--control=%d" % args.port] + extra,
                             cwd=str(exe.parent), env=dict(os.environ, HYPERION_WINDOW=args.window,
                                                           HYPERION_PATH_BUDGET=args.budget))
-    result = {"map": str(mp), "units": units, "count": args.count, "budget": args.budget, "routes": []}
+    result = {"map": str(mp), "units": units, "count": args.count, "budget": args.budget, "group": args.group,
+              "formations": args.formations, "pathing": args.pathing, "routes": []}
 
     def save():
         (out / "pathbench.json").write_text(json.dumps(result, indent=1))
@@ -297,7 +346,7 @@ def main():
             print("  to %s%s, %d px" % (tuple(target), "" if target == aim else " (for %s)" % (tuple(aim),),
                                          math.hypot(target[0] - origin[0], target[1] - origin[1])), flush=True)
             for unit in units:
-                r = run_route(c, [unit], args.count, origin, target, local["slot"])
+                r = run_route(c, [unit], args.count, origin, target, local["slot"], args.group)
                 r["aim"] = list(aim)
                 call(c, "clear", player=local["slot"])
                 result["routes"].append(r)
@@ -305,9 +354,10 @@ def main():
                 k = r["counts"]
                 g = r["units"][unit]
                 print("    %-9s %2d/%d arrived (%d in the crowd), %d stuck, %d boxed in, %d dead, median %5s frames, "
-                      "path x%s; area %d (%d capped, %d short), local %d (%d capped, %d short)%s" % (
+                      "path x%s, ended %s px round it in a %s box, %s px apart on the way (%s at most); area %d (%d capped, %d short, %d by the route), "
+                      "local %d (%d capped, %d short)%s" % (
                           unit, g["arrived"] + g["crowd"], g["count"], g["crowd"], g["stuck"], g["boxed"], g["dead"],
-                          g["median"], g["ratio"], k["area_searches"], k["area_capped"], k["area_short"],
+                          g["median"], g["ratio"], g["spread"], g["box"], g["way_spread"], g["way_spread_max"], k["area_searches"], k["area_capped"], k["area_short"], k.get("area_route", 0),
                           k["local_searches"], k["local_capped"], k["local_short"],
                           " stuck at %s" % g["stuck_at"] if g["stuck"] else ""), flush=True)
         total(result)

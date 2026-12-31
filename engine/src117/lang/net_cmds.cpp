@@ -87,6 +87,8 @@ int NetCmdWideSize(const BYTE *pCmd) {
     return pCmd[1] * 4 + 2;
   case NET_CMD_SELECT_CHUNK:  // Hyperion's selection (stage S)
     return pCmd[1] * 4 + 3;
+  case NET_CMD_GROUP_ATTACK:
+    return pCmd[1] * 4 + NET_CMD_GROUP_ATTACK_HEAD;
   case 0x94:
     return sizeof(net_cmd_rclick_w_t);
   case 0x95:

@@ -1058,6 +1058,40 @@ void placebox_update()
   img_invalid(3);
 }
 
+// Hyperion: the building being placed (placebox.h).
+bool PlaceboxNow(PlaceboxAt *p)
+{
+  if (sgbPlaceOn == 0)
+    return false;
+  const WORD wType = sgwPlaceUnitType[1];
+  p->nLeft = PosU(sgPlacePos_g.x) * 32;
+  p->nTop = PosU(sgPlacePos_g.y) * 32;
+  p->nWidth = gUnitPlaceboxSize[wType].x;
+  p->nHeight = gUnitPlaceboxSize[wType].y;
+  p->bShown = placebox_img[1].bInUse != 0;
+  p->bFits = p->bShown && sgwCanPlace == 0;
+  p->bGas = IsBuiltRefineryType(wType) != 0;
+  return true;
+}
+
+void PlaceboxTake(int nX, int nY)
+{
+  if (sgbPlaceOn == 0)
+    return;
+  gCursorPos_g[0] = nX;
+  gCursorPos_g[1] = nY;
+  int nType = 0;
+  BYTE bOrder = 0;
+  placebox_update();
+  if (placebox_img[1].bInUse == 0)
+    return;
+  set_placebox(reinterpret_cast<intptr_t>(&nType), &bOrder, 0);
+  if (static_cast<WORD>(nType) == 0xE4)
+    return;
+  send_net_cmd_Placebox(bOrder, static_cast<WORD>(nType), sgPlacePos_g);
+  game_hold_cursor(0);
+}
+
 // More globals, the registered ones with the registry's types.
 #ifdef OC_DLL_MODE
 #define g_LocalNationID      (*reinterpret_cast<DWORD *>(OC_VA(0x508D50u)))

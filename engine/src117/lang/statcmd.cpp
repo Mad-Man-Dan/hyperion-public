@@ -588,6 +588,7 @@ void statcmd_replay_progress_fcn(ctrl_t *pCtrl, dlgevt_t *pEvent)
 // icon 1.17 draws by it (sub_4A0DC0): the gas of the console's race, the supply and energy of
 // the race the cost is counted in. A button that costs nothing has 0 for its cost's kind, the
 // string's second byte, and its name after it (Stop, Set Rally Point, Cancel).
+static void StatcmdCostsOf(const WORD w[8], int anCosts[4], int anRaces[4]);
 static bool StatCmdHudTip(const char *pszText)
 {
   ctrl_t *pFocus = sgpStatCmdDlg != NULL ? sgpStatCmdDlg->pFocus : NULL;
@@ -607,9 +608,8 @@ static bool StatCmdHudTip(const char *pszText)
   const char *pszLines = bGrey ? pszText : strchr(pszText, '\n');
   if (pszLines != NULL && *pszLines == '\n')
     ++pszLines;
-  const WORD *w = sgwStatCmdTooltipData_g;
-  const int anCosts[4] = {w[0], w[1], w[5] + w[6] + w[7], w[2] + w[3] + w[4]};
-  const int anRaces[4] = {0, byte_5264C2, w[5] != 0 ? 2 : w[6] != 0 ? 1 : 0, w[2] != 0 ? 2 : w[3] != 0 ? 1 : 0};
+  int anCosts[4], anRaces[4];
+  StatcmdCostsOf(sgwStatCmdTooltipData_g, anCosts, anRaces);
   return PortHudTipShow(pFocus->nIndex - 1, 0, 0, psz + 2, cKey == psz[0], szKey, pszLines, anCosts, anRaces);
 }
 
@@ -994,6 +994,76 @@ void statcmd_set_tooltip_data(WORD wArg0, WORD wArg1, WORD wArg2, WORD wArg3,
 static void __fastcall order_mod_cast(WORD wOrder, BYTE bQueued);  // Hyperion
 static void __fastcall order_mod_target(WORD wOrder, BYTE);
 
+// Hyperion: a button's costs by its kind, the second character of its status string (unit,
+// upgrade, tech energy, tech cost, unit cost alone), in the order statcmd_set_tooltip_data takes
+// them: minerals, gas, energy and supply, those two by race. The next level of an upgrade that
+// has several is returned, else 0.
+static WORD StatcmdCostWords(const statcmd_btn_t *pBtn, BYTE bKind, WORD w[8])
+{
+  memset(w, 0, 8 * sizeof w[0]);
+  switch (bKind) {
+    case 1: {
+      WORD wType = pBtn->w0E;
+      BYTE bCount = (gulUnitTypeFlags[wType] & 0x400) != 0 ? 2 : 1;
+      BYTE bInfo = gubUnitCountInfo[wType];
+      w[0] = guwUnitMineralsCost[wType];
+      w[1] = guwUnitGasesCost[wType];
+      for (int i = 0; i < 3; i++)
+        w[5 + i] = static_cast<WORD>(static_cast<WORD>(bCount * ((bInfo & (4 >> i)) ? gubUnitFoodUsed[wType] : 0)) >> 1);
+      break;
+    }
+    case 5:
+      w[0] = guwUnitMineralsCost[pBtn->w0E];
+      w[1] = guwUnitGasesCost[pBtn->w0E];
+      break;
+    case 2: {
+      BYTE bPlayer = gpStatUnit->bPlayer;
+      w[0] = get_upgrade_ore_cost(bPlayer, pBtn->w0E);  // the whole WORD
+      w[1] = get_upgrade_gas_cost(bPlayer, pBtn->w0E);
+      if (upg_repeats[pBtn->w0E] > 1)
+        return static_cast<WORD>(get_upgrade_level(bPlayer, pBtn->w0E) + 1);
+      break;
+    }
+    case 3: {
+      WORD wTech = pBtn->w0E;
+      // a mod's cast keeps its order in w0E and its tech in the condition's argument
+      if (pBtn->pfnAction == order_mod_cast || pBtn->pfnAction == order_mod_target)
+        wTech = pBtn->bConditionArg;
+      const BYTE bRace = gpStatUnit->GetRace();
+      if (bRace <= 2)
+        w[4 - bRace] = techdata_energy_g[wTech];
+      break;
+    }
+    case 4:
+      w[0] = techdata_oreCost_g[pBtn->w0E];
+      w[1] = techdata_gasCost_g[pBtn->w0E];
+      break;
+  }
+  return 0;
+}
+
+// Hyperion: minerals, gas, supply and energy, and whose race's icon each wears.
+static void StatcmdCostsOf(const WORD w[8], int anCosts[4], int anRaces[4])
+{
+  anCosts[0] = w[0];
+  anCosts[1] = w[1];
+  anCosts[2] = w[5] + w[6] + w[7];
+  anCosts[3] = w[2] + w[3] + w[4];
+  anRaces[0] = 0;
+  anRaces[1] = byte_5264C2;
+  anRaces[2] = w[5] != 0 ? 2 : w[6] != 0 ? 1 : 0;
+  anRaces[3] = w[2] != 0 ? 2 : w[3] != 0 ? 1 : 0;
+}
+
+void StatcmdCosts(const statcmd_btn_t *pBtn, int anCosts[4], int anRaces[4])
+{
+  WORD w[8] = {};
+  const char *psz = status_get_str(pBtn->wStatusStrId);
+  if (psz != NULL && psz[0] != '\0' && gpStatUnit != NULL)
+    StatcmdCostWords(pBtn, static_cast<BYTE>(psz[1]), w);
+  StatcmdCostsOf(w, anCosts, anRaces);
+}
+
 // 0x4A1240 statcmd_show_btn_tooltip (837 B).
 // Show the tooltip for the button under the cursor. A grayed button shows its
 // disabled-reason string; otherwise the second character of its status string
@@ -1034,67 +1104,11 @@ void statcmd_show_btn_tooltip(ctrl_t *pDlg, ctrl_t *pCtrl)
         }
 
         ctrl_set_tabstop(pCtrl);
-        // The level is a one-field struct, 1.17's join of the cases; a plain
-        // WORD local adds a widening after the increment.
-        struct { WORD w; } level;
-        level.w = 0;
-        switch (bKind) {
-          case 1: {
-            WORD wType = pBtn->w0E;
-            BYTE bCount = (gulUnitTypeFlags[wType] & 0x400) != 0 ? 2 : 1;
-            BYTE bInfo = gubUnitCountInfo[wType];
-            WORD w4 = static_cast<WORD>(bCount * ((bInfo & 4) ? gubUnitFoodUsed[wType] : 0));
-            WORD w2 = static_cast<WORD>(bCount * ((bInfo & 2) ? gubUnitFoodUsed[wType] : 0));
-            WORD w1 = static_cast<WORD>(bCount * ((bInfo & 1) ? gubUnitFoodUsed[wType] : 0));
-            statcmd_set_tooltip_data(guwUnitMineralsCost[wType],
-                                     guwUnitGasesCost[wType], 0, 0, 0, w4 >> 1,
-                                     w2 >> 1, w1 >> 1);
-            break;
-          }
-          case 5:
-            statcmd_set_tooltip_data(guwUnitMineralsCost[pBtn->w0E],
-                                     guwUnitGasesCost[pBtn->w0E], 0, 0, 0, 0,
-                                     0, 0);
-            break;
-          case 2: {
-            BYTE bPlayer = gpStatUnit->bPlayer;
-            statcmd_set_tooltip_data(
-                get_upgrade_ore_cost(bPlayer, pBtn->w0E),  // Hyperion: the whole WORD
-                get_upgrade_gas_cost(bPlayer, pBtn->w0E), 0,
-                0, 0, 0, 0, 0);
-            if (upg_repeats[pBtn->w0E] > 1) {
-              BYTE bOwner = gpStatUnit->bPlayer;
-              level.w = static_cast<WORD>(get_upgrade_level(bOwner, pBtn->w0E) + 1);
-            }
-            break;
-          }
-          case 3: {
-            WORD wTech = pBtn->w0E;
-            // Hyperion: a mod's cast keeps its order in w0E and its tech in the
-            // condition's argument
-            if (pBtn->pfnAction == order_mod_cast || pBtn->pfnAction == order_mod_target)
-              wTech = pBtn->bConditionArg;
-            BYTE bRace = gpStatUnit->GetRace();
-            statcmd_set_tooltip_data(0, 0,
-                                     bRace == 2 ? techdata_energy_g[wTech] : 0,
-                                     bRace == 1 ? techdata_energy_g[wTech] : 0,
-                                     bRace == 0 ? techdata_energy_g[wTech] : 0,
-                                     0, 0, 0);
-            break;
-          }
-          case 4:
-            statcmd_set_tooltip_data(techdata_oreCost_g[pBtn->w0E],
-                                     techdata_gasCost_g[pBtn->w0E], 0, 0, 0, 0,
-                                     0, 0);
-            break;
-          default:
-            sgwStatCmdTooltipData_g[7] = sgwStatCmdTooltipData_g[6] =
-                sgwStatCmdTooltipData_g[5] = sgwStatCmdTooltipData_g[4] =
-                sgwStatCmdTooltipData_g[3] = sgwStatCmdTooltipData_g[2] =
-                sgwStatCmdTooltipData_g[1] = sgwStatCmdTooltipData_g[0] = 0;
-            break;
-        }
-        sgwStatCmdTooltipLevel_g = level.w;
+        // Hyperion: classic's switch on the kind is StatcmdCostWords'
+        WORD w[8];
+        const WORD wLevel = StatcmdCostWords(pBtn, bKind, w);
+        statcmd_set_tooltip_data(w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+        sgwStatCmdTooltipLevel_g = wLevel;
         // Hyperion: the key the button has now, as the profile sets it (K1)
         statcmd_show_tooltip(PortCardTooltip(pBtn->wStatusStrId, pCtrl->nIndex, psz));
         return;
@@ -1406,6 +1420,29 @@ statcmd_card_t *StatcmdCard(WORD wCard)
         return &c.own;
   return &gCards[wCard];
 }
+
+// Every card there is, for the controls (port_controls.cpp): classic's by their ids, then a mod's
+// units' own; false past the last.
+bool StatcmdCardButtons(int nCard, const statcmd_btn_t **ppBtns, int *pnBtns)
+{
+  const statcmd_card_t *pCard = NULL;
+  if (nCard < 250) {
+    pCard = StatcmdCard(static_cast<WORD>(nCard));
+  } else {
+    int n = 250;
+    for (const StatcmdModCard &c : s_modCards)
+      if (c.wCard >= UNIT_TYPE_MOD_FIRST && n++ == nCard)
+        pCard = &c.own;
+    if (pCard == NULL)
+      return false;
+  }
+  *ppBtns = pCard->pBtns;
+  *pnBtns = pCard->wBtnCount;
+  return true;
+}
+
+// Whether the card shown is a builder's page of buildings, which its last button leaves.
+bool StatcmdCardIsPage(void) { return sgCard >= 238 && sgCard <= 243; }
 
 // A card as the classic game has it: the copy kept while a game with a mod has changed it.
 const statcmd_card_t *StatcmdClassicCard(WORD wCard)

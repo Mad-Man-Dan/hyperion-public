@@ -880,7 +880,7 @@ void List(int nList, const std::vector<Line> &lines, int nDensity, float fH, int
         y += s;
       }
     }
-    g_fScroll[nList] += WheelPixels(Over(body.d.id), Sc(fPitch) * 3);
+    g_fScroll[nList] += WheelPixels(body.d.id, Sc(fPitch) * 3);
   }
   g_fScroll[nList] = g_fScroll[nList] < 0 ? 0 : g_fScroll[nList] > fMax ? fMax : g_fScroll[nList];
   body.d.clip.vertical = true;
@@ -975,10 +975,15 @@ void Tabs(void)
 {
   Decl tabs = Floating("sctabs", 0, -Sc(34), Sc(34), 22, CLAY_ATTACH_POINT_RIGHT_TOP, CLAY_ATTACH_POINT_RIGHT_TOP);
   tabs.d.layout.childGap = Gap(Fs(8));
+  tabs.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
   Open(tabs);
+  if (PadShown())
+    PadIcon(PAD_LB, 30, PadFront() == 0);
   for (int t = 0; t < SCORE_TABS; ++t)
     if (ScMiniTab(Box("sctab", t), PortText(kTabNames[t]), kTabKeys[t], t == g_nTab))
       SetTab(t);
+  if (PadShown())
+    PadIcon(PAD_RB, 30, PadFront() == 0);
   Close();
 }
 
@@ -1082,7 +1087,7 @@ void Foot(float fW, float fH)
   Decl save = Box("scsave");
   save.d.layout.sizing.width = Fixed(Sc(250));
   save.d.layout.sizing.height = Fixed(Sc(52));
-  if (ScButton(save, SaveLabel(), 'S', false, CanSave()))
+  if (ScButton(PadOn(save, PAD_NORTH), SaveLabel(), 'S', false, CanSave()))
     SaveOpen();
   Decl ok = Box("scok");
   ok.d.layout.sizing.width = Fixed(Sc(250));
@@ -1094,6 +1099,7 @@ void Foot(float fW, float fH)
 
 void SaveDialog(void)
 {
+  const ZoomIn zoom(760);
   const bool bOut = DialogOpen("scsavedlg", 760, 280, 300);
   DialogTitle(PortText("SAVE REPLAY"));
   Decl e = Box("scsaveedit");
@@ -1117,7 +1123,7 @@ void SaveDialog(void)
   Decl no = Box("scsaveno");
   no.d.layout.sizing.width = Fixed(Sc(220));
   no.d.layout.sizing.height = Fixed(Sc(52));
-  const bool bNo = ScButton(no, PortText("Cancel"), 0, false);
+  const bool bNo = ScButton(PadOn(no, PAD_EAST), PortText("Cancel"), 0, false);
   Close();
   Close();
   if (bYes)
@@ -1196,6 +1202,12 @@ void ScoreScreen(void)
     UiMotion m = {e, -Sc(48) * (1.0f - e), 0.0f, 1.0f};
     UiMotionSet(Id("scpanel").id, m);
   }
+}
+
+bool ScoreTabStep(void)
+{
+  SetTab(TabStepped(g_nTab, SCORE_TABS));
+  return true;
 }
 
 bool ScoreKeys(void)

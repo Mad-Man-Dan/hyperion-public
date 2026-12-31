@@ -37,6 +37,11 @@
 #define ARCH_LOONGARCH64 0
 
 #if defined(_WIN32)
+/* include/compat/msvc/stdatomic.h asks for it beside a test for clang; the newer MSVC takes the
+   name as an error where it is not defined. */
+#if defined(_MSC_VER) && !defined(__clang__) && !defined(__has_include_next)
+#define __has_include_next(x) 0
+#endif
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
 #endif

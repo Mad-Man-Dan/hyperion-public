@@ -171,8 +171,11 @@ done:
 // 0x40E2F0. Build one fixup node per neighbouring area, each holding the
 // neighbour's path list with our own entry moved to the front, and remove that
 // entry from the neighbour's list as it goes.
+bool g_bAreaFixupsOpen;  // Hyperion
+
 void TAreaFixup::CreateNodes(WORD wArea)
 {
+  g_bAreaFixupsOpen = true;  // Hyperion
   ep_region_t *prSelf = &static_cast<ep_glob_t *>(epGlob)->aRegions[wArea];
   WORD *pPaths = prSelf->pPaths;
   int nLeft = prSelf->bPathCount;
@@ -266,6 +269,7 @@ void realize_fixups()
     memcpy(pr->pPaths, p->awPaths, 2 * pr->bPathCount);
     p = gAreaFixups.DeleteNode(p);
   }
+  g_bAreaFixupsOpen = false;  // Hyperion
 }
 
 // 0x40E4E0. Pick the highest-priority region in one window of the path the

@@ -49,12 +49,16 @@ void PortLooksGameBegin(void);
 void PortLooksModeFile(const std::string &path);
 void PortLooksModeLooks(const std::string &text);
 // A provider's look for a unit without one given by hand, asked each pass; 0 for none.
+// pfnInGame, when given, says whether it gives any unit a look in the game being played, so
+// that a game it gives none in does not walk its units each pass to ask.
 typedef int (*PFN_PORT_LOOK_OF_UNIT)(int nUnit, const CUnit *pUnit);
-void PortLooksProvider(PFN_PORT_LOOK_OF_UNIT pfn);
+void PortLooksProvider(PFN_PORT_LOOK_OF_UNIT pfn, bool (*pfnInGame)(void) = NULL);
 
 // The pass (CSprite::DrawAll): each looked unit's sprite and its fogged copies; then each sprite
 // drawn asks for its look.
 void PortLooksPassBegin(void);
+// Whether any unit can have a look, and so a plume or an aura drawn about its sprite.
+bool PortLooksAny(void);
 int PortLookOfSprite(const CSprite *pSprite);
 // CSprite::Draw: an image of a looked sprite through the look's remap, when the look covers it
 // (true, and PortLookImageEnd puts 1.17's table back after the image).
@@ -70,6 +74,9 @@ unsigned char PortLookPlacePen(int x, int y, int nType, unsigned char bColour);
 // the image drawn now, PORT_LOOK_REPLACED or'ed in where the plume replaces the image; 0 for
 // none, and always with the live value looks off.
 enum { PORT_LOOK_REPLACED = 0x100, PORT_LOOK_LIGHT = 1, PORT_LOOK_PLUME = 2, PORT_LOOK_HALO = 3, PORT_LOOK_GPU_BYTES = 1152 };
+// The design engine's sprite an effect stands in for: PortLookNow while its images are drawn, none
+// of them recorded (design_hooks.h, DesignSpriteVeiled).
+enum { PORT_LOOK_VEIL = 0x8000 };
 unsigned int PortLookNow(void);
 // How many pixels past a looked image's edge its halo reaches, for PortLookNow's nNow: a
 // crystal's glow on what is behind it, which the scene draws as a look primitive over the image

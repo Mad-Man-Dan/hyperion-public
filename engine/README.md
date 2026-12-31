@@ -40,7 +40,8 @@ StarCraft: Remastered install (`docs/modules/data.md`).
 | `hyperion/` | `Hyperion.exe`'s start (`hyperion.cpp`), exports, icon and version (`docs/hyperion-exe.md`) |
 | `re/globals117.json` | every named global's original address, type and translation unit, which the build binds the globals with |
 | `locale/` | the translation catalogs (`../docs/translating.md`) |
-| `huds/`, `mods/` | the built-in HUD designs (`docs/hud-format.md`) and the mods shipped with the program |
+| `huds/`, `mods/`, `modes/` | the built-in HUD designs (`docs/hud-format.md`), the mods shipped with the program and Hyperion's own game types |
+| `planets/` | the maps of the planets behind the menus, our own renders, copied from the design by `tools/gen_planets.py` with their numbers |
 | `docs/modules/` | the engine's areas, one doc each: start with `overview.md`, which maps every file in `src117/port/` to its doc; `build.md` for building and the gates |
 | `docs/` | `hyperion-exe.md`, the program and every variable and option; `replay-test.md`, the gate; `hud-format.md`, the HUD design format; `maps.md`, the maps Hyperion plays |
 | `tools/` | the build, the harnesses and the generators (below) |

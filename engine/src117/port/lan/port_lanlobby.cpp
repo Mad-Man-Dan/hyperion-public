@@ -43,6 +43,8 @@
 #include "../render/port_present.h"      // PortPresentGpu
 #include "../gameplay/port_handicap.h"   // HandicapChooseNet
 #include "../gameplay/port_mutators.h"   // MutatorsChooseNet
+#include "../gameplay/port_formations.h"  // FormationsChooseNet
+#include "../gameplay/port_pathing.h"     // PathingChooseNet
 #include "../data/port_mode.h"           // PortModeChooseNet
 #include "../../h/hxrules.h"             // RulesChooseNext
 #include "../../h/playertables.h"        // PlayersSeatsBegin
@@ -129,7 +131,7 @@ void __stdcall NoList(intptr_t, intptr_t)
 
 bool PortLaunchNetGame(const PortJson &launch)
 {
-  g_plan = Plan();
+  g_plan = Plan();
   // the match's game mode, the host's (port_mode.h), before anything is set up: a seat that has
   // not the mode would play the same map by other rules, which is no game at all, so it says so
   // and stays in the room.
@@ -150,7 +152,9 @@ bool PortLaunchNetGame(const PortJson &launch)
                launch["name"].Str().c_str(), launch["stats"].Str().c_str());
   SStrCopy(gLocalPlayerName, LanPlayerName().c_str(), 25);
   gPlayback = 0;
-  gbIsExpansion = static_cast<BYTE>(IsBroodwar() != 0);
+  // the host's choice of the two games; Brood War where the room does not say
+  const PortJson &expansion = launch["expansion"];
+  gbIsExpansion = static_cast<BYTE>(IsBroodwar() != 0 && (expansion.kind != PortJson::BOOL || expansion.b));
   // as the main menu's Multiplayer leaves it (do_main_dlg)
   gbMultiPlayerMode = 1;
   TGAMEPARAMS *pParams = gametype_load_ums();
@@ -190,6 +194,10 @@ bool PortLaunchNetGame(const PortJson &launch)
   HandicapChooseNet(handicapPeople, handicapComputers);
   // and the mutators (port_mutators.h)
   MutatorsChooseNet(MutatorsFromJson(launch["mutators"]));
+  // and how units move, pathing (1) and formations (2)
+  const int nMovement = static_cast<int>(launch["movement"].Num(0));
+  PathingChooseNet((nMovement & 1) != 0 ? 1 : 0);
+  FormationsChooseNet((nMovement & 2) != 0 ? 1 : 0);
   // and the game mode, the host's, so every seat's game rolls the same run (port_mode.h)
   PortModeChooseNet(mode);
   Log("the match's mode is %s, seed %u, settings %s", mode.id.empty() ? "none" : mode.id.c_str(),

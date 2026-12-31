@@ -746,7 +746,8 @@ Activity InMenus(void)
 Activity Describe(void)
 {
   Activity a = gwGameMode == 3 ? InGame() : InMenus();
-  a.picture = "Hyperion \xC2\xB7 " + Loaded().name;  // "Brood War", or the mod loaded
+  // the game played, or the mod loaded
+  a.picture = "Hyperion \xC2\xB7 " + (!Loaded().bBuiltIn ? Loaded().name : gbIsExpansion ? "Brood War" : "StarCraft");
   return a;
 }
 

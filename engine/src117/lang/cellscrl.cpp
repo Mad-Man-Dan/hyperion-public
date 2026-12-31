@@ -16,6 +16,8 @@
 #include "../port/render/port_view.h"  // Hyperion: g_portView
 #include <intrin.h>           // Hyperion: _ReturnAddress, for the camera trace
 #include "../h/playervision.h"  // Hyperion: the replay viewer past slot 7 (stage D)
+#include "../port/loop/port_workers.h"  // Hyperion: PortWorkersFor
+#include <vector>
 
 // The globals this TU reaches, dual-spelled, one #ifdef per name. gwMapWidth,
 // gwMapHeight, glScrollPixelX, glScrollPixelY, sgMapPixRect_g, gwMapPixWidth
@@ -204,11 +206,19 @@ extern LONG dword_502698[5] OC_UNALIGNED;
 
 // The bodies, in oracle VA order.
 
+// Hyperion: how far down the view goes, 24 pixels past the map's foot by the rows that count as on
+// screen: ((gwMapHeight - 12) << 5) + 8 with classic's 400 of them.
+void cell_scroll_bottom(void)
+{
+  const int nBottom = (int)gwMapHeight * 32 - g_portView.nViewRows + 24;
+  glMapPixelBtm = (DWORD)(nBottom > 0 ? nBottom : 0);
+}
+
 // 0x40B060. Recomputes every derived view limit from the map dimensions.
 // The width is read with its height as one dword, into a local defined first,
 // as 1.17 does.
 // Hyperion: the view reaches the map's right edge at its own width, 20
-// megatiles in 1.17 (port_view.cpp); its bottom reach stays 1.17's.
+// megatiles in classic (port_view.cpp).
 void cell_init()
 {
   DWORD dwWidth = *reinterpret_cast<const DWORD *>(&gwMapWidth);
@@ -221,7 +231,7 @@ void cell_init()
   sgMapPixRect_g.top = 0;
   sgMapPixRect_g.right = gwMapPixWidth;
   sgMapPixRect_g.bottom = gwMapPixHeight;
-  glMapPixelBtm = ((DWORD)(gwMapHeight - 12) << 5) + 8;
+  cell_scroll_bottom();  // Hyperion: ((gwMapHeight - 12) << 5) + 8
   {
     // A map narrower than the view does not scroll across.
     const int nRight = (int)(WORD)dwWidth * 32 - g_portView.nWidth;
@@ -640,10 +650,62 @@ void cell_draw_rect(int nX, int nY, int nW, int nH)
   }
 }
 
+// Hyperion: whether cell_refresh_row would redraw a tile of the row, reading and writing
+// nothing else: its own tests, tile by tile.
+static bool CellRefreshRowDue(const WORD *pwCell, const WORD *pwMI, const DWORD *pdwSquare, int nRow)
+{
+  if (nRow >= (int)gwMapHeight)
+    return false;
+  unsigned nLeft = gwMapWidth - gwScreenTileX;
+  if (nLeft > (unsigned)g_portView.nRingTilesX)
+    nLeft = g_portView.nRingTilesX;
+  for (unsigned k = 0; k < nLeft; ++k) {
+    if (gPlayback) {
+      if (!(gdwReplayVisionMask & ~pdwSquare[k] & 0xFF) &&
+          !ViewHxTileSeen(static_cast<int>(pdwSquare + k - gpSquareMap)))
+        continue;
+    } else if (pdwSquare[k] & gdwLocalMask) {
+      continue;
+    }
+    const WORD wMI = pwMI[k];
+    const WORD wNew = gpMtxInfo[((wMI >> 4) & 0x7FF) * 0x1A + (wMI & 0xF) + 10];
+    if (wNew != (pwCell[k] & 0xFFFF7FFF))
+      return true;
+  }
+  return false;
+}
+
+// Hyperion: the rows of a large view that have a tile to redraw, found on the worker threads.
+// A view of a whole 1,024-tile map is a million tiles, read every game frame to find the few
+// a creep or a doodad changed. False for a small view, which cell_refresh walks as classic does.
+static bool CellRefreshRowsDue(std::vector<unsigned char> &due)
+{
+  const int nRows = g_portView.nRingTilesY;
+  if (nRows * g_portView.nRingTilesX < 0x10000 || PortWorkersCount() < 2)
+    return false;
+  if (gPlayback)
+    ViewHxTileSeen(0);  // the stamps put off are made here, before the threads read
+  due.assign(nRows, 0);
+  const int nPart = 16;
+  const int nIdx = gwMapWidth * gwScreenTileY + gwScreenTileX;
+  PortWorkersFor((nRows + nPart - 1) / nPart, [&due, nRows, nPart, nIdx](int k) {
+    for (int i = k * nPart; i < nRows && i < (k + 1) * nPart; ++i) {
+      const int nAt = nIdx + i * gwMapWidth;
+      due[i] = CellRefreshRowDue(&gfpCellMap[nAt], gfpMIMap + nAt, gpSquareMap + nAt, gwScreenTileY + i);
+    }
+  });
+  return true;
+}
+
 // 0x40B220. Repaints the whole visible grid, one row at a time.
 // Hyperion: the view's ring (port_view.cpp).
 void cell_refresh()
 {
+  static std::vector<unsigned char> s_due;  // Hyperion
+  const bool bDue = CellRefreshRowsDue(s_due);
+  const bool bCheck = bDue && PortScenePassKeepCheck();
+  unsigned int nMissed = 0;
+  int nDueRow = 0;
   const int nTileRow = 32 * g_portView.nRingPitch;
   const int nLast = g_portView.nRingSize - nTileRow;
   const int nIdx = gwMapWidth * gwScreenTileY + gwScreenTileX;
@@ -655,13 +717,23 @@ void cell_refresh()
   int nLeft = g_portView.nRingTilesY;
   do {
     --nLeft;
-    cell_refresh_row(pwCell, pwMI, pdwSquare, nRow, nOfs);
+    // Hyperion: a row found with nothing to redraw is passed over; the check walks it too
+    if (!bDue || s_due[nDueRow]) {
+      cell_refresh_row(pwCell, pwMI, pdwSquare, nRow, nOfs);
+    } else if (bCheck) {
+      const unsigned int nReports = PortSceneCellReports();
+      cell_refresh_row(pwCell, pwMI, pdwSquare, nRow, nOfs);
+      nMissed += PortSceneCellReports() - nReports;
+    }
+    ++nDueRow;
     nOfs += nOfs >= nLast ? -nLast : nTileRow;
     ++nRow;
     pwCell += gwMapWidth;
     pwMI += gwMapWidth;
     pdwSquare += gwMapWidth;
   } while (nLeft);
+  if (bCheck)
+    PortScenePassKeepDiffer("cell_refresh's rows passed over", nMissed);
 }
 // 0x40B310. Walks one row of the visible grid, re-reads each tile that is not
 // fogged, and redraws the ones whose cell id changed. The cell is addressed as

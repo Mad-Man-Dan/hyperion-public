@@ -3,6 +3,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include <algorithm>
@@ -19,6 +20,7 @@
 #include "../platform/port_paths.h" // PortDataFolder
 #include "../platform/port_util.h"  // PortReadFile
 #include "../tools/port_control.h"  // PortControlFloat, PortControlCommand
+#include "../platform/port_globals117.h"  // oc_dwReplayFrame
 #include "../../h/CUnit.h"
 #include "../../h/CSprite.h"
 #include "../../h/CImage.h"
@@ -28,6 +30,9 @@
 #include "../../h/typelimits.h"     // UNIT_TYPES_MAX, IMAGE_TYPES_MAX
 #include "../../gen/globals117.h"   // sgGamePalette_g, _gbRemapColorTbl, glScrollPixelX
 #include "../data/port_moddata.h"  // ModTypeByName
+#ifdef HX_DESIGN
+#include "../../design/design_hooks.h"  // DesignSpriteVeiled
+#endif
 
 namespace {
 
@@ -130,6 +135,7 @@ unsigned char g_abUnitLook[POOL_UNITS_STORE];  // given by hand
 unsigned char g_abTypeLook[UNIT_TYPES_MAX];    // given by type
 unsigned char g_abTypeAura[UNIT_TYPES_MAX][AURAS_MAX - 1];  // the auras of the looks before it
 PFN_PORT_LOOK_OF_UNIT g_pfnProvider;
+bool (*g_pfnProviderInGame)(void);
 
 bool HasAura(const Look &l);
 bool Paints(const Look &l);
@@ -142,6 +148,19 @@ struct Looked {
   int nAura;  // the looks its auras are from, one a byte, 0 for none; nLook is its paint's
 };
 std::vector<Looked> g_looked;  // this pass's, in the order of the sprites
+unsigned int g_nLooksSerial;   // counts the changes to which unit has which look
+
+// What the looked list was made from: a list made in the same game frame, the same state and
+// the same looks is the same list, so a frame drawn again keeps it.
+struct LookedKey {
+  unsigned int nFrame, nState, nLooks;
+  size_t nLooksCount;
+  bool operator==(const LookedKey &o) const {
+    return nFrame == o.nFrame && nState == o.nState && nLooks == o.nLooks && nLooksCount == o.nLooksCount;
+  }
+};
+LookedKey g_lookedKey;
+bool g_bLookedKept;
 BYTE g_abSaved[256];
 unsigned int g_nNow;  // PortLookNow's
 unsigned char g_abPlayerLook[12];  // given by player (look_player)
@@ -263,6 +282,7 @@ void Reindex(void) {
         }
     }
   g_bMade = false;
+  ++g_nLooksSerial;
 }
 
 // looks.json: the active mod's, else the data folder's.
@@ -783,6 +803,7 @@ bool CmdLookPlayer(const PortJson &j, std::string *pAnswer) {
     return false;
   }
   g_abPlayerLook[static_cast<int>(dPlayer)] = static_cast<unsigned char>(nLook);
+  ++g_nLooksSerial;
   PortPresentRedraw();
   *pAnswer = "";
   return true;
@@ -1154,12 +1175,15 @@ const char *PortLookName(int nLook) {
 void PortLookUnitSet(int nUnit, int nLook) {
   if (nUnit >= 0 && nUnit < POOL_UNITS_STORE)
     g_abUnitLook[nUnit] = static_cast<unsigned char>(nLook);
+  ++g_nLooksSerial;
 }
 
 void PortLooksGameBegin(void) {
   Init();
   memset(g_abUnitLook, 0, sizeof g_abUnitLook);
+  ++g_nLooksSerial;
   g_looked.clear();
+  g_bLookedKept = false;
   // the looks the channel made or changed, and each player's, stay from game to game
   std::vector<Look> live;
   for (size_t i = 1; i < g_looks.size(); i++)
@@ -1198,13 +1222,50 @@ void PortLooksModeLooks(const std::string &text) {
   g_modeLooks = text;
 }
 
-void PortLooksProvider(PFN_PORT_LOOK_OF_UNIT pfn) {
+void PortLooksProvider(PFN_PORT_LOOK_OF_UNIT pfn, bool (*pfnInGame)(void)) {
   g_pfnProvider = pfn;
+  g_pfnProviderInGame = pfnInGame;
+  ++g_nLooksSerial;
 }
 
-void PortLooksPassBegin(void) {
-  Init();
-  g_looked.clear();
+// Whether any unit can have a look: one given by hand, by a provider, by player or by type.
+// Worked out when the looks or who has them change, so that a game with none does not walk
+// its units every frame to find that out.
+static bool LooksAny(void) {
+  // the provider's answer is the game's, and is asked each time
+  if (g_pfnProvider != NULL && (g_pfnProviderInGame == NULL || g_pfnProviderInGame()))
+    return true;
+  static unsigned int s_nSerial;
+  static size_t s_nLooks;
+  static bool s_bMade, s_bAny;
+  if (s_bMade && s_nSerial == g_nLooksSerial && s_nLooks == g_looks.size())
+    return s_bAny;
+  s_bMade = true;
+  s_nSerial = g_nLooksSerial;
+  s_nLooks = g_looks.size();
+  s_bAny = false;
+  for (int p = 0; p < 12 && !s_bAny; p++)
+    s_bAny = g_abPlayerLook[p] != 0;
+  for (int t = 0; t < UNIT_TYPES_MAX && !s_bAny; t++)
+    s_bAny = g_abTypeLook[t] != 0 || g_abTypeAura[t][0] != 0;
+  for (int n = 0; n < g_pools.units && !s_bAny; n++)
+    s_bAny = g_abUnitLook[n] != 0;
+  return s_bAny;
+}
+
+bool PortLooksAny(void) {
+#ifdef HX_DESIGN
+  if (DesignVeilAny())
+    return true;
+#endif
+  return LooksAny();
+}
+
+// The looked units and their fogged copies, from the game as it stands.
+static void LookedMake(std::vector<Looked> &looked) {
+  looked.clear();
+  if (!LooksAny())
+    return;
   // each unit's paint and aura, and its turret's, which is not in the list: its base's unless it
   // has a look by hand
   for (CUnit *p = CUnit::GetUsedList(); p != NULL; p = p->pNext) {
@@ -1213,7 +1274,7 @@ void PortLooksPassBegin(void) {
     const int nPair = LookOfUnit(p);
     if (nPair != 0) {
       const Looked l = {p->pSprite, nPair & 0xFF, p->wPositionX, p->wPositionY, p->wType, true, nPair >> 8};
-      g_looked.push_back(l);
+      looked.push_back(l);
     }
     const CUnit *pTurret = p->subunit;
     if (pTurret == NULL || pTurret->pSprite == NULL || pTurret->wType >= UNIT_TYPES_MAX ||
@@ -1224,23 +1285,43 @@ void PortLooksPassBegin(void) {
     if (nTurret != 0) {
       const Looked l = {pTurret->pSprite, nTurret & 0xFF, pTurret->wPositionX, pTurret->wPositionY, pTurret->wType, true,
                         nTurret >> 8};
-      g_looked.push_back(l);
+      looked.push_back(l);
     }
   }
   // a looked resource under the fog keeps its look: its copy stands where it stood
-  const size_t nUnits = g_looked.size();
+  const size_t nUnits = looked.size();
   if (nUnits != 0)
     for (CThingy *p = CThingy::FirstFoggedThingy(); p != NULL; p = p->pNext) {
       if (p->pSprite == NULL)
         continue;
       for (size_t i = 0; i < nUnits; i++)
-        if (g_looked[i].x == p->pSprite->wPosX && g_looked[i].y == p->pSprite->wPosY && g_looked[i].nType == p->wUnitType) {
-          const Looked l = {p->pSprite, g_looked[i].nLook, g_looked[i].x, g_looked[i].y, g_looked[i].nType, false};
-          g_looked.push_back(l);
+        if (looked[i].x == p->pSprite->wPosX && looked[i].y == p->pSprite->wPosY && looked[i].nType == p->wUnitType) {
+          const Looked l = {p->pSprite, looked[i].nLook, looked[i].x, looked[i].y, looked[i].nType, false};
+          looked.push_back(l);
           break;
         }
     }
-  std::sort(g_looked.begin(), g_looked.end(), [](const Looked &a, const Looked &b) { return a.pSprite < b.pSprite; });
+  std::sort(looked.begin(), looked.end(), [](const Looked &a, const Looked &b) { return a.pSprite < b.pSprite; });
+}
+
+void PortLooksPassBegin(void) {
+  Init();
+  const LookedKey key = {oc_dwReplayFrame, PortSceneStateSerial(), g_nLooksSerial, g_looks.size()};
+  if (g_bLookedKept && key == g_lookedKey) {
+    if (PortScenePassKeepCheck()) {  // HYPERION_PASS_KEEP_CHECK: made again, against the kept
+      static std::vector<Looked> s_again;
+      LookedMake(s_again);
+      bool bSame = s_again.size() == g_looked.size();
+      for (size_t i = 0; bSame && i < s_again.size(); i++)
+        bSame = memcmp(&s_again[i], &g_looked[i], offsetof(Looked, bUnit)) == 0 && s_again[i].bUnit == g_looked[i].bUnit &&
+                s_again[i].nAura == g_looked[i].nAura;
+      PortScenePassKeepDiffer("the looked units", bSame ? 0u : 1u);
+    }
+  } else {
+    LookedMake(g_looked);
+    g_lookedKey = key;
+    g_bLookedKept = true;
+  }
   if (g_looked.empty())
     return;
   Make();
@@ -1259,7 +1340,18 @@ void PortLooksPassBegin(void) {
     }
 }
 
+#ifdef HX_DESIGN
+// the sprite drawn now is one an effect stands in for
+static bool g_bVeiled;
+#endif
+
 int PortLookOfSprite(const CSprite *pSprite) {
+#ifdef HX_DESIGN
+  // a look of its own whose images draw nothing, with no paint, aura or plume
+  g_bVeiled = DesignSpriteVeiled(pSprite);
+  if (g_bVeiled)
+    return 1 << 30;
+#endif
   if (g_looked.empty())
     return 0;
   const Looked *p = LookedOf(pSprite);
@@ -1270,6 +1362,13 @@ int PortLookOfSprite(const CSprite *pSprite) {
 // The paint's remap and the aura, each where its look covers the image: a selection's mark only
 // when the look's circle is on, and an aura only on the main image when the look says so.
 bool PortLookImageBegin(int nLook, int nImage) {
+#ifdef HX_DESIGN
+  if (g_bVeiled) {
+    memcpy(g_abSaved, _gbRemapColorTbl, sizeof g_abSaved);
+    g_nNow = PORT_LOOK_VEIL;
+    return true;
+  }
+#endif
   const int nPaint = nLook & 0xFF, nLooks = static_cast<int>(g_looks.size());
   const bool bMark = nImage >= 0x231 && nImage <= 0x244;
   memset(g_anNowAura, 0, sizeof g_anNowAura);

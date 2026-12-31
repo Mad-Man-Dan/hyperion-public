@@ -42,12 +42,14 @@ defines it.
 | File | What it holds | Key functions |
 |---|---|---|
 | `src117/port/render/port_present.cpp` | the 8-bit screen, the window's display kind, the screen's cover, the frame rate, the mouse mapping, an input method's place, screenshots | `PortPresentInit`, `PortPresentTextArea`, `PortPresentFrame`, `PortScreenLock`, `PortPresentPalette`, `PortScreenCoverCopied`, `PortFrameDue`, `PortDisplayShow`, `PortScreenshot`, `oc_screen` |
-| `port_gpu.cpp`, `port_gpu.h` | the SDL_GPU device, the present itself, frames ahead, vsync, the check's compare, the player's screenshot of the window | `PortGpuInit`, `PortGpuFrame`, `PortGpuFrameEnd`, `GpuFrameCmd`, `GpuSubmit`, `PortGpuAheadSet`, `PortGpuVsyncSet`, `PortGpuLetterbox`, `GpuMapMoved`, `PortGpuShotAsk`, `GpuWriteLog` |
+| `port_gpu.cpp`, `port_gpu.h` | the SDL_GPU device, the present itself, frames ahead, vsync, the check's compare, the player's screenshot of the window | `PortGpuInit`, `PortGpuFrame`, `PortGpuFrameEnd`, `GpuFrameCmd`, `GpuSubmit`, `GpuAheadInit`, `PortGpuVsyncSet`, `PortGpuLetterbox`, `GpuMapMoved`, `PortGpuShotAsk`, `GpuWriteLog` |
 | `port_gpu_internal.h` | what the parts share: the state another part reads, the types and uniform blocks two parts use, the storage-buffer slots, the functions one part calls in another | `PostParams`, `GpuStore`, `SCENE_STORE_*`, `GpuMapMove`, `GpuZoomShown` |
 | `port_gpu_scene.cpp` | the description's uploads and dispatches, the full colour, the scene's check | `GpuSceneInit`, `GpuSceneRelease`, `PortGpuScene`, `GpuSceneCompare`, `GpuFullPrepare`, `PortGpuReadShown` |
 | `port_gpu_hd.cpp` | the frame drawn again from Remastered's art, its terrain, console and console contents | `GpuHdInit`, `GpuHdScene`, `GpuHdDrawFrame`, `GpuHdFit`, `GpuHdFitMatrix`, `GpuHdFitEffect`, `PortGpuHdToggle` |
 | `port_gpu_fx.cpp` | the bloom, the grade and vignette, the 2D light pass, the live values | `GpuFxInit`, `GpuFxFitSize`, `GpuBloom`, `GpuLights`, `GpuPostParams`, `GpuFxValues` |
 | `port_gpu_ui.cpp` | the front end's own frame, and the overlay drawn into the swapchain after a game's frame | `PortGpuUiBegin`, `PortGpuUiEnd`, `GpuUiOverlay` |
+| `port_gpu_planet.cpp` | the realistic planets behind the menus: their maps on the card, the air's tables, the world, its glow and the final picture | `PortGpuPlanetAsk`, `PortGpuPlanetNote`, `GpuPlanetDraw`, `GpuPlanetIdle` |
+| `port_planetmaps.cpp` | reads a planet's maps from `Data\planets\<world>\` and compresses them for the card on threads of its own | `PlanetLoadStart`, `PlanetLevelBytes` |
 | `port_gpu_video.cpp` | a cinematic in full colour: the decoder's planes at their own depth, put in colour and fitted to the window | `PortGpuVideoSet`, `GpuVideoUp`, `GpuVideoDraw` |
 | `port_scene.cpp`, `port_scene.h` | the frame description, recorded as the game draws the map layer | `PortSceneMapBegin`, `PortSceneRle`, `PortSceneFog`, `PortSceneGlyph`, `PortSceneScreenDone`, `PortSceneTake`, `PortSceneStage` |
 | `port_draw.cpp` | 1.17's assembly drawing routines as C++ at the view's size; each reports its call to the description | `PortCellCopyScrollbuf`, `PortDrawCell`, `PortRleCreep`, `PortRleDrawNormal` and the rest of the `PortRle*` family, `PortDrawChar`, `PortShadeMtx`, `PortImgClipped` |
@@ -69,7 +71,7 @@ defines it.
 | `port_hwcursor.cpp`, `port_hwcursor.h` | Settings' Hardware cursor: the game's cursor frame as a system cursor, scaled as the game is, in the screen's colours, kept until the scale or a colour it uses changes; `cur_display_update` (`cur.cpp`) draws nothing while it shows | `PortHwCursorNow`, `PortHwCursorShowing`, `PortHwCursorSet` |
 | `port_motion.cpp`, `port_motion.h` | the game picture's motion: the map's scale, the console's shift, black and cinema bars, eased over time, for the skirmish start, cutscenes and map loads; the presenter and the camera read it | `PortMotionTick`, `PortMotionCover`, `PortMotionRead` |
 | `port_storm.cpp` | Storm's blit and region functions: `SBltROP3` and the dirty-rectangle regions the game redraws by | `PortBltRop3`, `PortRgnCreate` |
-| `src117/port/render/shaders/` | `present.hlsl` (`PSResolve`, `PSCompose`, `PSComposeFull`, `PSScale`, `PSGround`), `scene.hlsl` (`CSScene`, `CSDistort`, `CSShow`, their full-colour twins, `CSHud`), `hd.hlsl`, `effects.hlsl`, `ui.hlsl`, `video.hlsl` (`PSVideoColour`, `PSVideoScale`) | built to DXIL and SPIR-V by `tools/build_engine_x64.py` with `dxc`, included as byte arrays; the SPIR-V then to MSL by `tools/shader_msl.py` with SPIRV-Cross, which only a Mac's build includes (`GPU_CODE`, `GPU_MSL` in `port_gpu_internal.h`). SDL's Metal path numbers a storage buffer after every uniform buffer the pipeline declares, which the SPIR-V cannot show, so the MSL names those indices by counts (`HX_UNIFORMS` and the rest) that `GpuMslSource` defines ahead of the source from the counts given to SDL |
+| `src117/port/render/shaders/` | `present.hlsl` (`PSResolve`, `PSCompose`, `PSComposeFull`, `PSScale`, `PSGround`), `scene.hlsl` (`CSScene`, `CSDistort`, `CSShow`, their full-colour twins, `CSHud`), `hd.hlsl`, `effects.hlsl`, `ui.hlsl`, `video.hlsl` (`PSVideoColour`, `PSVideoScale`), `planet.hlsl` (the realistic planets) | built to DXIL and SPIR-V by `tools/build_engine_x64.py` with `dxc`, included as byte arrays; the SPIR-V then to MSL by `tools/shader_msl.py` with SPIRV-Cross, which only a Mac's build includes (`GPU_CODE`, `GPU_MSL` in `port_gpu_internal.h`). SDL's Metal path numbers a storage buffer after every uniform buffer the pipeline declares, which the SPIR-V cannot show, so the MSL names those indices by counts (`HX_UNIFORMS` and the rest) that `GpuMslSource` defines ahead of the source from the counts given to SDL |
 
 ## How it works
 
@@ -113,7 +115,58 @@ out it shows the software's render view instead (`PresentSoftZoom`, below).
    `img_update_real`'s layers go over it, and the copy onto the screen goes through the
    console mask cut to the dirty grid (`PortMaskIntersectDirty`, `vid_draw_mask`). The
    sites that locked Storm's surface lock `g_screen` instead (`PortScreenLock`), and
-   `flip_palette` hands its entries to `PortPresentPalette`.
+   `flip_palette` hands its entries to `PortPresentPalette`. The images' rectangles in view
+   (`CalcDrawRectsInRows`) are worked out on the worker threads by rows when the view spans
+   64 rows or more: each image's update writes only its own fields.
+   The sprites drawn are those of the draw list (`CSprite::PriorityAddRange`). Classic lists
+   every seen sprite from four rows above the view to the map's last row, across the whole
+   map, and draws each, which clips to nothing; on a map of 1024 tiles with 70,000 units most
+   of a pass went there. Hyperion's list (`PriorityListCull`, `CSprite.cpp`) leaves out a
+   sprite further from the view's sides or below it than anything of it can reach: an
+   image's offset of 128 pixels, half the largest group's side, and the widest light's
+   radius, about 1,000 pixels with classic's art. The picture is the same, and the lights of
+   a pass, which are 512 at most, are no longer taken up by sprites far away. The rows above
+   the view are classic's, and the sight hash the list feeds turns for the sprites left out
+   as for the others. While any unit has a look, whose plume and aura have no such bound,
+   the list is classic's.
+   Classic keeps the list as a heap, each sprite sifted in and each popped out in turn. In a
+   game past classic's limits a key holds the sprite's whole index, so no two are alike and
+   there is one order: the pairs are kept as they come and put in order once by the keys'
+   digits (`PriorityFlatOrder`, `Priority.cpp`), and the walk asks for the sprites a few
+   turns ahead (`priority_iter_next`). With 90,000 sprites in view the heap was a sixth of
+   the pass. `HYPERION_LIST_CHECK=1` tests that order too. Such a list of 128 rows or more
+   is read on the worker threads, sixteen rows a part, each part's sprites with their keys
+   and their rows of the sight hash taken into the list in turn (`PriorityAddRangeParts`).
+   A view of 65,536 tiles or more has its other two walks of every tile shared the same
+   way, the threads only reading: the rows where `cell_refresh` has a tile to redraw
+   (`CellRefreshRowsDue`) and those where the ring has a slot to write
+   (`PortSceneRingFill`) are found on the threads and walked on the game's as before, the
+   rest passed over. `HYPERION_PASS_KEEP_CHECK=1` walks the rows passed over as well and
+   logs a tile one of them would have redrawn. The fog's grid of such a view
+   (`GenerateFogArr`) is made by rows on the threads too (`FogArrParts`, `mask.cpp`), a row
+   reading the map's row its place gives and writing its own squares; the check makes
+   classic's walk as well and compares the two grids.
+   A draw list of 2,048 sprites or more is recorded on the worker threads too, 384 sprites of
+   the list a part (`DrawAllParts`, `CSprite.cpp`). With the GPU alone drawing the map,
+   `CSprite::Draw` comes to one report for each image shown: its frame, where, and the
+   table its draw function reads. A part makes the same reports into a store of its own
+   (`PortScenePartImage`) for a sprite whose images are drawn plainly, as a shadow, in a
+   player's colour, translucent, or as a cloaked unit an enemy sees; it reads the atlas and
+   the table store and writes neither, each colour slot's remap being put in the store
+   before the parts begin (`PortScenePartsBegin`). The stores are joined in the list's
+   order. A sprite a part cannot record is drawn by the game's thread with `CSprite::Draw`
+   where the join comes to it: one with a selection's mark or health bar, the viewer's own
+   or an ally's cloaked unit, whose remap rows are staged for it, a warping building, a
+   frame not yet in the atlas, or any sprite while a unit has a look. An image's light is
+   kept by its part and told to the lights at the join, so the lights of a pass are the
+   first in the list as before. The squares' lists of a pass of 16,384 primitives or more
+   are made on the threads as well (`SceneBinParts`): the primitives in runs, each run
+   counting its own in every square, then writing them where the runs before it end. In the
+   whole-map view of the 91,000-unit match on a screen 5,120 wide the picture went from
+   20.5 ms to 10.9 and every game frame is drawn, where two in three were.
+   `HYPERION_SCENE_PARTS=0` is the single walk; `=check` makes that walk and its squares
+   as well and writes `hyperion_scene_parts.log`: each difference, and every 64 passes how
+   many sprites the game's thread drew and why.
 2. `img_update` ends in `PortPresentFrame`. It polls the live channel and the LAN pumps,
    feeds a streamed seat its frame, and returns at once when the frame is held
    (`PortPresentHold`, for the colour cycle at a chosen frame rate) or nothing is dirty.
@@ -140,9 +193,11 @@ out it shows the software's render view instead (`PresentSoftZoom`, below).
    Sharp (`SDL_SCALEMODE_PIXELART`) and linear for the rest. A cinematic in full colour is
    drawn over the frame (`GpuVideoDraw`, below), and `GpuUiOverlay` draws the overlay over it.
 8. The frame's commands go in one command buffer, acquired at the frame's first use
-   (`GpuFrameCmd`) and submitted at its end: `GpuSubmit` waits on the fence from the submit
-   `framesAhead` submits ago, so a slow card slows the frames rather than making SDL cycle
-   a new copy of every texture. A `FrameEnd` guard in `PortPresentFrame` calls
+   (`GpuFrameCmd`) and submitted at its end. As it is acquired, after the tick, it waits on the
+   fence of the frame `g_nAhead` before the last submitted (a ring of `g_nAhead` + 1), so
+   a slow card slows the frames rather than making SDL cycle a new copy of every texture, and
+   the wait overlaps the game's frame instead of following the submit; a submit whose buffer
+   did not wait so (`GpuSubmit`) waits there. A `FrameEnd` guard in `PortPresentFrame` calls
    `PortGpuFrameEnd`, so work recorded by a frame that was never presented is still
    submitted.
 
@@ -178,7 +233,20 @@ box (`PortSceneRunBox`, `gOrigin` in `scene.hlsl`). The frame is the one each on
 gives. With the map layer at a step of 4 or more (below) only the words the distortions write
 are kept apart: there a primitive between two of a batch is drawn over the later one where
 1.17 draws it under, a pixel or two of the layer's, and the batches went from one distortion
-each to a few a frame. `CSShow` then puts
+each to a few a frame.
+A view over an army of cloaked units has thousands of distortions, and each batch is a copy, a
+pass and a dispatch: 2,600 of them were 24 ms of a picture just nearer than the far view, where
+the picture without them is 5. So from a layer step of 2, or past 32 distortions at the game's
+own size (and until there are under 24 again), the distortions are in the squares their boxes reach (`SceneFrame`'s `nDistortIn`,
+`SceneDistortIn`) and the scene's one pass draws them: a pixel of a distortion takes the pixel
+it reads as the primitives before the distortion leave it, worked out from the terrain again
+by a second walk of that pixel's square (`MapBefore`, `MapBeforeFull` in `scene.hlsl`). An
+earlier distortion over the pixel read is passed over, so a cloaked unit over another's
+shimmer reads what is under the other; of one frame with 382 distortions 103 pixels of the
+window differed, by a tenth of a colour's range at most. A few distortions at the game's own
+size are drawn in batches as before, and so is every one under the check.
+`HYPERION_SCENE_DISTORT=batch` keeps the batches and `=pass` draws every distortion in the
+pass. `CSShow` then puts
 the pixels the screen's copy took into the GPU's copy of the screen, which is what the
 cover points at. `PortSceneTake` hands out a frame once: a second call before the next pass
 gives nothing.
@@ -202,6 +270,36 @@ the 32-player game at zoom 16 the layer went from 67 to 1.2 megapixels. The rend
 then be up to 32,752 pixels a side where the GPU draws it (`RENDER_MAX_GPU`), so a map of
 1,024 tiles is seen across; the software's render view keeps 8,192 (`RENDER_MAX`).
 
+From a step of 4 on, four or more of the map's pixels to one of the window's, a unit is a few
+pixels of the window's, and what cannot be told apart there is drawn the cheap way
+(`PortSceneFar`; `HYPERION_SCENE_FAR=<step>` another step, 0 never). The step goes by the
+window's size: the whole of a 1,024-tile map is a step of 8 in a window 1,136 wide and of 4
+on a screen 5,120 wide, which is why the rule starts at 4. A cloaked unit's shimmer moves less than a pixel of the window's, and each distortion
+is a pass of the GPU's with its own copy of the map: 7,600 of them were 42 ms of a picture of
+a whole 1,024-tile map with 91,000 units. There a cloaked unit is left out
+(`PortRleDrawInvis`; `HYPERION_SCENE_FAR_CLOAK=<shade>` draws it in a shade of darkness, of
+the 32 the higher the lighter: a shadow's 18 makes it a black shape and 27 still shows), the EMP's ring is left out, and so is the shadow of a frame of 64
+pixels a side or less (`HYPERION_SCENE_FAR_SHADOWS=1` draws those). Nearer than that the
+picture is as it was. The check (`HYPERION_GPU_CHECK`) has a step of 1 and so none of this.
+
+Sprites drawn between their last two places (`port_glide.cpp`, `HYPERION_GLIDE=1`; off unless
+asked, to be tried). The game moves a unit once a step, 23.8 times a second at Fastest, and
+the window shows a picture at each refresh. `CSprite::SetPosition` keeps where a sprite stood
+before its first move of a step (`PortGlideMoved`); a draw is told how much of the step's
+time is still to come (`PortGlideLeft`, from the loop), and a sprite that moved in the last
+step has its images' rectangles made that part of its way back (`PortGlideOf`,
+`CImage::DrawUpdateRectBy`, in `DrawRectsRows`). A move of more than 64 pixels is a jump and
+is drawn where it lands. The image's place on the map, the game's own, is not changed, and
+the tables are in no hash, save or replay. It works where the pictures are spread over the
+step's time, a game whose step is short. In a game whose step takes most of its time the
+window's thread shows the kept picture again while the game steps and makes new ones only
+after: in the 91,000-unit match a step is 28 ms of 42, so a sprite jumps two thirds of its way
+and glides the last third. Gliding through the step there needs the kept picture's primitives
+moved on the GPU, which is not built. The benchmark's following camera moves with the game's
+steps, so the unit it follows shakes against it. `HYPERION_GLIDE=2` writes
+`hyperion_glide.log`: every 240 draws, the sprites drawn off their places, how far, and how
+much of a step was left.
+
 Every drawn frame takes the map's full path with the GPU scene, most of them between the
 game's frames, so a pass keeps what nothing it is made from has changed. The fog's
 grid (`mask_build_grid`) is made again when the game's frame, the view's tiles, the vision
@@ -210,12 +308,25 @@ masks or the state serial (`PortSceneStateSerial`: a map's load, a snapshot's re
 writing only those that differ, in place of `cell_paint`, and is left out on the same terms
 unless `cell_refresh` redrew a tile; `cell_refresh` itself is left out on them too
 (`PortSceneCellsKept`). The GPU takes only the slots written since the ring's last frame.
-`HYPERION_PASS_KEEP_CHECK=1` makes each of them again anyway and writes any difference to
+The looked units (`PortLooksPassBegin`) are gathered again only when the game's frame, the
+state serial or a unit's look moves, and the HUD's counts from a walk of every unit (each
+player's workers, the idle workers and the army, `PortHudGet`) on the first two and the HUD's
+player. `HYPERION_PASS_KEEP_CHECK=1` makes each of them again anyway and writes any difference to
 `hyperion_pass_keep.log`, with a line every 4,096 checks.
 
 Recording a pass costs the game's thread little in a large game: `SceneTable` finds a colour
 table it has stored by where the table is, its size and the draw colour, checking its bytes,
 before hashing it again, and `SceneSlotFor` looks the ring's column and row up in a table.
+A table past a remap's 256 bytes is a translucency's, the tileset's own and the same for
+every colour: one copy of the most rows any frame asked for serves them all, and it is
+compared with the game's once a pass. The cloak's translucency is the one that changes
+within a pass, its player rows staged again for each sprite's colour
+(`prepare_visible_cloak_draw`, which says so with `PortSceneTableStaged`), so its place is
+kept by the colour staged; kept as the tileset's are, every cloaked unit of the viewer's
+side in a pass had the team colour of the first one drawn. The large tables' places are
+apart from the remaps', which pushed them out. A frame's entry in the atlas is likewise looked up in
+full once a pass (`SceneFrameEntry`). Compared and hashed at each frame, the two were a
+quarter of the pass of a view with 160,000 primitives.
 `PortSceneRingFill` reads the slots through the same tables, made again for the ring it fills
 (`RingTables`): a row's place in them is its row times the ring's width, so a zoom that changes
 the width alone (44 by 20 tiles to 43 by 20) must remake them. Until 2026-10-21 it read the old
@@ -247,6 +358,13 @@ the colour under it, and the fog applies colour matrices fitted from its 32 tabl
 `CSShowFull` keeps those colours beside the indices and `PSComposeFull` shows them where
 the cover says. The live value `colour.full` (the `fullColour` setting, Settings' Player
 colours, `PortGpuFullColourSet`) turns it off, which draws the map as 1.17 does to the pixel.
+
+A frame with no looks, no marks and no distortion in its squares, which is nearly every frame, is
+drawn by `CSSceneFullPlain`: the same function with their code left out as it is compiled. On a
+phone's GPU that alone is worth a half of the scene's cost or more, since a large shader runs slower
+even where the rest of it is never reached. New per-pixel features belong behind `bPlain` for the
+same reason. A change to this shader is compared on a phone too: one that read a tile's row once
+for its pixels matched on the PC, and drew garbled ground on an Adreno 740.
 
 ### HD art
 
@@ -489,7 +607,9 @@ progress bars, portrait frame and chat box load by `PortConsoleRace` in place of
 A replay keeps its own console. A
 benchmark's run hides the console altogether and gives the map the view's whole height. `port_overlay.cpp` builds
 the timer, actions per minute and frame rate as UI primitives, which `GpuUiOverlay` draws
-into the swapchain after the game's frame; SDL's renderer shows none of them.
+into the swapchain after the game's frame; SDL's renderer shows none of them. A layer may show a part of
+the frame a second time as it draws (`PortPresentLens`): `GpuOverlayDraw` draws the frame again, moved and cut
+to that rectangle, over the HUD and under the layers, which a finger placing a building uses.
 
 ### The layers over the game
 
@@ -641,6 +761,21 @@ edge rather than multiplied, so a mark on a huge shape costs no more than one on
 Presentation only: the simulation never reads a mark, none of them is saved or sent, and a game
 plays and records the same with them or without.
 
+### Rally points and patrols
+
+While a building of the player's is chosen, a line runs from its edge to its rally point, or to the unit of the player's own
+its units follow; while units that patrol are chosen, one runs between the places they walk between, one line for all whose
+places are near each other, its arrows pointing the way most of them are going (`gameplay/port_ways.cpp`). A patrol of three
+places or more, made with Shift, has a line for each leg. The line is a see-through strip 0.1 of a tile wide with a pair of
+small arrows every 0.4, 1.7 times that on a device, drawn whole in the window's own pixels by a primitive of the kit
+(`UiWay`, `KIND_WAY` in `ui.hlsl`). Its end is the game's own order marker, `gBlackX`'s picture, whose frames play once
+where the place is new and then stay; the game's own marker is one for the whole game and is left as it is.
+
+`GpuUiGround` draws the list between the frame and the HUD, so the HUD covers it. It lies over the map's finished picture, so
+where a unit stands on it it is thinned out by the unit's own frame (`Covers`, `Seen`); a doodad does not hide it. The
+minimap has it as a line with a dot, through the marks' own pass below. SDL's renderer draws it on the minimap alone.
+Presentation only: read from the units each frame, never by the simulation.
+
 ### The marks on the minimap
 
 A mark may also be drawn on the minimap, which is where a player looks to see a perimeter whole
@@ -726,7 +861,11 @@ of every syllable. Presentation only: the replay suite is identical with it.
 
 `g_portView` holds the view's size and everything 1.17 derived from 640x480: the map's
 rows, the console's left edge, the scroll ring's megatiles, the dirty grid. `PortViewSet`
-changes it between frames and `PortViewApply` switches a running game over. The camera
+changes it between frames and `PortViewApply` switches a running game over. The view is 480
+rows, 640 to 1712 across; on a screen narrower than 4:3 (a folding phone's, opened) it is 640
+across and up to 640 rows, so the game fills the screen there too. The console keeps its layout
+at the foot (`nConsoleY`, the rows over the first 480), the map has the rest (`nViewRows`), and
+the game's dialogs, chat lines and cursor move down with it. The camera
 (`port_camera.cpp`) is a zoom out, 1 to 32: `PortViewRenderBegin` draws the map's part of a
 pass over a larger render view around the game's own, which the game never sees, and the
 presenter shows that at the camera's scale. `CSHud` draws what was drawn over the map at
@@ -740,7 +879,13 @@ exception: while it runs the camera aims at the place the trigger names (`PortVi
 keeps its middle), so the place is in the picture's middle and not to one side. At zoom 1 the
 camera is the game's view, as in 1.17.
 
-That scroll steps in multiples of 8 and holds its trigger until it lands on its target, which is
+Zoomed out, the picture stops at the map's edge while the game's view goes on to its own limit, up to
+half a view further. A scroll by the player away from that edge starts from where the picture is
+(`PortViewScrollShown`, before each step of the keys, the screen's edge and the middle-button drag), so it
+shows at once at any zoom. While the wheel's zoom eases, a scroll moves the map point held under the
+cursor too, so the keys act during it.
+
+A centre-view trigger's scroll steps in multiples of 8 and holds its trigger until it lands on its target, which is
 on the 8-pixel grid. A zoomed scroll or a middle-button drag can leave the view off that grid,
 where the last 1 to 7 pixels have no step and the trigger, and the scene after it, would wait for
 good; `scroll_update` moves those pixels at once (`ScrollAutoOntoGrid`, `scroll.cpp`). A view
@@ -762,8 +907,10 @@ each pass. `HYPERION_ZOOM_FORCE`'s check keeps the software's own path at the ga
 
 ### Frames ahead, vsync and the frame rate
 
-Settings' "Frames ahead" (`framesAhead`, 1 to 3, 2 by default) is both the fence ring in
-`GpuSubmit` and SDL's allowed frames in flight. "Vertical sync" (`vsync`, on) sets the
+The processor prepares at most two frames before the card has drawn them (`g_nAhead`): both the
+fence ring (`GpuFrameCmd`, `GpuSubmit`) and SDL's allowed frames in flight. It is fixed, since 1
+and 2 measured alike and 3 only reached the screen later; `HYPERION_FRAMES_AHEAD` changes it for
+measuring, and a `framesAhead` left in settings.json is not read. "Vertical sync" (`vsync`, on) sets the
 present mode: vsync, or immediate, or mailbox where there is no immediate. Settings' "Frame
 rate" (`frameRate`) decides when the loop draws at all: 0 is 1.17's way, a frame only when
 something changed; 1 is 60 a second, 2 the display's refresh (the default), 3 is 144, 4 is
@@ -771,7 +918,7 @@ something changed; 1 is 60 a second, 2 the display's refresh (the default), 3 is
 rate, since a frame past the refresh is never seen and handing it over queues the next one
 a refresh behind. The display's rate is read once a second, not once a pass.
 
-A vsync or frames-ahead change asked for while the menus' frame is open (between
+A vsync change asked for while the menus' frame is open (between
 `PortGpuUiBegin` and `PortGpuUiEnd`, as Settings' Accept is) waits: changing the swapchain
 there took away the image the frame blits into, and the blit crashed. `GpuSwapchainWaiting`
 makes the change at the start of the next frame, the menus' or a game's, before it takes an
@@ -1007,7 +1154,7 @@ hook reads the game and never sets it, and nothing here is in a save or the stat
 | `HYPERION_WINDOW=fullscreen/windowed/background/hidden` | how the window is shown: `windowed` is the largest whole multiple of the game's frame that fits, `background` the frame's size and taking neither the focus nor the mouse, `hidden` never shown or presented; without it, as Settings saved it |
 | `HYPERION_DISPLAY=left/right/<n>` | which screen a background window opens on |
 | `HYPERION_GAME_SIZE=WxH`, `HYPERION_FRONT_SIZE=WxH` | a background or hidden window's size, for checks of what is drawn around the game |
-| `HYPERION_FRAMES_AHEAD=<n>` | before the `framesAhead` setting |
+| `HYPERION_FRAMES_AHEAD=<n>` | 1 to 3 frames prepared before the card has drawn them, in place of 2, for measuring |
 | `HYPERION_HD_SCALE=4` | the 4x HD art instead of 2x |
 | `HYPERION_ZOOM=<z>`, `HYPERION_ZOOM_FORCE=1` | the zoom a run starts at; the render view's path even at zoom 1 |
 | `HYPERION_PERF=1` | `hyperion_perf.log` once a second: frames and passes a second, the pass, scene and present milliseconds |
@@ -1015,12 +1162,19 @@ hook reads the game and never sets it, and nothing here is in a save or the stat
 | `HYPERION_HD_NO_BATCH=1` | every HD sprite drawn by itself, not in batches |
 | `HYPERION_FOG_CPU=1` | the fog's light map made on the processor though the GPU alone draws the map |
 | `HYPERION_SCENE_STEP=<1/2/4/8/16>` | the map layer's step zoomed out, in place of `PortGpuSceneStep`'s |
+| `HYPERION_SCENE_FAR=<step>` | the step from which a far view is drawn the cheap way (4); 0 never |
+| `HYPERION_SCENE_FAR_SHADOWS=1` | small frames' shadows drawn in a far view too |
+| `HYPERION_SCENE_FAR_CLOAK=<shade>` | a cloaked unit drawn in a far view in a shade of darkness, 1 the darkest to 31; left out without it |
+| `HYPERION_SCENE_DISTORT=batch/pass` | distortions always in batches of passes of their own, or always in the scene's one pass; by the view without it |
+| `HYPERION_SCENE_PARTS=0/check` | a long draw list recorded by the game's thread alone; `check` records it both ways and writes `hyperion_scene_parts.log` |
+| `HYPERION_GLIDE=1` | sprites drawn part-way between their last two places; 2 logs to `hyperion_glide.log` as well |
 | `HYPERION_PASS_KEEP_CHECK=1` | what a pass keeps made again as well, any difference to `hyperion_pass_keep.log` |
 | `HYPERION_TEST_MOUSE=1` | a background window takes the mouse a harness posts (`drag.py`) |
+| `HYPERION_TEST_ACTIVE=1` | a background window counts as the game's active one, so a test's mouse at the screen's edge scrolls it |
 | `HYPERION_CINEMATIC=<n>` | plays the cinematic numbered n at start-up (0 the logo, 1 the opening, 6 the first Terran mission's), to see one without its campaign |
 | Settings "Display", "Monitor and resolution" (`display`, `monitor`, `monitorIndex`, `width`, `height`) | the window kind and where it sits; borderless full screen until the player chooses. Full screen stays up when the focus goes to another monitor (`SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS` off, `PortPresentInit`), as the borderless one does; SDL minimized it |
 | Settings "Vertical sync" (`vsync`) | the present mode, and the cap on the frame rate |
-| Settings "Frames ahead" (`framesAhead`), "Frame rate" (`frameRate`) | frames prepared before the card has drawn them; when the loop draws one |
+| Settings "Frame rate" (`frameRate`) | when the loop draws a frame |
 | Settings "Art" (`art`), "HD lighting" (`hdLighting`), F5 | the HD art, and how much of Remastered's lighting it takes |
 | `effects` setting, live `effects`, `bloom.*`, `grade.*`, `vignette.*`, `lights*` | the effects after the scene and their values |
 | `fullColour` setting, live `colour.full` | the map in full colour, or 1.17's own pixels |
@@ -1080,8 +1234,30 @@ hook reads the game and never sets it, and nothing here is in a save or the stat
 ## Gotchas
 
 - A drawing thread is not possible as things stand: SDL hands out the swapchain image only
-  on the thread that made the window, which is the game's, so the present and its
-  submission cannot move off it.
+  on the thread that made the window, so the present and its submission cannot move off it.
+  While the frames are long the game's frame moves off it instead (`loop.md`, "The tick
+  thread"), and the window's thread shows the last frame again while it runs
+  (`PortGpuFrameAgain`, below).
+- A frame shown again draws only what the last pass left on the card. `PortGpuFrame` keeps
+  the frame's picture (`g_kept`: the frame, the map layer, where the dialogs drew, whether
+  it had its effects), `GpuMapMoved` the motion and the camera the map was placed by,
+  `GpuHudDraw` the HUD design's last stage (the panels' frames and the slots' list) and
+  `GpuUiOverlay` the overlay's list. `GpuFrameWindow` then runs with `GpuFrameIsAgain()`
+  true: no upload, no scene, no effects pass, the design neither stepped nor asked what it
+  shows, the overlay's layers not asked. Whatever lets go of a texture or buffer the kept
+  frame names calls `GpuKeptDrop` (a resize, the scene's stores made again, the effects' or
+  HD frame's textures, the menus taking the window), and nothing is shown again until the
+  next frame is presented. The frame the card is still behind on is not waited for
+  (`SDL_QueryGPUFence`): that one is skipped. The overlay's kept list is changed in one
+  place: the cursor's primitive is put at the mouse (`PortCursorAgain`), which is why the
+  overlay draws the cursor wherever frames are shown again (`PortCursorAbove`).
+- A frame shown again places the map by the scroll's steps since the last pass
+  (`PortViewTickCamera`, `loop.md`): `PortGpuFrameAgain` runs `GpuMapMoved` again with that
+  camera over the kept map layer, and the lights' texture, which is the screen's as the kept
+  camera had it, is moved by as much. Only with a map layer under the frame and not in HD.
+  For that the render view is on at zoom 1 wherever frames are shown again
+  (`PortViewRenderBegin`), with `HYPERION_TICK_MARGIN` pixels round the screen
+  (`RenderPlace`), so the map pass draws a larger layer there than without the tick thread.
 - `PortSceneTake` hands the frame out once. `PresentShown` calls it too, so a caller that
   reads the frame as shown before `PortPresentFrame` takes the description out of its
   hands; both call `PortGpuScene` for that reason.

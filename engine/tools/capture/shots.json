@@ -1240,7 +1240,7 @@
       "notes": "Settings over the home screen on the Hotkeys tab, scrolled to the end.",
       "args": [],
       "env": {
-        "HYPERION_FRONT_SETTINGS": "hotkeys",
+        "HYPERION_FRONT_SETTINGS": "controls",
         "HYPERION_TEST_MOUSE": "1"
       },
       "wait": 10,

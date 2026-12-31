@@ -183,7 +183,7 @@ BOOL FlagCaptured(intptr_t nArg0, void *pArg1)
 intptr_t CUnit::GetHeldPowerup()
 {
   if (gulUnitTypeFlags[wType] & 8)
-    return reinterpret_cast<intptr_t>(pPowerup);
+    return reinterpret_cast<intptr_t>(pPowerup.v);
 
   return 0;
 }

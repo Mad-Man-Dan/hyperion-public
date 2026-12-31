@@ -1,0 +1,687 @@
+{
+ "version": 3,
+ "screen": 1080,
+ "name": "Lower screen, trade places",
+ "note": "Hyperion's: made by engine/tools/hud/export_low.mjs.",
+ "race": "terran",
+ "assets": {},
+ "panels": [
+  {
+   "id": "deck",
+   "ax": "left",
+   "ay": "top",
+   "x": 0,
+   "y": 0,
+   "w": 775,
+   "h": 675,
+   "layers": [
+    {
+     "id": "back",
+     "x": 0,
+     "y": 0,
+     "w": 775,
+     "h": 675,
+     "shape": true,
+     "look": "hull.back",
+     "corners": 0,
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "bigH",
+     "x": 4,
+     "y": 4,
+     "w": 557,
+     "h": 561,
+     "shape": true,
+     "look": "hull",
+     "path": "M 18 0 L 553 0 L 557 4 L 557 557 L 553 561 L 4 561 L 0 557 L 0 18 Z",
+     "pathSize": [
+      557,
+      561
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "bigHT",
+     "x": 22,
+     "y": 4,
+     "w": 539,
+     "h": 44,
+     "shape": true,
+     "look": "trim",
+     "path": "M 0 0 L 535 0 L 539 4 L 539 44 L 537 44 L 537 4.83 L 534.17 2 L 0 2 Z",
+     "pathSize": [
+      539,
+      44
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "sideH",
+     "x": 566,
+     "y": 4,
+     "w": 205,
+     "h": 561,
+     "shape": true,
+     "look": "hull.side",
+     "path": "M 4 0 L 187 0 L 205 18 L 205 557 L 201 561 L 4 561 L 0 557 L 0 4 Z",
+     "pathSize": [
+      205,
+      561
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "sideHT",
+     "x": 570,
+     "y": 4,
+     "w": 201,
+     "h": 58,
+     "shape": true,
+     "look": "trim",
+     "path": "M 0 0 L 183 0 L 201 18 L 201 58 L 199 58 L 199 18.83 L 182.17 2 L 0 2 Z",
+     "pathSize": [
+      201,
+      58
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "keyH",
+     "x": 4,
+     "y": 570,
+     "w": 767,
+     "h": 101,
+     "shape": true,
+     "look": "hull.side",
+     "path": "M 4 0 L 763 0 L 767 4 L 767 83 L 749 101 L 18 101 L 0 83 L 0 4 Z",
+     "pathSize": [
+      767,
+      101
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "keyHT",
+     "x": 8,
+     "y": 570,
+     "w": 763,
+     "h": 44,
+     "shape": true,
+     "look": "trim",
+     "path": "M 0 0 L 759 0 L 763 4 L 763 44 L 761 44 L 761 4.83 L 758.17 2 L 0 2 Z",
+     "pathSize": [
+      763,
+      44
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "pgBezel",
+     "x": 15,
+     "y": 15,
+     "w": 535,
+     "h": 539,
+     "shape": true,
+     "look": "bezel",
+     "path": "M 12 0 L 532 0 L 535 3 L 535 527 L 523 539 L 3 539 L 0 536 L 0 12 Z M 11 9 L 524 9 L 526 11 L 526 528 L 524 530 L 11 530 L 9 528 L 9 11 Z",
+     "pathSize": [
+      535,
+      539
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "pgGlass",
+     "x": 24,
+     "y": 24,
+     "w": 517,
+     "h": 521,
+     "shape": true,
+     "look": "screen",
+     "corners": 2,
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "pgBr",
+     "x": 20,
+     "y": 20,
+     "w": 525,
+     "h": 529,
+     "shape": true,
+     "look": "bracket",
+     "path": "M 0 0 L 30 0 L 30 1.6 L 1.6 1.6 L 1.6 30 L 0 30 Z M 0 529 L 0 499 L 1.6 499 L 1.6 527.4 L 30 527.4 L 30 529 Z M 525 0 L 525 30 L 523.4 30 L 523.4 1.6 L 495 1.6 L 495 0 Z M 525 529 L 495 529 L 495 527.4 L 523.4 527.4 L 523.4 499 L 525 499 Z",
+     "pathSize": [
+      525,
+      529
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "sm0Bezel",
+     "x": 575,
+     "y": 15,
+     "w": 186,
+     "h": 177,
+     "shape": true,
+     "look": "bezel",
+     "path": "M 12 0 L 183 0 L 186 3 L 186 165 L 174 177 L 3 177 L 0 174 L 0 12 Z M 11 9 L 175 9 L 177 11 L 177 166 L 175 168 L 11 168 L 9 166 L 9 11 Z",
+     "pathSize": [
+      186,
+      177
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "sm0Glass",
+     "x": 584,
+     "y": 24,
+     "w": 168,
+     "h": 159,
+     "shape": true,
+     "look": "screen",
+     "corners": 2,
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "sm0Br",
+     "x": 580,
+     "y": 20,
+     "w": 176,
+     "h": 167,
+     "shape": true,
+     "look": "bracket",
+     "path": "M 0 0 L 14 0 L 14 1.6 L 1.6 1.6 L 1.6 14 L 0 14 Z M 0 167 L 0 153 L 1.6 153 L 1.6 165.4 L 14 165.4 L 14 167 Z M 176 0 L 176 14 L 174.4 14 L 174.4 1.6 L 162 1.6 L 162 0 Z M 176 167 L 162 167 L 162 165.4 L 174.4 165.4 L 174.4 153 L 176 153 Z",
+     "pathSize": [
+      176,
+      167
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "sm1Bezel",
+     "x": 575,
+     "y": 196,
+     "w": 186,
+     "h": 177,
+     "shape": true,
+     "look": "bezel",
+     "path": "M 12 0 L 183 0 L 186 3 L 186 165 L 174 177 L 3 177 L 0 174 L 0 12 Z M 11 9 L 175 9 L 177 11 L 177 166 L 175 168 L 11 168 L 9 166 L 9 11 Z",
+     "pathSize": [
+      186,
+      177
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "sm1Glass",
+     "x": 584,
+     "y": 205,
+     "w": 168,
+     "h": 159,
+     "shape": true,
+     "look": "screen",
+     "corners": 2,
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "sm1Br",
+     "x": 580,
+     "y": 201,
+     "w": 176,
+     "h": 167,
+     "shape": true,
+     "look": "bracket",
+     "path": "M 0 0 L 14 0 L 14 1.6 L 1.6 1.6 L 1.6 14 L 0 14 Z M 0 167 L 0 153 L 1.6 153 L 1.6 165.4 L 14 165.4 L 14 167 Z M 176 0 L 176 14 L 174.4 14 L 174.4 1.6 L 162 1.6 L 162 0 Z M 176 167 L 162 167 L 162 165.4 L 174.4 165.4 L 174.4 153 L 176 153 Z",
+     "pathSize": [
+      176,
+      167
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "sm2Bezel",
+     "x": 575,
+     "y": 377,
+     "w": 186,
+     "h": 177,
+     "shape": true,
+     "look": "bezel",
+     "path": "M 12 0 L 183 0 L 186 3 L 186 165 L 174 177 L 3 177 L 0 174 L 0 12 Z M 11 9 L 175 9 L 177 11 L 177 166 L 175 168 L 11 168 L 9 166 L 9 11 Z",
+     "pathSize": [
+      186,
+      177
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "sm2Glass",
+     "x": 584,
+     "y": 386,
+     "w": 168,
+     "h": 159,
+     "shape": true,
+     "look": "screen",
+     "corners": 2,
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "sm2Br",
+     "x": 580,
+     "y": 382,
+     "w": 176,
+     "h": 167,
+     "shape": true,
+     "look": "bracket",
+     "path": "M 0 0 L 14 0 L 14 1.6 L 1.6 1.6 L 1.6 14 L 0 14 Z M 0 167 L 0 153 L 1.6 153 L 1.6 165.4 L 14 165.4 L 14 167 Z M 176 0 L 176 14 L 174.4 14 L 174.4 1.6 L 162 1.6 L 162 0 Z M 176 167 L 162 167 L 162 165.4 L 174.4 165.4 L 174.4 153 L 176 153 Z",
+     "pathSize": [
+      176,
+      167
+     ],
+     "pathFit": "stretch"
+    },
+    {
+     "id": "keyW0",
+     "x": 17,
+     "y": 580,
+     "w": 91.75,
+     "h": 82,
+     "shape": true,
+     "look": "recess",
+     "corners": [
+      2,
+      9,
+      2,
+      9
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "key0",
+     "x": 20,
+     "y": 583,
+     "w": 85.75,
+     "h": 76,
+     "shape": true,
+     "look": "btn",
+     "corners": [
+      2,
+      8,
+      2,
+      8
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "keyW1",
+     "x": 109.75,
+     "y": 580,
+     "w": 91.75,
+     "h": 82,
+     "shape": true,
+     "look": "recess",
+     "corners": [
+      2,
+      9,
+      2,
+      9
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "key1",
+     "x": 112.75,
+     "y": 583,
+     "w": 85.75,
+     "h": 76,
+     "shape": true,
+     "look": "btn",
+     "corners": [
+      2,
+      8,
+      2,
+      8
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "keyW2",
+     "x": 202.5,
+     "y": 580,
+     "w": 91.75,
+     "h": 82,
+     "shape": true,
+     "look": "recess",
+     "corners": [
+      2,
+      9,
+      2,
+      9
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "key2",
+     "x": 205.5,
+     "y": 583,
+     "w": 85.75,
+     "h": 76,
+     "shape": true,
+     "look": "btn",
+     "corners": [
+      2,
+      8,
+      2,
+      8
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "keyW3",
+     "x": 295.25,
+     "y": 580,
+     "w": 91.75,
+     "h": 82,
+     "shape": true,
+     "look": "recess",
+     "corners": [
+      2,
+      9,
+      2,
+      9
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "key3",
+     "x": 298.25,
+     "y": 583,
+     "w": 85.75,
+     "h": 76,
+     "shape": true,
+     "look": "btn",
+     "corners": [
+      2,
+      8,
+      2,
+      8
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "keyW4",
+     "x": 388,
+     "y": 580,
+     "w": 91.75,
+     "h": 82,
+     "shape": true,
+     "look": "recess",
+     "corners": [
+      2,
+      9,
+      2,
+      9
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "key4",
+     "x": 391,
+     "y": 583,
+     "w": 85.75,
+     "h": 76,
+     "shape": true,
+     "look": "btn",
+     "corners": [
+      2,
+      8,
+      2,
+      8
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "keyW5",
+     "x": 480.75,
+     "y": 580,
+     "w": 91.75,
+     "h": 82,
+     "shape": true,
+     "look": "recess",
+     "corners": [
+      2,
+      9,
+      2,
+      9
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "key5",
+     "x": 483.75,
+     "y": 583,
+     "w": 85.75,
+     "h": 76,
+     "shape": true,
+     "look": "btn",
+     "corners": [
+      2,
+      8,
+      2,
+      8
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "keyW6",
+     "x": 573.5,
+     "y": 580,
+     "w": 91.75,
+     "h": 82,
+     "shape": true,
+     "look": "recess",
+     "corners": [
+      2,
+      9,
+      2,
+      9
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "key6",
+     "x": 576.5,
+     "y": 583,
+     "w": 85.75,
+     "h": 76,
+     "shape": true,
+     "look": "btn",
+     "corners": [
+      2,
+      8,
+      2,
+      8
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "keyW7",
+     "x": 666.25,
+     "y": 580,
+     "w": 91.75,
+     "h": 82,
+     "shape": true,
+     "look": "recess",
+     "corners": [
+      2,
+      9,
+      2,
+      9
+     ],
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "key7",
+     "x": 669.25,
+     "y": 583,
+     "w": 85.75,
+     "h": 76,
+     "shape": true,
+     "look": "btn",
+     "corners": [
+      2,
+      8,
+      2,
+      8
+     ],
+     "cornerStyle": "chamfer",
+     "visible": "{low.follow ? 0 : 1}"
+    },
+    {
+     "id": "key7_1",
+     "x": 669.25,
+     "y": 583,
+     "w": 85.75,
+     "h": 76,
+     "shape": true,
+     "look": "cell.lit",
+     "corners": [
+      2,
+      8,
+      2,
+      8
+     ],
+     "cornerStyle": "chamfer",
+     "visible": "{low.follow}"
+    },
+    {
+     "id": "pgEdge",
+     "x": 23,
+     "y": 23,
+     "w": 519,
+     "h": 523,
+     "shape": true,
+     "look": "edge",
+     "corners": 3,
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "sm0Edge",
+     "x": 583,
+     "y": 23,
+     "w": 170,
+     "h": 161,
+     "shape": true,
+     "look": "edge",
+     "corners": 3,
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "sm1Edge",
+     "x": 583,
+     "y": 204,
+     "w": 170,
+     "h": 161,
+     "shape": true,
+     "look": "edge",
+     "corners": 3,
+     "cornerStyle": "chamfer"
+    },
+    {
+     "id": "sm2Edge",
+     "x": 583,
+     "y": 385,
+     "w": 170,
+     "h": 161,
+     "shape": true,
+     "look": "edge",
+     "corners": 3,
+     "cornerStyle": "chamfer"
+    }
+   ]
+  }
+ ],
+ "timelines": [
+  {
+   "id": "turn",
+   "on": "selection.page",
+   "tracks": [
+    {
+     "target": "deck.pgGlass",
+     "prop": "scan",
+     "keys": [
+      [
+       0,
+       0
+      ],
+      [
+       340,
+       1,
+       "out"
+      ]
+     ]
+    },
+    {
+     "target": "deck.pgGlass",
+     "prop": "add",
+     "keys": [
+      [
+       0,
+       0.16
+      ],
+      [
+       260,
+       0,
+       "in"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "attack",
+   "on": "alert.attack",
+   "tracks": [
+    {
+     "target": "deck.pgEdge",
+     "prop": "energyColor",
+     "keys": [
+      [
+       0,
+       "$alert"
+      ]
+     ]
+    },
+    {
+     "target": "deck.pgEdge",
+     "prop": "energy",
+     "keys": [
+      [
+       0,
+       0
+      ],
+      [
+       90,
+       1,
+       "out"
+      ],
+      [
+       420,
+       0.2
+      ],
+      [
+       560,
+       1,
+       "out"
+      ],
+      [
+       1300,
+       0,
+       "in"
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}

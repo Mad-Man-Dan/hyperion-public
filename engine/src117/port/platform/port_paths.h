@@ -44,6 +44,8 @@ struct PortOptions {
   int nMaps;
   bool bUms;                // --ums: --map's game is Use Map Settings, not melee
   char szRules[260];        // --rules classic|hyperion, a new game's rules (h/hxrules.h)
+  char szPathing[260];      // --pathing classic|hyperion, a new game's pathfinder (port_pathing.h)
+  char szFormations[260];   // --formations on|off, a new game's formations (port_formations.h)
   char szMod[260];          // --mod <id>, the mod whose data loads, in place of the "mod" setting
   char szModCheck[260];     // --mod-check <id> [<report.txt>]: that mod's check, and no game (port_modcheck.cpp)
   char szModCheckReport[260];
@@ -74,6 +76,7 @@ struct PortOptions {
   char szBenchType[260];    // --bench-type ffa|melee: every computer for itself (the default), or 1.17's melee
   char szBenchArmy[260];    // --bench-army <n>: a stress run's army, n units a computer at the first frame
   char szBenchPools[260];   // --bench-pools <k>: a stress run's pools, 1.17's times k, up to POOL_SCALE_MAX
+  char szBenchArmies[260];  // --bench-armies centre: a stress run's armies made by their own bases and sent to the map's middle; map: the units the map places, their computers given every research; map-plain: without it
   // the LAN host: --room runs a room and no game (port_lanroom.cpp), with --room-key
   // the key its console holds, --room-name and --room-password; --join <address> joins the room
   // there at the start, as --lan-name, and --lan-ready says Ready in its lobby (for a test)

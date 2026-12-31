@@ -59,6 +59,12 @@ struct rect32_t;
 // The iscript cursor RunScript advances: CImage+0x10..+0x17, or a free-standing copy
 // (CUnitPathUtil.cpp's sgPathScript_g). +0x04 is the `call` return offset. Hyperion:
 // the three offsets are iscript_off_t, 32 bits on 64.
+// Hyperion: RunScript leaves here the speed byte of the last move it ran and whether it drew a
+// random number (randcondjmp), so the path's prediction can keep a walk script's steps by the
+// state they start from (CUnitPathUtil.cpp).
+extern thread_local int g_nScriptMoveByte;
+extern thread_local bool g_bScriptDrew;
+
 struct iscript_state_t {
   /*0x00*/ iscript_off_t wIscriptHeader;
   /*0x02*/ iscript_off_t wIscriptOffset;
@@ -661,6 +667,9 @@ public:
   // (192 B), `ret 4h` => one dword slot, hoisted whole by
   // CSprite::FaceDirection.
   void DrawUpdateRect();
+  // Hyperion: the same, the image drawn nDx, nDy of the map's pixels from its place
+  // (port_glide.h); its place on the map is its own.
+  void DrawUpdateRectBy(int nDx, int nDy);
   // The parameter is a BYTE and only the declaration can say so. `contracts.py show` reads
   // one byte at the slot off 1.17, and for a parameter the callee is the authority. The
   // byte-pointer lever that works on a field does not work here: `(BYTE)nDirection` and
@@ -1144,6 +1153,12 @@ void __fastcall rle_draw_greenbox(int nX, int nY, FRAME *pFrame,
 void __fastcall rle_advance_cloak(CImage *pImage);
 void __fastcall rle_advance_decloak(CImage *pImage);
 void __fastcall rle_advance_warp_fade(CImage *pImage);
+// Hyperion: whether the image's update procedure is the empty one, not one of the three
+// above (CSprite::UpdateQuiet).
+bool ImageUpdateQuiet(const CImage *pImage);
+// Hyperion: whether the image is the view's own, a selection circle or a health bar from
+// their stores, linked into the sprite it marks.
+bool ImageOfView(const CImage *pImage);
 
 // oracle 0x40FBE0 (101 B). Nullary and void: no register input, no stack parameters and a
 // plain `ret`, and there are no oracle callers, so every convention is byte-identical here
@@ -1174,3 +1189,8 @@ OC_X86_LAYOUT(offsetof(light_t, szName) == 0x08, "light_t::szName  sub_466810 `l
 // 0x40F420 (104 B). Nullary, tail-jumping gamedata_free_data. No direct
 // caller: RunGame takes its address and hands it to app_add_exit.
 void group_free_all();
+
+// Hyperion: the longest side of any image type's group, in pixels. A frame lies within its
+// group, which is centred on the image's place, so no image is drawn further from its place
+// than half of this.
+int ImageGroupsSide();

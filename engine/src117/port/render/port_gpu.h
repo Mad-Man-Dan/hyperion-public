@@ -3,6 +3,7 @@
 // the game's C++ includes.
 #pragma once
 #include "../../h/platform.h"  // LONG and ULONG
+#include <string>
 #include <SDL3/SDL.h>
 
 // Creates the device, on the driver SDL_GPU names ("direct3d12", "vulkan", or NULL for
@@ -18,7 +19,6 @@ bool PortGpuVsyncOn(void);  // the window's frames wait for the refresh
 // The cover given to PortGpuFrame differs from the one the GPU holds, which is uploaded
 // again at the next frame that composes; until then the GPU's own copy is used.
 void PortGpuCoverChanged(void);
-void PortGpuAheadSet(int nAhead);  // Settings, "Frames ahead": 1 to 3
 void PortGpuArtFilterSet(int nStep);  // Settings, "Classic art filtering": 0 sharp to 3 filtered
 void PortGpuFullColourSet(bool bOn);  // Settings, "Player colours": Exact is the map in full colour
 // Whether the last pass drew the map in full colour, which is what the scene's full-colour-only
@@ -39,11 +39,18 @@ struct PortVideoPlanes;
 void PortGpuVideoSet(const PortVideoPlanes *pPlanes, int nShowW, int nShowH);
 bool PortGpuFrame(const Uint8 *pScreen, const Uint8 *pCover, int nWidth, int nHeight,
                   const SDL_Color *pColors, bool bPaletteChanged, bool bPresent, bool bCheck);
+// The last frame PortGpuFrame presented, into the window again from what its passes left on the
+// card: the frame and its map layer, the HUD design's panels and the overlay's list as they
+// were drawn. Nothing is uploaded from the game and nothing of it is read, so the window's
+// thread may call it while the game's frame runs on the tick thread (port_tick.cpp). A frame
+// the card is still behind on is not waited for. False when nothing was shown.
+bool PortGpuFrameAgain(void);
 
 // The live channel's snapshot (port_control.cpp): the next frame PortGpuFrame resolves is
-// saved at pszPath, a PNG when it ends in .png, at the game's size. PortGpuSnapTake is
-// true once it was taken, and says how it went.
-void PortGpuSnapAsk(const char *pszPath);
+// saved at pszPath, a PNG when it ends in .png, at the game's size, or with bWindow as the
+// window shows it, at the window's size. PortGpuSnapTake is true once it was taken, and says
+// how it went.
+void PortGpuSnapAsk(const char *pszPath, bool bWindow = false);
 bool PortGpuSnapPending(void);
 bool PortGpuSnapTake(bool *pbOk, int *pnWidth, int *pnHeight);
 
@@ -84,15 +91,28 @@ void PortGpuGameBox(float fTargetW, float fTargetH, float fLogicalW, float fLogi
 // snapshot). PortGpuUiEnd draws the planet, at fPlanetScale of that size, and the
 // primitives over it, shows the frame, and with pszSnap saves it (a PNG when the name
 // ends in .png, else a BMP).
+// With pReal the planet is the realistic one, drawn from its world's maps.
 struct PlanetParams;
+struct PlanetReal;
 struct UiPrim;
+// bPlanetKept shows the planet as it was last drawn, for a frame in which it has not moved enough
+// to see.
 bool PortGpuUiBegin(int nWindowW, int nWindowH, int *pnWidth, int *pnHeight);
 // Why the front end's pipelines could not be made, for its log.
 const char *PortGpuUiError(void);
 // Whether the frame PortGpuUiBegin started has a swapchain image, so it will be seen.
 bool PortGpuUiShown(void);
-bool PortGpuUiEnd(int nWidth, int nHeight, const PlanetParams *pPlanet, float fPlanetScale, const UiPrim *pPrims,
-                  int nPrims, const char *pszSnap);
+bool PortGpuUiEnd(int nWidth, int nHeight, const PlanetParams *pPlanet, const PlanetReal *pReal, float fPlanetScale,
+                  const UiPrim *pPrims, int nPrims, const char *pszSnap, bool bPlanetKept);
+// After the menus' frame: what they have for a second screen drawn and handed to it.
+void PortGpuLowStep(void);
+// The realistic planets' maps (port_gpu_planet.cpp). Asked each frame for a world shown or wanted:
+// the first time starts loading it off this thread, and once loaded a map goes up to the card a
+// frame. The two worlds asked for last are kept, for some seconds after they were.
+enum PortPlanetState { PORT_PLANET_NONE, PORT_PLANET_LOADING, PORT_PLANET_READY };
+int PortGpuPlanetAsk(const char *pszWorld, bool bLights, bool bSmall);
+// What loading has to say to the log since the last call, or nothing.
+std::string PortGpuPlanetNote(void);
 
 // The processor's wait for the card at a frame's submission since the last call, in ms (the
 // frame log's, port_framelog.cpp).

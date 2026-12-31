@@ -33,10 +33,23 @@ typedef void (__stdcall *WinMsgTimerProc)(void *hWnd, unsigned int uMsg, UINT_PT
 // the window's HWND, of the class SWarClass as 1.17's was; elsewhere it is SDL's window.
 void *WinMsgCreateWindow(WinMsgProc pfnProc, const char *pszTitle);
 struct SDL_Window *WinMsgSdlWindow(void);
+// A box takes what is typed, said once a frame while it does: Android's keyboard opens on the
+// screen when the box is pressed, or at once with bAtOnce, and closes when it is said no more.
+// WinMsgKeyboardCovers: the pixels of the window's foot under it, none where it is on another
+// screen. Elsewhere the keys' text always comes, and these do nothing.
+void WinMsgTextWanted(bool bPressed, bool bAtOnce);
+int WinMsgKeyboardCovers(void);
 void *WinMsgWindowHandle(void);
 
 // The pump: PeekMessage(PM_REMOVE) and GetMessage, for any window and any message.
 BOOL WinMsgPeek(WinMsg *pMsg);
+// The system's input taken into the queue and nothing dispatched: the window's thread calls
+// it while the game's frame runs on the tick thread (port_tick.cpp), so the window stays the
+// system's and the messages wait, in order, for the pass after the frame. No timer comes due.
+void WinMsgPumpOnly(void);
+// The last mouse message put in the queue, dispatched or not: its place in client pixels and
+// its wParam. Returns how many there have been, so a caller can tell a new one.
+unsigned int WinMsgMouseLast(int *pnX, int *pnY, UINT_PTR *pwParam);
 BOOL WinMsgGet(WinMsg *pMsg);
 LONG_PTR WinMsgDispatch(const WinMsg *pMsg);
 BOOL WinMsgTranslate(const WinMsg *pMsg);

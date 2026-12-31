@@ -34,6 +34,19 @@ int PortFrontStartMode(void);
 // While the front end runs, WndProc hands PortFrontWndMsg the window's mouse and keys, true
 // when taken.
 int PortFrontActive(void);
+// A controller's shoulder buttons in the menus: the tab before (-1) or the next (1), of the bar or
+// of Settings.
+void PortFrontTabStep(int nStep);
+// The controller in the menus (port_frontfocus.cpp), while Hyperion's are up, which PortFrontPadUp
+// says, the menu over a game too: a button gone down (again, as a held direction repeats) or up,
+// false when the press is left to the caller; and the stick about to move the pointer, which goes on
+// from the element selected, and where it then put it.
+bool PortFrontPadUp(void);
+bool PortFrontPadButton(int nButton, bool bDown);
+void PortFrontPadStick(bool bMoved, float *pfX, float *pfY);
+// A finger on a device's second screen while the menus have it (PORT_LOW_DOWN and the rest,
+// platform/port_lowscreen.h), in that screen's pixels.
+void PortFrontLowTouch(int nKind, float x, float y);
 // The screen it shows, while PortFrontActive: "menu" (home), "skirmish", "campaign", "replays",
 // "multiplayer", "score", or a mod's own ("bench", "trainer", "lab"); for Discord's line
 // (port_discord.cpp).

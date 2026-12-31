@@ -49,6 +49,13 @@ OC_X86_LAYOUT(offsetof(statcmd_btn_t, w0E)            == 0x0E, "statcmd_btn_t::w
 OC_X86_LAYOUT(offsetof(statcmd_btn_t, wStatusStrId)   == 0x10, "statcmd_btn_t::wStatusStrId   mov cx, word ptr [eax+10h]");
 OC_X86_LAYOUT(offsetof(statcmd_btn_t, wDisabledStrId) == 0x12, "statcmd_btn_t::wDisabledStrId mov word ptr [esi+12h], ax");
 
+// Hyperion: a card's buttons by its number, 0 on; false past the last (port_controls.cpp)
+bool StatcmdCardButtons(int nCard, const statcmd_btn_t **ppBtns, int *pnBtns);
+bool StatcmdCardIsPage(void);
+// Hyperion: what a button's order costs, minerals, gas, supply and energy, 0 for none, and whose
+// icon each wears (0 Zerg, 1 Terran, 2 Protoss); of an upgrade, its next level.
+void StatcmdCosts(const statcmd_btn_t *pBtn, int anCosts[4], int anRaces[4]);
+
 #define ctrl_p26(p) (*reinterpret_cast<statcmd_btn_t **>(&(p)->_unmapped24[2]))
 
 // 0x4A0620 statcmd_hotkey_cmp_fn (58 B). The predicate ctrl_chainr walks the

@@ -20,11 +20,11 @@ forward it pushes the data, and any new tools to E:\\Hyperion").
 
 The build zip holds Hyperion.exe, HyperionStudio.exe with the field list it reads in studio\\
 and the MCP server its Claude panel runs in tools\\control\\ (once the studio is ready,
-STUDIO_READY; until then only an install has them, with the mods of NOT_READY_MODS),
+STUDIO_READY; until then only an install has them, with the game types of NOT_READY_MODES),
 the x64 SDL3.dll, README.txt and docs\\, the documents for
 editors (the map format, the live channel and the live guide to read offline), and everything
 else in Data\\ (the user, 2026-10-21): Data\\mods\\ with Hyperion's own mods but its test ones
-(UNSHIPPED_MODS), tools\\ with the
+(UNSHIPPED_MODS), modes\\ with its own game types, tools\\ with the
 live channel's clients (hxlive.py, and hxlive_cpp\\ for C++) and
 the sample cutscenes, web\\ with the LAN room's page and the browser build, notes\\ with the
 release notes' pictures, and maps\\Hyperion\\ with the remade maps in
@@ -69,14 +69,16 @@ REPO = ENGINE.parent
 BUILT = ENGINE / "src117" / "build" / "x64" / "Hyperion.exe"
 SDL3 = ENGINE / "third_party" / "SDL3-3.4.16" / "lib" / "x64" / "SDL3.dll"
 MODS = ENGINE / "mods"
+# Hyperion's own game types, each a folder as a mode mod's is, in Data\modes\
+MODES = ENGINE / "modes"
 # Hyperion's mods for its own testing, in no package or install (the user, 2026-10-27: "For
 # public release those don't go with the build for now as its testing use"): the Hybrid Test the
 # replay suite plays and the AI Lab
 UNSHIPPED_MODS = ("hybrid-test", "lab")
 # What is not ready for players: in the folders an install writes, the user's own, and in no
-# package (the user, 2026-11-09: "the survival game mode is not ready", "I also dont want the
+# package (the user, 2026-11-09, of what is now Defense: "the survival game mode is not ready", "I also dont want the
 # studio build also provided as thats not ready")
-NOT_READY_MODS = ("survival",)
+NOT_READY_MODES = ("defense",)
 STUDIO_READY = False
 # and the maps for Hyperion's own testing: the Hybrid Test's, which places the mod's unit,
 # the trigger and selection tests, and the RGB colours' test, named as Big Game Hunters 2x is
@@ -92,6 +94,8 @@ NOTES = ENGINE / "notes"
 WEB = ENGINE / "web"
 # Hyperion's built-in HUD designs: layouts, styles and their sounds, from engine/huds/
 HUDS = ENGINE / "huds"
+# the planets behind the menus: their maps, from tools/gen_planets.py
+PLANETS = ENGINE / "planets"
 WEB_PROGRAM = [ENGINE / "src117" / "build" / "web" / "play" / n for n in ("hyperion.js", "hyperion.wasm")]
 # Hyperion Studio, the program mods are made in (tools/build_studio_x64.py): the exe beside
 # Hyperion's, and the field list it reads beside itself in studio\. Windows only, since the
@@ -179,7 +183,7 @@ Unpack this zip into a folder of its own, anywhere, for example C:\\Games\\Hyper
 Hyperion.exe. Not into a StarCraft folder: Hyperion leaves the game's folders as they are.
 At its first start Hyperion asks for the folder of each StarCraft you have, filled in with the
 ones it finds (StarCraft from Battle.net where Battle.net installed it), and which of them the
-game reads; Settings, Data and mods, Game files switches to the other later. The map list shows
+game reads; Settings, Files and system switches to the other later. The map list shows
 the game's own maps from that install beside Hyperion's.
 
 {beside}everything else Hyperion brings: its mods, maps, tools and web pages. Hyperion keeps
@@ -202,7 +206,7 @@ Settings, HUD, chooses the console you play with: the original's, or one of Hype
 designs, across the foot of the screen or as a column at either side, with a picture of how it
 looks on your screen. A HUD of your own goes in Data\\huds\\, as a folder or a .hud package;
     Hyperion.exe --hud-check <file, folder or .hud>
-checks one without starting a game. The designs need the GPU renderer (Settings, Graphics).
+checks one without starting a game. The designs need the GPU renderer (Settings, Screen).
 
 {studio}Starting a game from the command line
     Hyperion.exe --map <map file> [--race zerg|terran|protoss|random] [--computers <n>]
@@ -301,7 +305,7 @@ What it needs
   plays silent.
 - StarCraft: Brood War's data files, either:
   - Remastered's: StarCraft from Battle.net, installed through Wine or Lutris, or its folder
-    copied from a Windows install; Settings, Data and mods, Game files names where it is.
+    copied from a Windows install; Settings, Files and system names where it is.
   - Classic's: a StarCraft folder with the game's MPQ files (StarDat.mpq, BrooDat.mpq,
     patch_rt.mpq, and StarCraft.mpq and BroodWar.mpq, the CDs' files) and Local.dll,
     copied from a Windows install. StarCraft.exe is not needed.
@@ -312,7 +316,7 @@ Unpack this archive into a folder of its own, anywhere, for example ~/Games/Hype
 run ./{program} there. Not into the StarCraft folder: Hyperion leaves the game's folders as
 they are. At its first start Hyperion asks for the folder of each StarCraft you have (it
 offers Lutris's and Wine's usual places when StarCraft is there), and which of them the game
-reads; Settings, Data and mods, Game files switches to the other later. Names in the game's
+reads; Settings, Files and system switches to the other later. Names in the game's
 folder may be in any case, as on Windows. The map list shows the game's own maps from that
 folder beside Hyperion's.
 
@@ -429,7 +433,7 @@ What it needs
 - A Mac with Apple silicon (M1 or later) and macOS 13 Ventura or later.
 - StarCraft: Brood War's data files, either:
   - Remastered's: StarCraft from Battle.net (free), installed where Battle.net puts it,
-    /Applications/StarCraft. Settings, Data and mods can name another place.
+    /Applications/StarCraft. Settings, Files and system can name another place.
   - Classic's: a StarCraft folder copied from a Windows install, with the game's MPQ files
     (StarDat.mpq, BrooDat.mpq, patch_rt.mpq, and StarCraft.mpq and BroodWar.mpq, the CDs'
     files) and Local.dll. StarCraft.exe is not needed.
@@ -441,7 +445,7 @@ like, in your home folder for example (not Downloads or Desktop, which macOS gua
 inside a StarCraft folder: Hyperion leaves the game's folders as they are. At its first start
 Hyperion asks for the folder of each StarCraft you have, filled in with StarCraft from
 Battle.net when it is in /Applications/StarCraft, and which of them the game reads; Settings,
-Data and mods, Game files switches to the other later.
+Files and system switches to the other later.
 
 Beside Hyperion.app are this README, docs/ with the documents (docs/licenses/ has the
 licenses of the typefaces inside Hyperion), and Data/ with everything else
@@ -567,12 +571,14 @@ def shipped_maps() -> list:
 
 
 def shipped_mod_files(own: bool = False) -> list:
-    """The mods' files a package carries: not a mod's art/, which is built from the player's own
-    game files (tools/hxunit.py), nor the mods of UNSHIPPED_MODS, nor, but for the user's own
-    install, those of NOT_READY_MODS."""
-    out = UNSHIPPED_MODS if own else UNSHIPPED_MODS + NOT_READY_MODS
-    return [f for f in sorted(MODS.rglob("*")) if f.is_file() and "art" not in f.relative_to(MODS).parts
-            and f.relative_to(MODS).parts[0] not in out]
+    """The mods' and Hyperion's own game types' files a package carries: not a mod's art/, which is
+    built from the player's own game files (tools/hxunit.py), nor the mods of UNSHIPPED_MODS, nor,
+    but for the user's own install, the game types of NOT_READY_MODES."""
+    out = []
+    for root, left in ((MODS, UNSHIPPED_MODS), (MODES, () if own else NOT_READY_MODES)):
+        out += [f for f in sorted(root.rglob("*")) if f.is_file() and "art" not in f.relative_to(root).parts
+                and f.relative_to(root).parts[0] not in left]
+    return out
 
 
 def version() -> str:
@@ -624,7 +630,7 @@ def package_linux(args, ver: str) -> int:
         put(name, program.read_bytes(), 0o755)
         put("libSDL3.so.0", sdl.read_bytes(), 0o755)
         for f in shipped_mod_files():
-            put("Data/mods/" + f.relative_to(MODS).as_posix(), f.read_bytes())
+            put("Data/" + f.relative_to(ENGINE).as_posix(), f.read_bytes())
         for f in sorted((NOTES / "media").rglob("*")) if (NOTES / "media").is_dir() else []:
             if f.is_file():
                 put("Data/notes/" + f.relative_to(NOTES).as_posix(), f.read_bytes())
@@ -634,6 +640,9 @@ def package_linux(args, ver: str) -> int:
         for f in sorted(HUDS.rglob("*")) if HUDS.is_dir() else []:
             if f.is_file():
                 put("Data/huds/" + f.relative_to(HUDS).as_posix(), f.read_bytes())
+        for f in sorted(PLANETS.rglob("*")) if PLANETS.is_dir() else []:
+            if f.is_file():
+                put("Data/planets/" + f.relative_to(PLANETS).as_posix(), f.read_bytes())
         for f in WEB_PROGRAM:
             if f.is_file():
                 put("Data/web/play/" + f.name, f.read_bytes())
@@ -705,7 +714,7 @@ def package_mac(args, ver: str) -> int:
     shutil.rmtree(work)
 
     for f in shipped_mod_files():
-        put("Data/mods/" + f.relative_to(MODS).as_posix(), f.read_bytes())
+        put("Data/" + f.relative_to(ENGINE).as_posix(), f.read_bytes())
     for f in sorted((NOTES / "media").rglob("*")) if (NOTES / "media").is_dir() else []:
         if f.is_file():
             put("Data/notes/" + f.relative_to(NOTES).as_posix(), f.read_bytes())
@@ -715,6 +724,9 @@ def package_mac(args, ver: str) -> int:
     for f in sorted(HUDS.rglob("*")) if HUDS.is_dir() else []:
         if f.is_file():
             put("Data/huds/" + f.relative_to(HUDS).as_posix(), f.read_bytes())
+    for f in sorted(PLANETS.rglob("*")) if PLANETS.is_dir() else []:
+        if f.is_file():
+            put("Data/planets/" + f.relative_to(PLANETS).as_posix(), f.read_bytes())
     for f in WEB_PROGRAM:
         if f.is_file():
             put("Data/web/play/" + f.name, f.read_bytes())
@@ -758,7 +770,7 @@ def windows_files(ver: str, own: bool = False) -> list:
             if f.is_file():
                 files.append(("tools/control/" + f.name, crlf(f.read_text(encoding="utf-8"))))
     for f in shipped_mod_files(own):
-        files.append(("Data/mods/" + f.relative_to(MODS).as_posix(), f))
+        files.append(("Data/" + f.relative_to(ENGINE).as_posix(), f))
     for f in sorted((NOTES / "media").rglob("*")) if (NOTES / "media").is_dir() else []:
         if f.is_file():
             files.append(("Data/notes/" + f.relative_to(NOTES).as_posix(), f))
@@ -768,6 +780,9 @@ def windows_files(ver: str, own: bool = False) -> list:
     for f in sorted(HUDS.rglob("*")) if HUDS.is_dir() else []:
         if f.is_file():
             files.append(("Data/huds/" + f.relative_to(HUDS).as_posix(), f))
+    for f in sorted(PLANETS.rglob("*")) if PLANETS.is_dir() else []:
+        if f.is_file():
+            files.append(("Data/planets/" + f.relative_to(PLANETS).as_posix(), f))
     for f in WEB_PROGRAM:
         if f.is_file():
             files.append(("Data/web/play/" + f.name, f))

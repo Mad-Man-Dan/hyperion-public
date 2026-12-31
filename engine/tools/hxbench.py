@@ -168,17 +168,29 @@ def gpu_power():
 
 
 def perf_parts():
-    """HYPERION_PERF's log averaged over its lines: the parts of a game frame and a check's."""
+    """HYPERION_PERF's log averaged over its lines: the parts of a game frame and a check's.
+    "frame." is every line alike, the first among them, in which the game is made (a stress
+    game's armies with it: seconds of "check", and the computers' first plans in "ai").
+    "play." is the game played: the lines past the first, each by the frames it is of."""
     try:
         lines = open(PERF_LOG, encoding="utf-8", errors="replace").read().splitlines()
     except OSError:
         return {}
     sums, counts = defaultdict(float), defaultdict(int)
+    play, play_frames, first = defaultdict(float), 0.0, True
     for line in lines:
         if "per_game_frame_ms" not in line:
             continue
         head, _, rest = line.partition("per_game_frame_ms:")
         frame, _, check = rest.partition("per_check_ms:")
+        if first:
+            first = False
+        else:
+            m = re.search(r"game_frames/s=([\d.]+)", head)
+            w = float(m.group(1)) if m else 0.0
+            for k, v in re.findall(r" (\w+)=([\d.]+)", frame):
+                play[k] += w * float(v)
+            play_frames += w
         for k, v in re.findall(r"([\w/]+)=([\d.]+)", head):
             sums["line." + k] += float(v)
             counts["line." + k] += 1
@@ -188,7 +200,10 @@ def perf_parts():
         for k, v in re.findall(r" (\w)=([\d.]+)/", check) + re.findall(r" (wait)=([\d.]+)", check):
             sums["check." + k] += float(v)
             counts["check." + k] += 1
-    return {k: round(sums[k] / counts[k], 3) for k in sums}
+    out = {k: round(sums[k] / counts[k], 3) for k in sums}
+    if play_frames > 0:
+        out.update({"play." + k: round(play[k] / play_frames, 3) for k in play})
+    return out
 
 
 def env_for(config):
@@ -209,17 +224,19 @@ def hyperions_after(t):
     return None
 
 
-def run_fast(replay, config, renderer):
+def run_fast(replay, config, renderer, max_frames=None):
     path = find_replay(replay)
     env = env_for(config)
     start = time.time()
     sampler = Sampler(lambda: hyperions_after(start))
     sampler.start()
     p0 = gpu_power()
+    # a replay's first frames only, for a game too slow to play whole (the stress games)
+    limit = ["--max-frames", str(max_frames)] if max_frames else []
     r = subprocess.run([sys.executable, os.path.join(ENGINE, "tools", "replaytest", "replaytest.py"), "run",
                         "--build", "hx64", "--replay", path, "--renderer", renderer, "--scene", "gpu",
                         "--window", "background", "--tag", "bench_" + config["name"],
-                        "--data", "mpq"],  # one run, on the files results.jsonl was measured on
+                        "--data", "mpq"] + limit,  # one run, on the files results.jsonl was measured on
                        capture_output=True, text=True, timeout=3600, cwd=ENGINE, env=env)
     sampler.stop.set()
     sampler.join(5)
@@ -232,6 +249,48 @@ def run_fast(replay, config, renderer):
     out["perf"] = perf_parts()
     out["gpu_power_w_before"] = p0
     return out
+
+
+TICK_PARTS = ("creep", "ai", "fog", "units_ms", "movers", "triggers", "check", "minimap")
+
+
+def tick_summary(folder):
+    """A run's game frames one at a time, from its frame log (HYPERION_FRAME_LOG's game.csv,
+    port_framelog.cpp): the game's own time a frame (the sum of its parts; drawing and the
+    window's messages are not in it) at its percentiles and worst, how many frames went past
+    16.7 ms and past Fastest's 42 ms, which part led the frames at or past the 99th percentile,
+    and the worst five with the part that led each."""
+    import csv
+    try:
+        with open(os.path.join(folder, "game.csv"), encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+    except OSError:
+        return {"ticks_error": "no game.csv in %s" % folder}
+    rows = [r for r in rows if r.get("game_ms")]
+    if not rows:
+        return {"ticks_error": "game.csv in %s has no frames" % folder}
+    for r in rows:
+        r["ms"] = float(r["game_ms"])
+        r["led_by"] = max(TICK_PARTS, key=lambda p: float(r[p]))
+    ms = sorted(r["ms"] for r in rows)
+
+    def q(p):
+        return round(ms[min(len(ms) - 1, int(p * len(ms)))], 3)
+
+    p99 = q(0.99)
+    led = defaultdict(int)
+    for r in rows:
+        if r["ms"] >= p99:
+            led[r["led_by"].replace("_ms", "")] += 1
+    worst = sorted(rows, key=lambda r: r["ms"], reverse=True)[:5]
+    return {"ticks": len(ms), "tick_ms_p50": q(0.5), "tick_ms_p90": q(0.9), "tick_ms_p99": p99,
+            "tick_ms_p999": q(0.999), "tick_ms_max": round(ms[-1], 3),
+            "ticks_over_16ms": sum(1 for x in ms if x > 16.7), "ticks_over_42ms": sum(1 for x in ms if x > 42.0),
+            "ticks_p99_led_by": dict(sorted(led.items(), key=lambda kv: -kv[1])),
+            "tick_worst": [{"frame": int(r["frame"]), "ms": round(r["ms"], 2), "units": int(r["units"]),
+                            "led_by": r["led_by"].replace("_ms", ""), "led_ms": round(float(r[r["led_by"]]), 2)}
+                           for r in worst],
+            "ticks_log": folder}
 
 
 def presentmon_summary(path):
@@ -403,6 +462,11 @@ def main():
     ap.add_argument("--presentmon", action="store_true",
                     help="pace: PresentMon traces the measured window, what reached the display; each run's CSV in "
                          "testrun/bench/presentmon")
+    ap.add_argument("--max-frames", type=int, default=None,
+                    help="fast: play only a replay's first frames (the harness's --max-frames)")
+    ap.add_argument("--ticks", action="store_true",
+                    help="each run's frame log (HYPERION_FRAME_LOG) in testrun/bench/ticks, and the game frames one "
+                         "at a time: percentiles, the worst, the frames past Fastest's 42 ms and what led them")
     ap.add_argument("--tag", default="", help="a label kept with every result")
     ap.add_argument("--out", default=os.path.join(ENGINE, "testrun", "bench", "results.jsonl"))
     args = ap.parse_args()
@@ -416,23 +480,35 @@ def main():
                 for replay in args.replays:
                     for config in configs:
                         t = time.strftime("%Y-%m-%d %H:%M:%S")
+                        run_config = config
+                        ticks = None
+                        if args.ticks:
+                            ticks = os.path.join(ENGINE, "testrun", "bench", "ticks", "%s_%s_%s_%s_%d_%s" % (
+                                args.tag or "untagged", build, config["name"], os.path.basename(replay).replace(".rep", ""),
+                                rep, time.strftime("%H%M%S")))
+                            run_config = dict(config, env=dict(config["env"], HYPERION_FRAME_LOG=ticks))
                         if args.mode == "fast":
-                            res = run_fast(replay, config, args.renderer)
+                            res = run_fast(replay, run_config, args.renderer, args.max_frames)
                         else:
                             pm = None
                             if args.presentmon:
                                 pm = os.path.join(ENGINE, "testrun", "bench", "presentmon", "%s_%s_%s_%s_%d_%s.csv" % (
                                     args.tag or "untagged", build, config["name"], replay, rep, time.strftime("%H%M%S")))
                                 os.makedirs(os.path.dirname(pm), exist_ok=True)
-                            res = run_pace(replay, config, args.renderer, args.seconds, args.arg, args.setting,
+                            res = run_pace(replay, run_config, args.renderer, args.seconds, args.arg, args.setting,
                                            args.camera, pm)
+                        if ticks:
+                            res.update(tick_summary(ticks))
+                        if args.max_frames:
+                            res["max_frames"] = args.max_frames
                         res.update(mode=args.mode, build=build, config=config["name"], env=config["env"], replay=replay,
                                    repeat=rep, time=t, tag=args.tag, args=args.arg, settings=args.setting,
                                    camera=args.camera)
                         with open(args.out, "a", encoding="utf-8") as f:
                             f.write(json.dumps(res) + "\n")
                         keys = ("game_fps", "game_per_s", "shown_per_s", "cpu_cores", "gpu_3d_pct", "game_ms_sd",
-                                "shown_ms_sd", "pm_displayed_per_s", "pm_display_ms_sd", "pm_until_displayed_ms")
+                                "shown_ms_sd", "pm_displayed_per_s", "pm_display_ms_sd", "pm_until_displayed_ms",
+                                "tick_ms_p99", "tick_ms_max", "ticks_over_42ms", "ticks_error")
                         print("%-5s %-8s %-10s %-38s %s" % (args.mode, build, config["name"], replay,
                               " ".join("%s=%s" % (k, res[k]) for k in keys if res.get(k) is not None)), flush=True)
                         if res.get("error"):

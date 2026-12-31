@@ -22,6 +22,13 @@ extern "C" CUnit *__fastcall sub_442CC0(spos_t x, spos_t y, WORD nRadius,
 // and CUnit * filters, on the same @sub_442CC0@20.
 CUnit *__fastcall sub_442CC0(spos_t x, spos_t y, WORD nRadius, find_filter_t pfnFilter,
                              void *pContext);
+// Hyperion: sub_442D90's answer for a filter that takes only units of the classes nClass
+// (findclass.h), from the entries of those units alone in a large game; with nAlso, a filter
+// that also takes units of any kind whose box is within nAlso pixels of the searcher's, or
+// with FIND_ALSO_RECT anywhere in the rectangle, of nOwner alone when that is 0 or more.
+CUnit *__fastcall FindNearestOfClass(CUnit *pExclude, spos_t nPosX, spos_t nPosY, int xLo, int yLo, int xHi, int yHi,
+                                     const mrect_t *pArea, find_filter_t pfnFilter, void *pContext, int nClass,
+                                     int nAlso = 0, int nOwner = -1);
 CUnit *__fastcall sub_442D90(CUnit *pExclude, spos_t nPosX, spos_t nPosY,
                              int xLo, int yLo, int xHi, int yHi,
                              const mrect_t *pArea, find_filter_t pfnFilter,

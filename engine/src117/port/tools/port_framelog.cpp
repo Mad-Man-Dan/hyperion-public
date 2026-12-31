@@ -10,7 +10,9 @@
 //
 //   game.csv   a game frame: its time, number, units, and each of its parts in ms
 //   drawn.csv  a frame shown: the time since the last, the pass's parts, the presenter's
-//              times, the camera, what the scene held and the units in the camera's sight
+//              times, the camera, what the scene held and the units in the camera's sight;
+//              in_tick is 1 for a frame shown again while the game's frame ran on the tick
+//              thread (port_tick.cpp), whose row has the present's time and the last row's rest
 //   marks.csv  the marks
 //
 // Presentation only: it reads the game between frames and the performance counter.
@@ -44,6 +46,14 @@ unsigned long long g_nGameRows, g_nDrawnRows;
 bool g_bPending;  // a frame was shown in this pass, its row waiting for the draw's end
 PortFrameLogFrame g_pending;
 int g_nEnvChecked;
+// The last row's frame, camera and counts, which the row of a frame shown again while the
+// game's frame runs repeats: nothing of the game is read then.
+struct {
+  unsigned int nFrame, nUnits, nSeen;
+  double fZoom, fX, fY, fW, fH;
+  int nHd;
+  PortFrameLogFrame shown;
+} g_again;
 
 double NowMs(void)
 {
@@ -98,7 +108,7 @@ bool Start(const std::string &folder)
   g_pfGame = OpenCsv("game.csv", "t_ms,frame,units,creep,ai,fog,units_ms,movers,triggers,check,minimap,game_ms\n");
   g_pfDrawn = OpenCsv("drawn.csv",
                       "t_ms,interval_ms,frame,game_frames,events_ms,ui_ms,draw_ms,pass_ms,scene_ms,present_ms,gpu_wait_ms,distorts,layer_px,"
-                      "zoom,cam_x,cam_y,sight_w,sight_h,prims,image_prims,hd_draws,hd,units,units_in_sight\n");
+                      "zoom,cam_x,cam_y,sight_w,sight_h,prims,image_prims,hd_draws,hd,units,units_in_sight,in_tick\n");
   g_pfMarks = OpenCsv("marks.csv", "t_ms,frame,name\n");
   if (g_pfGame == NULL || g_pfDrawn == NULL || g_pfMarks == NULL) {
     Stop();
@@ -171,6 +181,10 @@ void PortFrameLogGame(const double *adPartMs, unsigned int nUnits)
   fprintf(g_pfGame, ",%.4f\n", dSum);
   ++g_nGameFrames;
   ++g_nGameRows;
+  // written out every 64 rows: the replay harness ends the program with TerminateProcess at the
+  // replay's end, which left up to the buffer's megabyte of the last rows unwritten
+  if ((g_nGameRows & 63) == 0)
+    fflush(g_pfGame);
 }
 
 void PortFrameLogShown(const PortFrameLogFrame &frame)
@@ -218,7 +232,18 @@ void PortFrameLogDrawEnd(const double *adPartMs)
     }
   }
   const unsigned int nUnits = s_nUnits, nSeen = s_nSeen;
-  fprintf(g_pfDrawn, "%.3f,%.4f,%u,%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%u,%u,%.4f,%.1f,%.1f,%.1f,%.1f,%u,%u,%d,%d,%u,%u\n",
+  // what the row of a frame shown again repeats (PortFrameLogAgain)
+  g_again.nFrame = oc_dwReplayFrame;
+  g_again.fZoom = fZoom;
+  g_again.fX = fX;
+  g_again.fY = fY;
+  g_again.fW = fW * fZoom;
+  g_again.fH = fRows * fZoom;
+  g_again.nHd = PortGpuHdShown();
+  g_again.nUnits = nUnits;
+  g_again.nSeen = nSeen;
+  g_again.shown = g_pending;
+  fprintf(g_pfDrawn, "%.3f,%.4f,%u,%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%u,%u,%.4f,%.1f,%.1f,%.1f,%.1f,%u,%u,%d,%d,%u,%u,0\n",
           static_cast<double>(now.QuadPart - g_start.QuadPart) / g_fTicksPerMs, dInterval, oc_dwReplayFrame,
           g_nGameFrames, adPartMs[PERF_EVENTS], adPartMs[PERF_UI], adPartMs[PERF_DRAW], g_pending.dPassMs,
           g_pending.dSceneMs, g_pending.dPresentMs, g_pending.dGpuWaitMs, g_pending.nDistorts, g_pending.nLayerPx,
@@ -226,4 +251,27 @@ void PortFrameLogDrawEnd(const double *adPartMs)
           g_pending.nImagePrims, g_pending.nHdDraws, PortGpuHdShown(), nUnits, nSeen);
   g_nGameFrames = 0;
   ++g_nDrawnRows;
+  if ((g_nDrawnRows & 63) == 0)
+    fflush(g_pfDrawn);
+}
+
+void PortFrameLogAgain(double dPresentMs)
+{
+  if (g_pfDrawn == NULL)
+    return;
+  LARGE_INTEGER now;
+  QueryPerformanceCounter(&now);
+  const double dInterval = static_cast<double>(now.QuadPart - g_lastShown.QuadPart) / g_fTicksPerMs;
+  g_lastShown = now;
+  // the camera where the scroll's steps since the last row have it (port_view.cpp)
+  double fX = g_again.fX, fY = g_again.fY;
+  PortViewTickCamera(&fX, &fY);
+  fprintf(g_pfDrawn, "%.3f,%.4f,%u,0,0,0,0,0,0,%.4f,0,%u,%u,%.4f,%.1f,%.1f,%.1f,%.1f,%u,%u,%d,%d,%u,%u,1\n",
+          static_cast<double>(now.QuadPart - g_start.QuadPart) / g_fTicksPerMs, dInterval, g_again.nFrame, dPresentMs,
+          g_again.shown.nDistorts, g_again.shown.nLayerPx, g_again.fZoom, fX, fY, g_again.fW,
+          g_again.fH, g_again.shown.nPrims, g_again.shown.nImagePrims, g_again.shown.nHdDraws, g_again.nHd,
+          g_again.nUnits, g_again.nSeen);
+  ++g_nDrawnRows;
+  if ((g_nDrawnRows & 63) == 0)
+    fflush(g_pfDrawn);
 }

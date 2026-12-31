@@ -37,7 +37,7 @@ struct ep_region_t {
   // Hyperion: pointer-wide, `int` in 1.17. The area search keeps its node's
   // pointer here (region_user, sai_PathFindArea.cpp) and the local search counts in
   // it; with an int the x64 build clears only half of a pointer.
-  /*0x08*/ intptr_t nMark;       // sub_491F50: `cmp dword ptr [..+44A04h], 0` / `cmp eax, 2 / jl`
+  /*0x08*/ intptr_t nMark;       // LocalPathSearch: `cmp dword ptr [..+44A04h], 0` / `cmp eax, 2 / jl`
   /*0x0C*/ WORD  *pPaths;        // sub_4910C0 walks it `movzx .., word ptr [edi] / add edi, 2h`
   /*0x10*/ int    nX;            // x256; sai.cpp GetRegionPosition does `sar eax, 8h`
   /*0x14*/ int    nY;
@@ -66,7 +66,7 @@ static_assert(offsetof(ep_region_t, wArea)       == 0x02, "sub_4901F0: mov word 
 static_assert(offsetof(ep_region_t, wTiles)      == 0x04, "sub_4902E0: cmp word ptr [esi+4h], 0h");
 static_assert(offsetof(ep_region_t, bPathFirst)  == 0x06, "sub_490E20: movzx edi, byte ptr [edx+6h]");
 static_assert(offsetof(ep_region_t, bPathCount)  == 0x07, "sub_4910C0: movzx esi, byte ptr [edx+7h]");
-static_assert(offsetof(ep_region_t, nMark)       == 0x08, "sub_491F50: mov dword ptr [eax+edi*1+44A04h], 1h");
+static_assert(offsetof(ep_region_t, nMark)       == 0x08, "LocalPathSearch: mov dword ptr [eax+edi*1+44A04h], 1h");
 OC_X86_LAYOUT(offsetof(ep_region_t, pPaths)      == 0x0C, "sub_490E20: mov eax, dword ptr [edx+0Ch]");
 OC_X86_LAYOUT(offsetof(ep_region_t, nX)          == 0x10, "GetRegionPosition: mov eax, dword ptr [ecx+44A0Ch]");
 OC_X86_LAYOUT(offsetof(ep_region_t, nY)          == 0x14, "GetRegionPosition: mov eax, dword ptr [ecx+44A10h]");
@@ -98,6 +98,8 @@ OC_X86_LAYOUT(offsetof(ep_region_t, wInlinePaths) == 0x2C, "sub_490500: lea ecx,
 #define EP_REGION_RECS 0x2000
 #define EP_POOL_WORDS  EP_POOL_MAX
 #endif
+
+void FinderRegionTagsForget();  // Hyperion: CUnitBounds.cpp, the finder's squares' regions
 
 struct ep_glob_t {
   /*0x00000*/ short        nRegions;

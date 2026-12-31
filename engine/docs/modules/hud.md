@@ -7,8 +7,7 @@ panels drawn by the GPU presenter at the window's
 resolution, made of procedural shapes, text and images, lit and animated by timelines. The
 player chooses one in Settings' HUD tab: Classic, which is 1.17's console by race, Mech, or a
 design of their own from the data folder's `huds\`. R9 is held back from players while it is
-worked on (`PortHudDesignHeld`, the user's decision of 2026-10-27): the tab shows it greyed,
-"Not available yet", and a game whose saved design it is shows the classic console;
+worked on (`PortHudDesignHeld`, the user's decision of 2026-10-27): the tab leaves it out, and a game whose saved design it is shows the classic console;
 `HYPERION_HUD` still names its files.
 
 A design is a pair of files in the HUD format, version 3: a layout (panels, layers, slots,
@@ -57,6 +56,9 @@ GPU presenter); there the tab offers Classic alone and says the designs need the
 | `port/hud/port_hudplay.cpp` | a design played: layout at a screen's shape, each layer's state this frame, timelines, events, the tooltip's layout, the music player's plates | `HudPlayer::Layout`, `Frame`, `Fire`, `Advance`, `Tip`, `MusicPlates` |
 | `port/hud/port_hudshape.cpp` | the shape layers' tables and path outlines, as `hudshape.js` | `HudFlatten` |
 | `port/hud/port_hudstate.cpp` | the data layer: what bindings and events read from the game, and the presses its buttons make through 1.17's handlers; a replay's state, its events and the players' board | `PortHudGet`, `PortHudFrame`, `PortHudPress`, `PortHudPressButton`, `PortHudPressGroup`, `PortHudPressEye`, `PortHudReplayWatch` |
+| `port/hud/port_low.cpp`, `port_low.h`, `port_lowdraw.h` | a device's second screen in a game: its three layouts, its pages, the touches, its options | `PortLowInUse`, `PortLowNow`, `PortLowSet`, `PortLowTry`, `PortLowStep`, `PortLowTurn` |
+| `port/render/port_gpu_low.cpp` | that screen's picture, drawn off screen and read back for it | |
+| `port/hud/port_hudpad.h` | what a controller asks past the buttons' presses: the card alone, a unit near the pointer, a sweep, the next base (in `port_hudstate.cpp`), a card button's rectangle and a command's icon | `PortHudCard`, `PortHudUnitNear`, `PortHudSweep`, `PortHudCardRect`, `PortHudIcon` |
 | `port/hud/port_hudinput.cpp` | the mouse over the HUD: hits, a slot's press given to 1.17's dialog, drags, hover, the tooltips | `PortHudMouse`, `PortHudOver`, `PortHudTipShow`, `PortHudTipHide` |
 | `port/hud/port_hudstats.cpp` | the players' stats a viewer calls up: the keys, the figures and the graph's samples, both views drawn in a stats slot or in a place of their own, a layer over the game | `PortHudStatsSet`, `PortHudStatsFrame`, `PortHudStatsFigures`, `HudStatsDraw`, `HudStatsEye` |
 | `port/hud/port_hudcheck.cpp` | `Hyperion.exe --hud-check` | |
@@ -124,6 +126,11 @@ file's `note` saying which:
 - the styles' tooltip shows and goes at once: their `tip.show` and `tip.hide` timelines are left
   out.
 
+- the control groups with their units in view (the user, 2026-12-29): each group's wireframes, up to three kinds, the
+  strongest the largest, with their counts (`GroupWell`, `port_wiresheet.cpp`). The two full-width layouts have a form
+  with narrow cells, one kind and the group's count, for a screen narrower than 1.7 to 1 (`-narrow`,
+  `PortHudDesignFiles`).
+
 Take a new round by running it again. It stops when a layer it changes is gone from the design
 pages' files. The files hold no Blizzard art: the mech and R9 designs are procedural. The
 builds put them beside the program, and `package.py` puts them in `Data\huds\`.
@@ -152,6 +159,12 @@ does. A panel with `outside` fills the margin from the screen's edge to the band
 deck of the span layouts and R9, the plated wall behind a column. With no margin it is not drawn
 and takes no pointer, though its timelines run. The tooltip panel is placed against the screen.
 Only the panels move; the view, the camera and map clicks are the whole screen's.
+
+**By touch** a device's game wears the player's own layout in a generated design, not one of these
+(`PortTouchHudText`, `gameplay.md`, "Touch"); its style is the HUD tab's.
+
+**The units.** A screen is 1080 units high and as many across as its shape gives. On one narrower than
+4:3 it is 1440 across and taller instead (`HudPlayer::Layout`, `LH`), so the panels keep their room.
 
 **The raise.** Settings' `mapRaise`, 0 to 200 units of a 1080-high screen, the same for every
 design (`PortHudMapRaise`). While a design's console is on and the GPU draws the map's render
@@ -504,20 +517,24 @@ The HUD tab (`port_front_hud.cpp`), Settings' `hud` section (`port_hud.h` lists 
 | `tooltips` | `off` gives 1.17's bubbles under a design |
 | `mapRaise` | 0 to 200: the map raised over every design, in units of a 1080-high screen; empty for 0 |
 
-**The live picture.** Round 14 (the user: "A way to preview how it would look on a small map
-would be idea"). Over the pane, the chosen design is drawn as it shows on the player's screen:
-at the screen's shape, over Bottleneck's terrain (`MapTerrainRgba`, `port_frontlobby.cpp`, read
-from the player's files; Lost Civilization when Bottleneck is not there), with sample readouts.
-It is the HUD's own renderer: the tab hands `PortHudPreviewSet` its box, a player of its own
-laid out at the box's size, and the picks not yet accepted (layout, size, material, width,
-light, the buttons left out), and `PortGpuUiEnd` draws it with `GpuHudPreview` between the
-pane's prims, so every change shows at once. A column's picture starts the map beside it, and
-the raise moves the map in it. Its box is as wide as the pane and a third of the screen's
-height at most.
+**The tab.** A card for each design along the top, each with a small picture of where its panels
+sit. Under them, the chosen design's live picture and its choices in boxes: where it sits, what it
+looks like, what it shows, in replays, and its own choices for what a player's design offers beyond
+those. Mech's lists have words of the tab's own (`kOptions`); another design's are its file's. A
+choice that does nothing with the others picked is greyed and says why.
 
-With Classic chosen, the pane shows Settings' own rows for 1.17's console (Console layout,
-Console skin, its rows on the `hud` tab in `port_front_settings.cpp`). The hotkeys of Hyperion's selection are rows of the
-Hotkeys tab (`gameplay.md`).
+**The live picture.** The chosen design as it shows on the player's screen: at the screen's shape,
+over Bottleneck's terrain (`MapTerrainRgba`, `port_frontlobby.cpp`, read from the player's files;
+Lost Civilization when Bottleneck is not there), with sample readouts. While the pointer is on the
+replay choices it is a replay's. It is the HUD's own renderer: the tab hands `PortHudPreviewSet` its
+box, a player of its own laid out at the box's size, and the picks not yet accepted (layout, size,
+material, width, light, the buttons left out), and `PortGpuUiEnd` draws it with `GpuHudPreview`
+between the pane's prims, so every change shows at once. A column's picture starts the map beside
+it, and the raise moves the map in it. Classic has no picture.
+
+With Classic chosen, the boxes hold Settings' own rows for classic's console (Console skin and Unit
+portraits, on the `hud` tab in `port_front_settings.cpp`). The hotkeys of Hyperion's selection are
+rows of the Controls tab (`gameplay.md`).
 
 ## Hyperion's selection
 
@@ -570,8 +587,30 @@ option selects 12 as recorded.
   size, made into a frame as 1.17's are (`PortConsoleSmallWire`), so 1.17's panel and the grid
   draw it in its hit points' colours; before, the panel read past grpwire.grp's frames.
 - **Keys.** The subgroup key (Tab), the minimap's terrain (Ctrl+Tab, Tab in a classic game), the
-  idle worker (Shift+F11) and the army (Shift+F12) are `port_keys` hotkeys and rows of
-  Settings' Hotkeys tab. Under Hyperion's selection, 1.17's own Tab toggle is off.
+  idle worker (Shift+F11) and the army (Shift+F12, no buildings) are actions of the player's
+  scheme and rows of Settings' Controls tab. Under Hyperion's selection, 1.17's own Tab toggle is off.
+
+## A second screen
+
+On a device with two screens (`platform.md`) a game the player plays has its map, orders, army, buildings and
+income on the lower one, and the upper one keeps the battle: it wears `huds/low-top.json`, minerals, gas and
+supply alone, whatever design is chosen (`PortLowInUse`). A replay and a game being watched keep the design.
+
+- **The layouts.** Pages shows one thing at a time with a rail to change it (`low-pages.json`); Console the
+  map and the orders with a strip under them that changes (`low-console.json`); Trade places one large
+  window and three small, a small one tapped becoming the large (`low-trade.json`). The plates are HUD
+  designs, so they take the player's look and light; `tools/hud/export_low.mjs` makes them from the mock
+  design. `port_low.cpp` draws what stands in them, in units of a 775 x 675 screen.
+- **The orders** are the card's buttons, 3 by 3 or round a wheel. They show which one the controller's wheel
+  is on and the button that gives it, and each one's price under its icon (`PortHudPrices`, `port_hudstats.cpp`).
+- **What it reads** is the player's own side: units, queues, idle workers, what was mined a minute, what
+  was lost and killed (`port_hudstats.cpp`).
+- **A touch** ends in the handler a click on the console or a key calls, on the game's thread (`PortLowMsg`).
+- **The options** are the settings file's `low` section, `on`, `view`, `orders` and `follow` (the orders come up
+  as units are selected). Settings' Lower screen page sets them; over a game a change is worn at once
+  (`PortLowTry`) and Cancel puts it back. Two of a controller's actions turn the page.
+- **Tests.** `HYPERION_LOW_SCREEN=1240x1080` makes a second screen up on a computer, and the live channel's
+  `low` taps it and takes its picture (`tools.md`).
 
 ## Live channel
 

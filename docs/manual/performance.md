@@ -10,27 +10,21 @@ Moving the game's own update onto many threads is the next step.
 
 ## How to use it
 
-### Settings, Performance
+### Settings, Files and system
 
 | Setting | Values | What it does |
 |---|---|---|
 | Processor threads | Auto (half your processor's threads, at most 16), Off, 2, 4, 8 or 16 | how many threads Hyperion spreads its checks and a large game's lookups over; a change takes effect after a restart |
-| Rest between frames | on (default) or off | the game waits between frames instead of keeping a core busy |
-| Game's cores | Auto, Large cache, Any | on a processor whose cores do not share one cache (a Ryzen X3D), puts a large game on the cores with the most cache. Auto does it from 2,000 units and lets go below 1,500 |
+| Processor cores | Auto, Large cache, Any | on a processor whose cores do not share one cache (a Ryzen X3D), puts a large game on the cores with the most cache. Auto does it from 2,000 units and lets go below 1,500 |
+| Save power | on (default) or off | the game waits between frames instead of keeping a core busy |
 
-### Settings, Graphics
+### Settings, Screen
 
 | Setting | What it does |
 |---|---|
+| Frame rate limit | As classic, 60, Match my screen (the default), 144, 240 or No limit |
+| Vertical sync | with it on, a limit above your screen's rate draws no frames the screen cannot show |
 | Renderer | Vulkan (recommended) or Direct3D 12, on Windows. A change restarts Hyperion from there |
-| Frame rate | Classic (1.17's), 60, Match the display (the default), 144, 240 or No limit |
-| Vertical sync | with it on, a frame rate above the display's draws no frames the display cannot show |
-| Frames ahead | how many frames the game may prepare before the card has drawn them: 1 shows each frame soonest, 3 keeps the card busiest |
-
-### Settings, Game
-
-**Game frame timing**: Even (the default) times each game frame exactly by the processor's
-counter; Classic uses 1.17's timer, which steps every 15.6 ms.
 
 ### What it comes to
 
@@ -43,7 +37,7 @@ Measured on the PC it was built on (a Ryzen 7950X3D):
 - **The game's update** is one and a half to two times as fast in large games: a 64-player game
   plays 317 game frames a second where it played 211, and a battle of 19,400 units plays 38 a
   second where it played 18.5, faster than the game's Fastest speed (24).
-- **Game's cores** makes large games 7 to 14% faster on an X3D processor; small games are
+- **Processor cores** makes large games 7 to 14% faster on an X3D processor; small games are
   unchanged.
 - **Full screen** frames reach the display about 25 ms sooner, in one refresh.
 
@@ -54,7 +48,7 @@ All of this keeps 1.17's answers: every replay plays the same game it did.
 - The game's update itself still runs on one thread. The worker threads only read the game while
   it stands still between frames.
 - In the browser build everything runs on one thread, and the drawing is the software path.
-- Game's cores changes nothing on a processor whose cores share one cache, or off Windows.
+- Processor cores changes nothing on a processor whose cores share one cache, or off Windows.
 
 ## In progress and planned
 

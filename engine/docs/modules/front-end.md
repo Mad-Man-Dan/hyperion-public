@@ -46,8 +46,9 @@ Alliances and Messaging.
 | Home (nav bar, hero, world plate, notifications, taskbar) | `port_front.cpp` (`Home`), `port_front_home.cpp` (`NavBar`, `Hero`, `Plate`, `News`, `Taskbar`) | `do_main_dlg` calls `PortFrontMainMenu` |
 | The Menu (F10) | `port_front_home.cpp` (`MenuPanel`, `kDrop`) | F10, the taskbar's Menu button |
 | Settings | `port_front_settings.cpp` (`SettingsDialog`, `kSettings`, `kTabs`) | the Menu's Settings (O) |
-| Settings' colour theme and its picker | `port_front_theme.cpp` (`ThemeGroup`) | Settings, the Interface tab |
-| Settings' HUD tab: the designs, the chosen one's settings and its live picture | `port_front_hud.cpp` (`HudTab`); see the HUD's doc | Settings, the HUD tab (U) |
+| Settings' menu colours and their picker | `port_front_theme.cpp` (`ThemeGroup`) | Settings, Menus and language |
+| Settings' HUD tab: the designs, the chosen one's settings and its live picture | `port_front_hud.cpp` (`HudTab`); see the HUD's doc | Settings, the HUD tab (H) |
+| Settings' Controls tab: the schemes, the keys, the command buttons | `port_front_controls.cpp` (`ControlsTab`) | Settings, the Controls tab (O) |
 | Mods | `port_front_mods.cpp` (`ModsDialog`) | the nav bar's Mods (D) |
 | Patch Notes | `port_front_notes.cpp` (`NotesDialog`) | the Menu's Patch Notes (P), or a notification |
 | Player card, Create a Profile, the profiles dialog, Import StarCraft IDs | `port_front_profile.cpp` (`ProfileScreen`, `ProfilesOpen`) | the avatar, the card tab or Y; `ProfileGate` before Campaign, Skirmish or Replays |
@@ -72,7 +73,9 @@ in loops of their own inside 1.17's screens, so `Choose` ends that loop as its H
 names the section in `g_pszSwitch`; `PortFrontMainMenu` chooses it before it draws a frame of
 home, so the bar goes from one section to the other with no home between. Bench, trainer,
 Multiplayer and the lab are inside home's loop and just set the screen. The bar's underlined
-letters work on home alone; past it those keys are the screen's own.
+letters work on home alone; past it those keys are the screen's own. They are left out of a
+frame that has its choice (`g_nChoice`): the last frame of a section left for another is home's,
+and the presenter keeps it up.
 A switch between sections is one motion (the user, 2026-10-26: it felt "like a webpage changing
 a page"). The bar's choice (`NavPick`) fades what the screen shows out over 0.12 s before
 `Choose` takes it; 1.17's screens on the way from one loop to the next stay unseen behind the
@@ -95,6 +98,14 @@ the screens: it is drawn over a game, outside the screens' loop ("The game menu"
 | `src117/port/front/port_front_home.cpp` | the home screen's pieces and their custom draws, and the panel the Menu and the game menu share | `NavBar`, `Profile`, `Taskbar`, `MenuPanel`, `ScPanel`, `ScMenu`, `Hero`, `Plate`, `News` |
 | `src117/port/front/port_front_gamemenu.cpp`, `port_gamemenu.h` | the game menu over a game: its panels, its layer, and what 1.17's code calls; the header is what `lang/` includes | `PortGameMenuFor`, `PortGameMenuDrop`, `PortGameMenuStep`; in `lang/`: `PortGameMenuRead`, `PortGameMenuDo`, `PortObjectivesText` (`opt_dlgs.cpp`), `PortHelpOpen`/`Line`/`Close` (`help.cpp`), `PortTips*` (`tips.cpp`), `PortGameEnd*` (`VictDlg.cpp`), `PortAllies*` and `PortMessages*` (`filters.cpp`) |
 | `src117/port/front/port_front_settings.cpp` | Settings: the rows, what each reads and writes, the dialog and its controls, its keys, the live channel's settings; over a game, what it greys and its Accept out of the frame | `kSettings`, `ReadSetting`, `WriteSetting`, `SettingsOpen`/`Accept`, `SettingsDialog`, `SettingsKeys`, `Locked`, `SettingsGameStep`, `PortSettingsLiveJson`, `PortSettingLiveSet` |
+| `src117/port/front/port_front_controls.cpp` | Settings' Controls tab: the scheme being edited, its keyboard, the key rows and their capture, the command buttons of a unit, what a change took and its Put it back | `ControlsTab`, `ControlsTabOpen`, `ControlsTabAccept`, `ControlsTabKeys`, `ControlsTabChanges` |
+| `src117/port/front/port_front_pad.cpp` | the Controls tab's Controller half: the scheme being edited, the drawn controller, the feel, the sticks and the buttons' rows, a row added | `PadTab`, `PadTabOpen`, `PadTabAccept`, `PadTabKeys` |
+| `src117/port/front/port_front_low.cpp` | the Controls tab's Lower screen page: the three layouts as cards, how the orders stand, the button that turns the page | `LowTab`, `LowTabOpen`, `LowTabAccept` |
+| `src117/port/front/port_frontfocus.cpp` | a controller in the menus: the selected element and the d-pad's moves, the button each control wears, the icons, the ring, the line of hints | `PadSee`, `PadClicked`, `PadLayer`, `PadStart`, `PadWears`, `PadIconDraw`, `PadDraw`, `PadFrameEnd` |
+| `src117/port/front/port_front_touch.cpp` | the Controls tab's Touchscreen half on a device: the way to play, what each touch does, the feel | `TouchTab`, `TouchTabAccept`, `TouchTabTake` |
+| `src117/port/front/port_front_hudlay.cpp` | its HUD layout page: a picture of the screen whose parts are moved and sized, their rows, and Edit full screen | `HudLayPage`, `HudLayWideDraw`, `HudLayAccept`, `HudLayTake` |
+| `src117/port/front/port_front_setups.cpp` | the saved setups: the layouts and the controls under a name, copied and added as a code | `SetupsBox`, `SetupsAsk`, `SetupsAccept` |
+| `src117/port/front/port_fronttouch.cpp` | a finger in the menus: a drag scrolls the page or list under it, a flick goes on a moment | `TouchMessage`, `TouchFrameBegin`, `TouchPixels`, `TouchRows` |
 | `src117/port/front/port_front_load.cpp` | Load Game over the campaign screen, and over a game the game menu's Load Game and Save Game; `lang/save_dlg.cpp` sends what they choose | `LoadGameOpen`, `LoadGameDialog`, `LoadGameKeys`, `GameSavesOpen`, `GameSavesStep`; in `lang/`: `PortGameSave`, `PortGameLoad` |
 | `src117/port/front/port_front_mods.cpp` | the Mods screen | `ModsOpen`, `ModsDialog`, `ModsKeys` |
 | `src117/port/front/port_front_internal.h` | what those four share, in `namespace Front`: `SCREEN_*`, the nav's and Settings' tabs, the screens' state, the functions one calls in another | |
@@ -118,7 +129,7 @@ the screens: it is drawn over a game, outside the screens' loop ("The game menu"
 | `src117/port/front/port_front_bench.cpp` | the benchmark mod's screen | `BenchOpen`, `BenchScreen`, `BenchResult`, `BenchTake`, `BenchCameBack` |
 | `src117/port/front/port_front_trainer.cpp` | the trainer mod's screen, hosting the skirmish set-up | `TrainerOpen`, `TrainerScreen`, `TrainerResult`, `TrainerTake`, `TrainerCameBack` |
 | `src117/port/lab/port_front_lab.cpp` | the AI lab mod's screen, in the lab's folder with the rest of the lab (`lab.md`) | `LabOpen`, `LabScreen`, `LabKeys`, `LabResult`, `LabCameBack`, `LabPanelId` |
-| `src117/port/front/port_world.cpp`, `port_world.h` | the planet behind every screen and the camera's views | `WorldSetPlanet`, `WorldSetView`, `WorldStep`, `WorldParams`, `WorldIntroBegin` |
+| `src117/port/front/port_world.cpp`, `port_world.h`, `port_world_table.h`, `port_planet_table.h` | the planet behind every screen, the camera's views, each world's name and one fact, and the numbers of the realistic planets; the two tables are written by `tools/gen_worlds.py` and `tools/gen_planets.py` from the design | `WorldSetPlanet`, `WorldSetView`, `WorldStep`, `WorldParams`, `WorldReal`, `WorldIntroBegin` |
 | `src117/port/front/port_intro.cpp` | the countdown of a skirmish or a LAN room's match, drawn over the map before its first frame with 1.17's countdown beep at each digit; the game loop does not run a frame while it holds | `PortIntroGameStarts`, `PortIntroHolds`, `PortIntroArmed`; a layer over the game (`render.md`) |
 
 `port_motion.cpp` and `port_motion.h` are not the front end's: they are the game picture's
@@ -169,6 +180,18 @@ always fits. `UiPx` turns stage units into pixels. The design measures in StarCr
 0.9 of a stage pixel: `Fs` (FrontKit) turns them into the stage units Pad, Gap, Border and Text
 take, and `Sc` into pixels.
 
+`UiZoom` makes `UiPx` larger, and `UiWidth` and `UiHeight` stay in pixels, so a screen laid out from
+them has fewer units to use. `MenuZoom` (FrontKit) is what the menus are drawn at: 1 on a computer,
+and by the screen's density up to 1.3 on Android; `HYPERION_MENU_ZOOM` fixes it, to see a small
+screen's menus on a computer. `ZoomIn` draws a small dialog larger again while the menus are. Each
+element keeps the zoom it was opened at (Clay's `userData`), which its drawing uses. A screen that
+needs the units it lost scrolls or drops a part. Campaign, Load and Save Game, Skirmish, the benchmark and
+Settings have layouts of their own there ("A device's screens"). The trainer's screen and a LAN room's
+set-up have no room to give and keep the computer's size (`ZoomNone`).
+
+A label too long for its button is drawn smaller (`FitSize`), from the button's width in the last
+frame.
+
 A list the wheel scrolls adds `WheelRows(Over(id))` to its first row (three rows a notch, one
 for tall rows) or `WheelPixels` to its offset, then clamps. A screen with pulldowns ends its
 draw with `PulldownCloseOutside` and starts its keys with `PulldownKeys`, which gives Esc to
@@ -217,6 +240,47 @@ that is up, Patch Notes, Settings, Mods, then the home screen's own. `Key(vk)` r
 without taking it; an edit box with the keyboard (`ScEdit`) takes the frame's typing and
 Backspace, so only one box gets them.
 
+`PortFrontTabStep` is a controller's shoulder buttons: the front-most tabs step, Settings' own, the
+set-up's, a room's, else the bar's screens (`BarStep`), and none while a dialog is up
+(`DialogIsUp`). An edit box asks for the screen's keyboard where a device has one
+(`WinMsgTextWanted`): a dialog's at once, a screen's when pressed. While that keyboard covers part
+of the window, `KitFrameEnd` raises the whole layout (`UiLayoutLift`) until the box is above it.
+
+### A finger in the menus
+
+A finger is the mouse SDL makes of it, except on something that scrolls (`port_fronttouch.cpp`). There its press
+is held back until it is known: 3 mm up or down is a scroll, and nothing under it is pressed; along is a drag, a
+slider's; lifted before either, it is a click. What scrolls is whatever asks `WheelPixels` or `WheelRows` with its
+element, so a new list needs nothing more; where the column under the finger has nothing more to show, the one beside
+it that has moves (`PadListAt`). A list of rows goes by its own rows' height. A flick goes on and slows, and a touch
+stops it. While a finger scrolls `g_nWheel` is `TOUCH_WHEEL`, so what keeps the wheel from a list keeps the finger
+too. Over a held game the game menu asks for the next picture itself (`TouchBusy`).
+
+### A controller in the menus
+
+`port_frontfocus.cpp`. Every element that asks `Clicked` is one the d-pad can select: `Clicked` tells
+`PadSee` its place each frame, so a screen has no list to keep. While a controller was used last, the
+selected element stands in for the pointer: `Over` is true for it and A is its click.
+
+- **Moving.** `Next` takes the nearest element in the pressed direction, one of the same list first
+  (`PadList`). To the side it takes only what stands level, or another column of the same list. A move
+  scrolls its list or column to show what it selects. Up and down keep to their column while it has more. Left and right change a slider (`PadTurn`), and
+  LT and RT page a list.
+- **Layers.** A dialog or an open list calls `PadLayer`; the front-most layer alone has the d-pad and the
+  icons, and each layer keeps its selection. `PadStart` names where a layer begins, else its gold button.
+- **Buttons.** `Decl::nPad` is the button that presses a control, and its icon is drawn on it: X for the gold
+  button without being told, B for Back, Cancel and Close, Y for the second. `PadOn` sets another. The first
+  control of a layer to ask for a button has it. LB and RB step the tabs that wear them, View opens the
+  profile, Menu the Menu.
+- **Hints.** What has no button of its own is in a line at the foot, with the verb the element gives
+  `PadSee`. `PadHintsAt` moves the line where a dialog has a place for it.
+- **The icons** are drawn by code in three makes, Xbox, PlayStation and Nintendo, by the controller
+  (`PortPadMake`) or by the names chosen in Settings.
+- **The pointer.** The stick still moves it, and a move the window tells of within 0.3 s of the stick's last is
+  the stick's, not a mouse's (on Android they come late); the mouse, a touch or the stick puts the ring away, and the
+  d-pad brings it back at what the pointer was over. B does nothing on the home screen, where Escape exits; on a device
+  Escape, which Android's Back is, asks first (`CONFIRM_EXIT`).
+
 ### Themes
 
 The kit's colours are variables, not constants. `ThemeApply` writes them from the saved
@@ -245,7 +309,7 @@ translation keeps its slots and its `|` choices (`check`), counts what each lang
 (`report`), and writes `locale_catalogs.h` into the build folder (`header`), which every build
 does and `port_text.cpp` compiles in; an entry that fails the check is left out. The
 language is `PortLanguageChosen()` (`data.md`, "The install's language"), decided once at the
-start; the Language row of Settings' Interface tab sets it, and a restart applies it. In any
+start; Settings' Language, under Menus and language, sets it, and a restart applies it. In any
 language but English the row's label adds the English word ("Язык · Language") and each choice
 is in its own language, so a player who picked one they cannot read finds the way back.
 
@@ -270,14 +334,50 @@ atlas starts over when it fills, the next frame drawing every glyph again.
 
 ### The Settings table
 
-`kSettings` in `port_front_settings.cpp` is the whole list, one row a setting: its tab (`kTabs`), its
-label, its control (`CTL_TOGGLE`, `CTL_SLIDER`, `CTL_STEPS`, `CTL_CHOICE`, `CTL_KEYS`,
-`CTL_PATH`, `CTL_BUTTON`, `CTL_THEME`, or `CTL_HEAD`, a section's heading whose rows follow it,
-as Hotkeys' Addons), its choices as a `|`-separated list, its default,
-where it comes from (Classic, SC:R or Hyperion), what it waits on, when it applies, its
-`Bind`, its read and write, its settings-file key, and the note its `?` shows. The label,
-the choices, what it waits on and the note are marked `PT_` and translated where they are
-drawn; the English label stays the row's name on the live channel.
+`kSettings` in `port_front_settings.cpp` is the whole list, one row a setting: its tab
+(`kTabs`), its group, a box on the tab (`pszGroup`), its name, its label, its control
+(`CTL_TOGGLE`, `CTL_SLIDER`, `CTL_STEPS`, `CTL_CHOICE`, `CTL_MENU`, `CTL_KEYS`, `CTL_PATH` or
+`CTL_THEME`), its choices as a `|`-separated list, its default, where it comes from (Classic, SC:R
+or Hyperion), when it applies, its `Bind`, its read and write, its settings-file key, a line under
+its label for a gameplay feature (`pszLine`) and the note the help line shows. The group, the
+label, the choices, the line and the note are marked `PT_` and translated where they are drawn.
+The name (`pszName`) is never drawn: it is what the live channel, the tools and these documents
+call the row, and stays when the label changes. The channel takes either (`Named`).
+
+The nine tabs stand at the left under three headings: Playing has Game, Gameplay features and
+Controls; Picture and sound has Screen, HUD and Sound; Hyperion has Accessibility, Menus and
+language, and Files and system. A tab's count is how many of its settings the player has changed
+and not yet accepted (`Rail`), and the foot says how many there are in all (`PendingLine`).
+Gameplay features (`Features`) lists what adds to play or changes it, each with a line on what it
+does and an Off and On switch: those only a game by Hyperion's rules has, then those any game has.
+The Controls tab (`ControlsTab`) edits a copy of the player's scheme (`gameplay.md`, "Hotkeys and keys") that
+Accept writes: three ready-made schemes, a keyboard coloured by what each key does, two keys an
+action, and a unit's command buttons. A key pressed for one action is taken from the one that had
+it; a line says which, with Put it back. Its other half, Controller (`PadTab`, `port_front_pad.cpp`),
+edits the controller's scheme the same way: three ready-made ones, a controller drawn with the buttons
+lit as they are pressed, the feel's sliders, and a pulldown of actions for each stick and press. The tab
+opens on it when a controller's button opened Settings. The other tabs put their groups in two columns (`TwoColumns`). A tab longer than the well scrolls,
+and so does each side of the HUD tab. The headings are translated under the context "settings
+heading", since "Playing" is also what a player is doing.
+
+On a device Settings takes the whole screen (`BigDialog`, when `SettingsBig` finds the menus drawn larger),
+with larger rows and choices as buttons (`SettingsSize` gives both sizes). Its Controls tab is Controller or
+Keyboard and mouse, each a strip of pages that LT and RT step (`BigTab`, `Pages`): Layout, Lower screen
+where there is one, Buttons, Feel and In the menus for a controller; Layout, Lower screen, Map, Keys and Mouse
+for a keyboard. Touchscreen, on a device, is two pages (`gameplay.md`, "Touch"). HUD layout is a picture of the screen with the parts
+on it, drawn by the game's own painter over a HUD design drawn as on the HUD tab: a part is dragged to its place,
+where it catches on the others' edges, sized by its corner, and its rows are beside the picture. Parts that cover one
+another are marked in red. A ready-made layout is laid out again for its frames; one the player has changed stays
+where it is. A folding device has a layout for each of its screens once both have been seen. Edit full screen gives
+the picture the whole screen, with the rows in a panel away from the part. Touch controls has the four ways to play,
+what each touch does and the feel. The saved setups are beside it on a wide screen and on its page on another; a code is
+added from the clipboard. The HUD tab says that its designs are for a controller or a keyboard and mouse, with a button
+to the layout.
+On Android the rows that mean nothing there are left out (`Hidden`): the screen's mode and
+resolution, folders, Discord, and what needs an install of StarCraft: Remastered.
+The line at the well's foot tells what the setting pointed at does (`SettingsHelp`); a row that
+waits for the next game or a restart says so beside its label, and one that cannot be changed now
+says why under it (`SettingsWhy`).
 
 A row's read and write are the whole of its plumbing, in the functions above the table.
 `ReadSetting` calls the row's read for its `SetValue` when the dialog opens, and
@@ -285,17 +385,19 @@ A row's read and write are the whole of its plumbing, in the functions above the
 scroll rates, the option bits, `set_gamma`, `set_playback_option`), and Hyperion's go into
 the settings file's `hyperion` section through `PortSettingSetNumber`/`SetString` and are
 applied at once by their owner's setter (`PortGpuHdSet`, `PortGpuVsyncSet`,
-`PortFrameRateSet`, `PortCoresSet`, `PortConfineSet`, `PortHotkeySet` and the rest). A write
+`PortFrameRateSet`, `PortCoresSet`, `PortConfineSet` and the rest). A write
 returns true when its change waits for a restart. Rows of one kind share a pair: the on-or-off
 settings `ReadFlag` with a write such as `WriteFlag` or `WriteConfine`, under the row's
-`pszKey`; the two volumes `ReadVolume`. A row with no read and no write is one the engine does
-not have yet: `Editable` returns false, it draws off and greyed, and `Tip` adds "Not available
-yet." to its `?`. `NotYet` names those that wait on something, and Remastered's paid content
-while it is held: a tab lists them last, under a "Not available yet" heading (the table's last
-row, a `CTL_HEAD` no tab owns), so what can be changed comes first, and `ReadSetting` shows
-them at their default, a toggle off, whatever the settings file keeps (the user, 2026-10-26).
-The HUD tab draws its own way and is not regrouped. `Bind` names only the rows the dialog draws, applies or checks its own way
-(the display, the paths, the hotkeys, the theme, the HD art); the rest are `BIND_NONE`.
+`pszKey`; the two volumes `ReadVolume`. A tab lists only what works. A row that acts only on
+Remastered's paid content is left out while that is held (`Hidden`): Art, HD lighting, Unit voices,
+and Console layout. The live channel still lists them, and `ReadSetting` shows them
+at their default whatever the settings file keeps. `Bind` names only the rows the dialog draws,
+applies or checks its own way (the display, the paths, the theme, the HD art);
+`BIND_LAST_FIRST` draws a row's choices from the last, whose stored numbers stay. Game speed is
+`gOptions`, which is also the speed of the game being played: `PortSpeedKeep` (`gds_inifile.cpp`)
+holds the player's own, Fastest on a new install where classic has Fast, and puts it back after a
+replay or a multiplayer game, whose speed is not the player's to keep. The rest are
+`BIND_NONE`.
 
 Nothing applies until Accept. `SettingsOpen` reads every row twice, into `g_set` and
 `g_setOpened`; `SettingsAccept` writes only the rows that differ, inside one
@@ -372,7 +474,7 @@ has a blue dot. Rich resources (Rich bases before v0.6.23) has its choices as pu
 chips, each under its name, so its picture keeps its room in a narrow window (the user,
 2026-10-26: the chips had left the picture a sliver): Where, then side by side the distance (32
 to 80 tiles, or a quarter, a third or half of the map), greyed but for Outside a radius, and
-the chance, greyed for Off and Every base, which roll nothing, neither marked as Classic's,
+the chance, greyed for Off, Starting bases and Everywhere, which roll nothing, neither marked as Classic's,
 since Classic has no rich resources. An item pointed at in an open list shows in the picture as
 a chip does (`skmutwhere_item` and the others, `ChipPointed`). The picture's bases are the map's
 read (`RichBasesPreview`), made on a thread of its own, one at a time, while the picture says
@@ -395,13 +497,32 @@ card's icons (`cmdicons.grp` through `ticon.pcx`) and the console's resource ico
 (`game\icons.grp`): the player's own art, read as the tab is first shown into the picture
 atlas's slot 41; the fog's two masks are slot 42.
 
+On a device's screen near square the mutators have a layout of their own (`MutatorsSquare`): the list of the ten down
+the whole height, and beside it the one chosen, its picture above and its choices large below.
+
+### StarCraft or Brood War
+
+A skirmish and a room's match are each played as one of the two games, whose units, rules,
+computers' scripts and maps it then has. The map step has the two as segments at its right, and the
+set-up's Game button changes from one to the other, E in both (`ChooseGame`). The choice is the
+set-up's own (`g_bStarCraft`, held with it), Brood War at first, and stands in `gbIsExpansion`
+while the screen is up: `SkirmishOpen` sets it, as the other screens leave the flag their own way.
+A map the game chosen cannot read, a `.scx` for StarCraft, is given up and the map step comes back
+saying so. Both are offered only with Brood War installed, no mod's data loaded and no game mode
+chosen (`GameChoosable`); the modes are made with Brood War's units, so StarCraft's Game type list
+leaves them out. A guest sees the host's choice (`SkirmishRoomSetUp::bExpansion`), and the trainer
+keeps Brood War. Load Game in the menus lists the saves of both games, each named, and loads a save
+in its own (`AddSaves`, `LoadSave`).
+
 ### A game mode as a game type
 
 A game mode is a game type (the user, 2026-11-05: a tab of its own "makes no sense"). The
 set-up's Game type list is the classic types, then one entry for every mode installed, each
 named as the mode's own declaration says (`typeName`), with the mod it comes from at its right --
-"from Survival mod", the declaration's `typeTag` -- and its line in its tip (`ModesTypes`,
-`PulldownRows`). An entry is greyed, saying why on the row and in its tip, when
+"from Holdout mod", the declaration's `typeTag` -- and its line in its tip (`ModesTypes`,
+`PulldownRows`). One of Hyperion's own (`bOwn`, from the data folder's `modes\`: Defense) is listed as
+the classic types are, with no mod named, and the Mods screen does not have it (`ModsListed`):
+choosing it is all there is to do. An entry is greyed, saying why on the row and in its tip, when
 the mode says its needs are not met (`needsMet`, `whyNot`) or when the set-up seats fewer
 players than `playersMin` or more than `playersMax` (`ModesWhyNot`). A classic type is the
 default and means no mode; choosing one turns the mode off, and choosing a mod's turns it on
@@ -421,7 +542,7 @@ Nothing here knows a mode by name: everything drawn comes from the mode's declar
 The mode's settings are a tab of its own, named for the mode, between Game Options and Mutators
 (the design's Option E in its list layout, `design/58-mode-mods/options.js` `takeE`, `tabHead`,
 `kitRow`, `sumCard`, `topTabs`; the user's pick, 2026-11-05). The strip carries it only while a
-mod's mode is the game type (`MutatorsViewTabs`'s `pszMode`): a mark saying the tab is a mod's,
+mode is the game type (`MutatorsViewTabs`'s `pszMode`): a mark where the mode is a mod's,
 the mode's own name, and a badge counting the settings off the mode's own. Its key is M, which
 goes to the tab and back, and the key is in its tip rather than underlined in its name, since a
 mode's name need not hold an M. A classic type means no tab and no card.
@@ -535,8 +656,15 @@ up before it, which it takes over from as it is.
 
 ### The Mods screen
 
-The library (`port_front_mods.cpp`): a card per mod, its page (what it changes, what it is built
+The home screen's title, line and planet are those of the game the profile's episode is in while the
+base game is active (`Hero`, `HomeWorld`), and its first button names that episode and opens the
+campaign screen in it (`CampaignAt`, `CampaignContinue`): the last episode begun and not finished,
+else the first not finished after the last that is.
+
+The library (`port_front_mods.cpp`): a card per mod, the base game first, its page (what it changes, what it is built
 on, its folder), Activate and Open mods folder. Activate saves the `"hyperion"/"mod"` setting.
+Hyperion's own game types are not in it (`ModsListed`), and a mod that is a game mode has no
+Activate (`ModsCanActivate`): its page says to choose it under Game type.
 A mod's units, weapons and rules load only as Hyperion starts (`ModDataStartUp`), so activating
 a mod whose chain has data, or leaving one, asks for a restart, as Dawn of War's mod manager
 does: Confirm's `CONFIRM_MOD_RESTART` with `ModsRestartText`'s words, and Restart now starts
@@ -553,10 +681,46 @@ The skirmish set-up names the mod while a mod's data is loaded (`ModDataName`): 
 data (`RulesForGame`, `port_rules.cpp`); it keeps Hyperion's own improvements, such as the wide
 selection.
 
+### A device's screens
+
+`FullMenus` is true where the menus are drawn larger than a computer's. The screens with a layout for it fill
+the space between the nav bar and a bar of buttons, with rows a finger can press: `SkirmishScreen`'s
+`FullScreen`, `EpisodesFull` and `EpisodeFull` (campaign), `SavesFull` (load and save), `ModesFull` (a game
+mode's settings), the benchmark's `NewRunFull`, `PictureFull`, `RunsFull` and `ScenariosFull`, `ReplaysFull`,
+`ModsFull` and Multiplayer's `MultiplayerFull` (`lan/port_front_lan.cpp`). They share the
+computer's state and pulldowns; only the layout is theirs. Mods is a section there as the others are, where a
+computer has it as a dialog over home. `port_frontdevice.h` has the parts: `FullUnits`
+sets the units to 1/1080 of the screen's height, `FullSheet` is a page over everything, `FullTabs` tabs that
+LB and RB step through, `FullPick` one of the computer's pulldowns at a finger's size (`PullHigh`). A list with
+all of the one picked beside it is `FullList`, a `FullRow` for each row, and `FullSideBody` to `FullSideEnd`,
+written with `FullState`, `FullFact`, `FullHead` and `FullPara`.
+
+A room's process cannot be started by an app, so on Android Host a Room only says so (`HostRoom`).
+
+**The second screen.** On a device with two (`LowShown`), `LowBegin` and `LowEnd` stand around a frame's
+layout, and one `LowPane` in it, laid out last, is drawn on the lower screen. `LowFocus(true)` gives it the
+controller. `Low` (`port_front.cpp`) asks the section for what goes there:
+
+| Section | Below |
+|---|---|
+| Home, and a section with none of its own | four large buttons: Campaign, Skirmish, Multiplayer, Replays |
+| Skirmish, the map list | the map chosen, or what a folder holds (`LowMap`) |
+| Skirmish, the set-up | the mutators (`MutatorsLow`) |
+| Campaign | the mission chosen and its words (`CampaignLow`) |
+| Benchmark | the parts of the run chosen (`BenchLow`) |
+| Multiplayer | the two ways to play, and what a room asks of this copy (`LanLow`); in a room, home's buttons |
+| Replays | the map of the replay chosen (`ReplaysLow`) |
+| Mods | the active mod (`ModsLow`) |
+| A dialog or a page over all | a line that sends the player to the upper screen |
+| The game menu | its entries, with the game in view above (`LowMenu`) |
+
+A paused game draws no frames of its own, so `GpuLowFrame` asks for one while the lower picture is being
+read back. `HYPERION_MENU_ZOOM=1.3` with `HYPERION_LOW_SCREEN=1240x1080` shows all of it on a computer.
+
 ### The game menu
 
 The menu a game opens over itself is the main menu's Menu panel (`ScMenu`, over the same
-blackout) and its confirm (`ScDialog`), in the theme chosen in Settings' Interface tab,
+blackout) and its confirm (`ScDialog`), in the theme chosen in Settings,
 which `ThemeApply` reads again as it opens, so a game started with `--map` has it too. It
 shows in a single-player game, a LAN room's match and a replay, on the GPU presenter with
 Hyperion's menus on (`Available`); a streamed seat, which sends the game's 8-bit frame only, the
@@ -569,7 +733,7 @@ files in `kTemplates` (`gamemenu`, `abrtmenu`, `restart`, `quit2mnu`, `quitrepl`
 `savegame`, `loadgame`, `wmission`, `lmission`, `allyfltr`, `teamfltr`, `msgfltr`) the menu opens
 on that panel instead, and the dialog is never loaded.
 The five option dialogs are all Settings, each on its tab (Speed and Network on Game, Sound on
-Sound, Video on Graphics). So F10, Alt+M, the console's and a HUD's Menu button, Alt+Q, Alt+X,
+Sound, Video on Screen). So F10, Alt+M, the console's and a HUD's Menu button, Alt+Q, Alt+X,
 Alt+H, Alt+O, Alt+S, Alt+L and F1, the tips at a game's start, the game's end
 (`do_victory_dlg`, `do_loss_dlg`) and the Alliance and Messaging buttons beside the minimap, all
 land here with no change to their callers. A panel opened by its own key is alone, so its Previous closes the menu, as
@@ -603,7 +767,7 @@ tips dialog do.
 `Confirm` as they are; `SettingsOpen(true, tab)` marks it as over a game (`SettingsInGame`),
 and closing it, by Accept, Cancel or Escape, goes back to the menu. Over a game `Locked` greys
 what a game cannot take: every row that applies on a restart, Display, Monitor and resolution,
-the Remastered install, Game frame timing, and the game speed in a multiplayer game or a
+the Remastered install, and the game speed in a multiplayer game or a
 replay, which shows the replay's own speed (`replay_get_initial_game_speed`). A greyed row's ?
 says to change it in the main menu. The game speed changes in single player by
 `send_net_cmd_SetSpeed`, as 1.17's Speed dialog sends it, so the replay keeps it; the scroll
@@ -670,9 +834,9 @@ front end's own settings are its `hyperion` section. Those the front end owns:
 | `menus` | "Hyperion's menus": off, 1.17's dialogs run from the next start |
 | `colourTheme` | the theme, 0 to 4 a preset, 5 Custom |
 | `themeCustomAccent`, `themeCustomAccent2`, `themeCustomPanel`, `themeCustomLight` | Custom's three colours as `#rrggbb`, and whether its lightness is the player's |
-| `menuQuality` | the planet's resolution behind the menus: 0 Auto, 1 High, 2 Low |
+| `menuQuality` | the planet's resolution behind the menus: 0 Auto, 1 High (the window's lines, 1440 at most), 3 Medium (three quarters of them), 2 Low (half, with a realistic planet's maps at half size). Auto begins at High, on Android at Medium, and goes down when frames come late. While the camera stands (`WorldStill`) the planet is drawn twenty times a second and shown again between (`PlanetKept`): its turn is a few pixels a second |
 | `profile` | the profile chosen |
-| `notesDismissed` | the release-note ids whose notifications were closed |
+| `notesDismissed` | the release-note ids whose notifications were closed, by the player or after their four seconds (`NewsLeave`, `port_front_home.cpp`) |
 | `language` | the menus' and the game's language: `install` (the default, the install's own) or a locale such as `deDE`; read at the start (`port_language.cpp`), so it waits for a restart |
 
 Every other row of `kSettings` belongs to the module whose setter its write calls; the key is
@@ -705,15 +869,15 @@ crash report's notes (`FrontLog`, `Log`).
 
 ## Adding a screen or a setting
 
-A setting: add a row to `kSettings` under its tab, naming its read and write. An on-or-off
-setting in the settings file takes `ReadFlag` and `WriteFlag` (or a write of its own that calls
-`StoreFlag` and then its owner's setter) with its key in `pszKey`; anything else gets a read and
-write pair above the table, the write calling its owner's setter so Accept applies it live.
-Say in the row when it applies ("live", "next game", "restart"). A row with no engine support
-has no read and no write and fills `pszNeeds` with what it waits on; it needs a `Bind` only
-when the dialog must treat it its own way. Write the label and the note as a player reads them: no take
-numbers and no internal names, and a greyed row says "Not available yet", which `Tip` adds
-from `pszNeeds`. Mark the row's text `PT_` and run `python tools/locale_catalog.py extract`.
+A setting: add a row to `kSettings` under its tab and group, naming its read and write. An
+on-or-off setting in the settings file takes `ReadFlag` and `WriteFlag` (or a write of its own that
+calls `StoreFlag` and then its owner's setter) with its key in `pszKey`; anything else gets a read
+and write pair above the table, the write calling its owner's setter so Accept applies it live.
+Say in the row when it applies ("live", "next game", "restart"). It needs a `Bind` only when the
+dialog must treat it its own way. A row goes in when the engine does what it says, not before. Write
+the label and the note for a player who does not know how the game is made: what they will see or
+hear, not how it is done. Once released, a row's name stays as it is. Mark the row's text `PT_`
+and run `python tools/locale_catalog.py extract`.
 
 A screen: put it in its own `port_front_<name>.cpp`, declare its `Open`, `Screen`, `Keys` and
 `Result` in `port_frontscreens.h`, and give its result a `FRONT_*` value there. Add a
@@ -778,8 +942,8 @@ layouts at a time, which is enough while one set-up shows at once.
 - Settings' values are not live: `g_set` is the dialog's copy, and only `SettingsAccept`
   writes. A row with a read and no write draws as a setting that cannot be changed.
 - Accept runs inside the menus' frame, which holds a swapchain image until it is shown, so a
-  setter it calls must not change the swapchain there: `PortGpuVsyncSet` and `PortGpuAheadSet`
-  hold their change for the next frame (`GpuSwapchainWaiting`, `render.md`). Over a game it
+  setter it calls must not change the swapchain there: `PortGpuVsyncSet`
+  holds its change for the next frame (`GpuSwapchainWaiting`, `render.md`). Over a game it
   waits for `SettingsGameStep` instead.
 - `HYPERION_FRONT_SNAP`, `_OPEN` and `_SETTINGS` suppress the entrance, so a check sees the
   screen settled; `HYPERION_FRONT_ENTER=1` brings it back.
@@ -815,7 +979,7 @@ layouts at a time, which is enough while one set-up shows at once.
 - The score screen has the mockup's StarCraft II look; its Remastered look is to come. A LAN
   room's game ends on 1.17's score dialog's way home, which has not been tried with the native
   screen up.
-- Four Settings rows have no read or write yet, each with its `pszNeeds`: smooth unit turning, the language, text size and the hotkey editor. Unit voices, Cinematic
+- Three Settings rows have no read or write yet, each with its `pszNeeds`: smooth unit turning, the language and text size. Unit voices, Cinematic
   subtitles and the Mature language filter are the data layer's (`data.md`, "Sound" and
   "Video"), Classic, on and on unless set, and need the Remastered install as the HD art does.
   Art's Remastered HD, HD lighting and Unit voices' Remastered are Remastered's paid content,
@@ -823,9 +987,9 @@ layouts at a time, which is enough while one set-up shows at once.
   `PortRemasteredOwned`, `data.md`). Mouse sensitivity and Hardware cursor are the present
   layer's (`render.md`, the settings it reads), both off unless set: the cursor from half
   Windows' speed to twice it while it is held in the window, and the game's cursor drawn by the
-  system with the original's art. Master volume and
-  Sound in the background are the mixer's (`data.md`, "Sound"); both start as the original
-  plays, at full and silent behind another window. Classic art filtering is the presenter's
+  system with the original's art. Master volume,
+  Sound in the background and Sounds at once are the mixer's (`data.md`, "Sound"); they start as
+  the original plays, at full, silent behind another window and eight at once. Classic art filtering is the presenter's
   (`render.md`, the frame's steps), Sharp unless set; Console skin and Console layout are the
   console's (`render.md`, "The console and the overlay"), by race and to the edges unless set;
   Player colours is full colour's (`render.md`, "Full colour"), Exact unless set.

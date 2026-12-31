@@ -45,10 +45,17 @@
 #include <string.h>
 #include <stdio.h>   // Hyperion: HYPERION_FIND_CHECK's log
 #include <stdlib.h>  // Hyperion: getenv
+#include <algorithm>  // Hyperion: std::partial_sort
+#include <vector>
 #include "../gen/globals117.h"
-#include "../port/data/port_modrules.h"  // Hyperion: a mod's race's building rules and advisor
+#include "../h/finderidx.h"  // Hyperion: FinderIdx, the finder's indices
+#include "../h/findclass.h"  // Hyperion: FIND_CLASS_CASTER
 #include "../h/playervision.h"  // Hyperion: the slots past 7
 #include "../h/hxrules.h"       // Hyperion: HxRules
+#include "../h/CUnitFind.h"      // Hyperion: g_pFindEnemiesOf
+#include "../h/CUnitBounds.h"    // Hyperion: FinderGridRectEach, FinderWalkKey, SearchFinder
+#include "../h/order.h"         // Hyperion: get_units_in_rect
+#include "../port/data/port_modrules.h"  // Hyperion: a mod's race's building rules and advisor
 #include "../h/typelimits.h"    // Hyperion: UnitTypeMod
 
 // The globals this TU touches that src117/gen/globals117.h does not emit yet,
@@ -93,6 +100,10 @@ extern DWORD dword_665D18;
 #else
 extern DWORD dword_665D20;
 #endif
+#endif
+#ifndef OC_DLL_MODE
+#include "../h/cells.h"  // Hyperion: the survey's lists and ranges are a thread's own in a search made ahead
+#define dword_665D20 HX_CELL(dwSearchMin, dword_665D20)
 #endif
 
 // wpn_minrange_g -- DWORD[130] @0x5252B0, weapons.dat's minimum-range column
@@ -299,6 +310,11 @@ CUnit *__fastcall ai_find_nearest_enemy_type(CUnit *pUnit, WORD wType)
   y = PosU(pSprite->wPosY);
   x = pSprite->wPosX;
 
+  // Hyperion: an arbiter is the one type asked for, and the walk reads every unit of the map
+  // for it; the arbiters alone give the same answer (findclass.h)
+  if (wType == 0x47)
+    return FindNearestOfClassOnMap(x, y, reinterpret_cast<BOOL(__fastcall *)(CUnit *, int)>(sub_432250), wType,
+                                   FIND_CLASS_ARBITER);
   return sub_442D40(x, y, &sgMapPixRect_g,
                     reinterpret_cast<BOOL(__fastcall *)(CUnit *, int)>(sub_432250),
                     wType);
@@ -320,7 +336,7 @@ static CUnit *HxNearestDepot(CUnit *pWorker)
   int nBest = 0;
   for (CUnit *p = CUnit::GetPlayerUnitList(pWorker->bPlayer); p != NULL; p = p->pPlayerUnitNext) {
     // in the finder, as 1.17's search sees only those (CUnit::BeginTracking)
-    if (p == pWorker || *reinterpret_cast<int *>(reinterpret_cast<BYTE *>(p) + offsetof(CUnit, _unmapped_138) + 0x04) < 0)
+    if (p == pWorker || FinderIdx(p, 0) < 0)
       continue;
     if (!p->IsResourceDest())
       continue;
@@ -963,7 +979,9 @@ CUnit *__fastcall AIFindCureTarget(CUnit *pUnit, int nFlags)
 {
   if (!HxOwnUnitUnder(pUnit, false))  // Hyperion: none to find
     return HxFindCheck() ? HxFindChecked("cure", pUnit->sub_442BC0(0x400, ai_test_best_cure_target, pUnit)) : NULL;
-  return pUnit->sub_442BC0(0x400, ai_test_best_cure_target, pUnit);
+  // Hyperion: with some unit under an effect, the medic's own player's units in the rectangle
+  // are asked rather than every unit in two bands of the map (findclass.h)
+  return pUnit->sub_442BC0(0x400, ai_test_best_cure_target, pUnit, 0, FIND_ALSO_RECT, pUnit->bPlayer);
 }
 
 // AIFindMatrixTarget.
@@ -997,7 +1015,10 @@ CUnit *__fastcall AIFindDisruptorTarget(CUnit *pUnit, int nFlags)
   else
     nRange = aiscript_has_campaign(pUnit->bPlayer) ? 0x1000 : 0x800;
 
-  return pUnit->sub_442BC0(nRange, ai_test_best_disruptor_target, pUnit);
+  // Hyperion: the filter takes a ground unit within 0x100 of the caster, or one of four
+  // kinds of building. The walk finds none in most searches and then reads every unit in two
+  // bands of the map 0x1000 wide; those units alone give its answer (findclass.h)
+  return pUnit->sub_442BC0(nRange, ai_test_best_disruptor_target, pUnit, FIND_CLASS_AIR_DEFENCE, 0x100);
 }
 
 // AIFindEMPTarget.
@@ -1302,7 +1323,8 @@ CUnit *__fastcall AIFindPsyFeedbackTarget(CUnit *pUnit, int nFlags)
   else
     nRange = aiscript_has_campaign(pUnit->bPlayer) ? 0x800 : 0x400;
 
-  return pUnit->sub_442BC0(nRange, ai_test_best_feedback_target, pUnit);
+  // Hyperion: the filter takes a spellcaster's type alone (findclass.h)
+  return pUnit->sub_442BC0(nRange, ai_test_best_feedback_target, pUnit, FIND_CLASS_CASTER);
 }
 
 // AIFindRecallTarget.
@@ -2061,6 +2083,114 @@ extern DWORD sgnTargets[6];
 static DWORD dword_665D1C;
 #endif
 #endif
+#ifndef OC_DLL_MODE
+// Hyperion: the survey's range, lists and counts are a thread's own in a search made ahead
+// (cells.h). The range is named through a function, since its name may already be a macro.
+static inline DWORD &SurveyRange()
+{
+  DWORD &dwGame = dword_665D1C;
+  return t_pCell != NULL ? t_pCell->dwSearchRange : dwGame;
+}
+#undef dword_665D1C
+#define dword_665D1C SurveyRange()
+#define sgnTargets (t_pCell != NULL ? t_pCell->anTargets : sgnTargets)
+#define dword_665B70 (t_pCell != NULL ? t_pCell->apTargets : dword_665B70)
+#endif
+
+BOOL __fastcall sub_432280(CUnit *pCandidate, CUnit *pSource);
+
+static int SurveyBucket(CUnit *pCandidate, CUnit *pSource);  // Hyperion: below
+
+// Hyperion: find_first_unit_near with sub_432280, the search leaving out the units pSource
+// is no enemy of. sub_432280 passes those over, changes nothing for any unit and accepts none,
+// so it files the same units in the same order.
+static void SurveyTargets(int x, int y, int nRadius, CUnit *pSource)
+{
+  mrect_t rc;
+  rc.left = PosS(x - nRadius);
+  rc.top = PosS(y - nRadius);
+  rc.right = PosS(x + nRadius);
+  rc.bottom = PosS(y + nRadius);
+  // HYPERION_SURVEY_CHECK=1: the search as the game made it, its buckets against these, to
+  // hyperion_survey_check.log
+  static const bool s_bEnvCheck = getenv("HYPERION_SURVEY_CHECK") != NULL;
+  const bool s_bCheck = s_bEnvCheck && t_pCell == NULL;  // the game's own search is the game's thread's
+  static CUnit *s_apGame[6][16];
+  static DWORD s_anGame[6];
+  if (s_bCheck) {
+    DWORD anStart[6];
+    memcpy(anStart, sgnTargets, sizeof(anStart));
+    (find_first_unit_near)(x, y, nRadius, sub_432280, pSource);
+    memcpy(s_apGame, dword_665B70, sizeof(s_apGame));
+    memcpy(s_anGame, sgnTargets, sizeof(s_anGame));
+    memcpy(sgnTargets, anStart, sizeof(anStart));
+  }
+  // the box's units from the grid in no order, each scored (SurveyBucket changes nothing),
+  // and each bucket filed with the first of its units the walk would meet, by their keys:
+  // what get_units_in_rect's list filed in order would give. The walk finds nothing when no
+  // y entry is in the box.
+  if (t_pCell == NULL)
+    FinderSearchSkipped();
+  if (FinderRowsMeet(rc.top, rc.bottom)) {
+    struct Survey {
+      CUnit *pSource;
+      int nLeft, nRight;
+      std::vector<std::pair<int, CUnit *>> a[6];
+    };
+    static thread_local Survey s;
+    s.pSource = pSource;
+    s.nLeft = rc.left;
+    s.nRight = rc.right;
+    for (auto &v : s.a)
+      v.clear();
+    // A unit is filed only within the range (dword_665D1C) of pSource's box, a gap
+    // IsWithinTargetRange measures with veclen, never less than the larger of its two
+    // differences: so only the units reaching into that box widened by the range are walked,
+    // with a margin. Near the map's edge, where the box's two-byte sums wrap, all are.
+    CUnit *pBoxed = (gulUnitTypeFlags[pSource->wType] & 0x10) ? pSource->subunit : pSource;  // a turret: its base
+    const rect16_t &dim = gUnitBoundBox[pBoxed->wType];
+    const int nReach = static_cast<int>(dword_665D1C) + 8;
+    const int anClip[4] = {pBoxed->pSprite->wPosX - dim.left - nReach, pBoxed->pSprite->wPosY - dim.top - nReach,
+                           pBoxed->pSprite->wPosX + dim.right + nReach, pBoxed->pSprite->wPosY + dim.bottom + nReach};
+    const bool bClip = anClip[0] >= 0 && anClip[1] >= 0 && anClip[2] < 32760 && anClip[3] < 32760;
+    static const int anAll[4] = {-0x40000000, -0x40000000, 0x40000000, 0x40000000};
+    // the owners pSource is an enemy of, and the neutral slot, whose units ask their creator
+    unsigned long long qEnemies = FinderOwnersOf(11);
+    const BYTE bSource = pSource->bPlayer;
+    for (int p = 0; p < PLAYER_SLOTS_MAX; ++p)
+      qEnemies |= static_cast<unsigned long long>(sgbAlliances_g[bSource][p] == 0) << (p & 63);
+    FinderGridRectEachClip(rc.left, rc.top, rc.right, rc.bottom, bClip ? anClip : anAll, qEnemies, [](CUnit *pUnit, void *pv) {
+      Survey &c = *static_cast<Survey *>(pv);
+      if (!c.pSource->IsEnemyUnit(pUnit))  // the cheapest of its tests first; all are pure
+        return;
+      const int nBucket = SurveyBucket(pUnit, c.pSource);
+      if (nBucket >= 0)
+        c.a[nBucket].push_back(std::make_pair(FinderWalkKey(pUnit, c.nLeft, c.nRight), pUnit));
+    }, &s);
+    for (int b = 0; b < 6; ++b) {
+      std::vector<std::pair<int, CUnit *>> &v = s.a[b];
+      const size_t nRoom = sgnTargets[b] < 16 ? 16 - sgnTargets[b] : 0;
+      const size_t nTake = v.size() < nRoom ? v.size() : nRoom;
+      std::partial_sort(v.begin(), v.begin() + nTake, v.end(),
+                        [](const std::pair<int, CUnit *> &x, const std::pair<int, CUnit *> &y) { return x.first < y.first; });
+      for (size_t i = 0; i < nTake; ++i)
+        dword_665B70[b][sgnTargets[b]++] = v[i].second;
+    }
+  }
+  if (s_bCheck) {
+    static unsigned s_nChecked, s_nDiffer;
+    bool bSame = memcmp(s_anGame, sgnTargets, sizeof(s_anGame)) == 0;
+    for (int i = 0; bSame && i < 6; ++i)
+      bSame = memcmp(s_apGame[i], dword_665B70[i], sizeof(CUnit *) * (sgnTargets[i] < 16 ? sgnTargets[i] : 16)) == 0;
+    ++s_nChecked;
+    s_nDiffer += !bSame;
+    if (s_nChecked % 65536 == 0)
+      if (FILE *f = fopen("hyperion_survey_check.log", "a")) {
+        fprintf(f, "%u checked, %u differ\n", s_nChecked, s_nDiffer);
+        fclose(f);
+      }
+  }
+}
 
 // Surveys the area and picks a random unit from the first non-empty bucket.
 CUnit *CUnit::sub_431B70()
@@ -2082,7 +2212,7 @@ CUnit *CUnit::sub_431B70()
     upos_t x = pSpr->wPosX;
 
     dword_665D20 = 0;
-    find_first_unit_near(x, y, dwRange + 0x40, sub_432280, pThis);
+    SurveyTargets(PosU(x), PosU(y), dwRange + 0x40, pThis);  // Hyperion: the enemies alone
   }
   for (unsigned i = 0; i < 6; ++i) {
     if (sgnTargets[i] != 0) {
@@ -2203,9 +2333,22 @@ PlayerSet DetectionHx(CUnit *pUnit)
 
 // CUnit::sub_4325A0's steps over the sets: a unit not yet worked out reports every slot
 // as changed, where 1.17's reports slots 0 to 7.
+void DetectionAheadHx(CUnit *pUnit, PlayerSet *pq)
+{
+  *pq = DetectionHx(pUnit);
+}
+
 void DetectionUpdateHx(CUnit *pUnit)
 {
-  const PlayerSet qNew = DetectionHx(pUnit);
+  // a game of cells makes the circle walk's searches ahead on the threads (cells.h)
+  PlayerSet qNew;
+  if (!CellsDetectTake(pUnit, &qNew)) {
+    qNew = DetectionHx(pUnit);
+  } else if (g_bCellsCheck) {
+    const PlayerSet qNow = DetectionHx(pUnit);
+    CellsCheckAhead("detection", pUnit, qNow == qNew);
+    qNew = qNow;
+  }
   PlayerSet qOld = UnitDetection(pUnit);
   if (qOld == qNew)
     return;
@@ -2333,22 +2476,22 @@ BOOL __fastcall ai_test_best_paralyze_target(CUnit *pCandidate, CUnit *pSource)
   return FALSE;
 }
 
-// sub_431B70's filter: files each visible, targetable enemy in range into the
-// bucket CUnit::sub_4319D0 scores it, up to 16 per bucket. Always FALSE.
-BOOL __fastcall sub_432280(CUnit *pCandidate, CUnit *pSource)
+// Hyperion: sub_432280's tests and score, which change nothing: the bucket it files
+// pCandidate into, or -1.
+static int SurveyBucket(CUnit *pCandidate, CUnit *pSource)
 {
   if (pCandidate == pSource)
-    return FALSE;
+    return -1;
   if (!SpriteSeenBy(pCandidate->pSprite, pSource->bPlayer))  // Hyperion: and slots past 7
-    return FALSE;
+    return -1;
   if (!pSource->CanTarget(pCandidate, 1))
-    return FALSE;
+    return -1;
   if (!pSource->IsEnemyUnit(pCandidate))
-    return FALSE;
+    return -1;
   if (dword_665D20 && pSource->IsWithinTargetRange(dword_665D20, pCandidate))
-    return FALSE;
+    return -1;
   if (!pSource->IsWithinTargetRange(dword_665D1C, pCandidate))
-    return FALSE;
+    return -1;
 
   CUnit *pSub = pSource->subunit;
   CUnit *pAttacker = pSource->IsTurret(pSub) ? pSub : pSource;
@@ -2361,10 +2504,19 @@ BOOL __fastcall sub_432280(CUnit *pCandidate, CUnit *pSource)
     upos_t x = pSpr->wPosX;
     if (!pAttacker->IsInAttackAngle(gubUnitWeaponGnd[wT],
                                     PosS(x), PosS(y)))
-      return FALSE;
+      return -1;
   }
-  if (!ai_target_unreachable(pSource, pCandidate)) {
-    int nBucket = pSource->sub_4319D0(pCandidate);
+  if (ai_target_unreachable(pSource, pCandidate))
+    return -1;
+  return pSource->sub_4319D0(pCandidate);
+}
+
+// sub_431B70's filter: files each visible, targetable enemy in range into the
+// bucket CUnit::sub_4319D0 scores it, up to 16 per bucket. Always FALSE.
+BOOL __fastcall sub_432280(CUnit *pCandidate, CUnit *pSource)
+{
+  const int nBucket = SurveyBucket(pCandidate, pSource);  // Hyperion: the tests and score
+  if (nBucket >= 0) {
     DWORD nCount = sgnTargets[nBucket];
     if (nCount < 16) {
       dword_665B70[nBucket][nCount] = pCandidate;
@@ -2816,6 +2968,9 @@ extern BYTE gubUnitUnmaskTbl[228] OC_UNALIGNED;
 // Surveys the area for attack targets and picks from the first non-empty bucket.
 CUnit *CUnit::FindAttackTarget()
 {
+  // Hyperion: a game of cells may have made this search ahead (cells.h)
+  CUnit *pAhead = NULL;
+  const bool bAhead = t_pCell == NULL && CellsSearchTake(this, &pAhead);
   memset(sgnTargets, 0, 6 * sizeof(DWORD));
   DWORD nRange = EnemyTrackingRange();
   if (dwFlags & 0x20)
@@ -2827,12 +2982,29 @@ CUnit *CUnit::FindAttackTarget()
   }
   dword_665D1C = nRange << 5;
   AISetMinRange();
-  find_first_unit_near(pSprite->wPosX, pSprite->wPosY, dword_665D1C + 0x40, sub_432280, this);
+  if (bAhead && (pAhead == NULL || (FinderIdx(pAhead, 0) >= 0 && pAhead->pSprite != NULL &&
+                                    IsEnemyUnit(pAhead) && SurveyBucket(pAhead, this) >= 0))) {
+    FinderSearchSkipped();
+    return pAhead;
+  }
+  SurveyTargets(PosU(pSprite->wPosX), PosU(pSprite->wPosY), dword_665D1C + 0x40, this);  // Hyperion: the enemies alone
   for (unsigned i = 0; i < 6; ++i) {
     if (sgnTargets[i] != 0)
       return AIPickBestTarget(this, i);
   }
   return NULL;
+}
+
+// Hyperion: a search ahead is made for a unit that can look (its tracking range) and whose
+// tests write nothing: a Lurker's leaves the angle of the last unit it tried in its facing
+// (IsInAttackAngle). A turret is not in the finder; any other unit must be.
+bool CUnit::SearchesAhead() const
+{
+  if (pSprite == NULL || bOrderId == 0 || wType == 0x67)
+    return false;
+  if (!(gulUnitTypeFlags[wType] & 0x10) && FinderIdx(this, 0) < 0)
+    return false;
+  return const_cast<CUnit *>(this)->EnemyTrackingRange() != 0;
 }
 
 // Finds the neutral addon on this building's addon cell: a search over the

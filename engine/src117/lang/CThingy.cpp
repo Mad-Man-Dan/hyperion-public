@@ -21,6 +21,7 @@
 #include "usel.h"      // usel_type_unselectable(WORD)
 #include "point16.h"   // point16_t -- gUnitPlaceboxSize / sub_418000's by-value argument
 #include "saveload.h"  // pfread / decompress
+#include "../h/hxrules.h"  // Hyperion: HxSpriteSightKept
 #include "Storm.h"     // SMemAlloc / SMemFree
 #include <string.h>    // memset
 #include <stddef.h>    // offsetof
@@ -287,12 +288,17 @@ BOOL CThingy::UpdateVisibility() {
   BYTE bOld = pSprite->bVisibilityFlags;
   BYTE bNew = (BYTE) ~(BYTE)gpSquareMap[(pSprite->wPosY / 32) * gwMapWidth +
                                         (PosS(pSprite->wPosX) / 32)];
-  if (g_hxPlayers)  // Hyperion: the slots past 7
-    VisionHxSpriteSet(pSprite, VisionHxRect(PosS(pSprite->wPosX) / 32, pSprite->wPosY / 32, 1, 1, false));
+  PlayerSet qHigh;
+  if (g_hxPlayers) {  // Hyperion: the slots past 7
+    qHigh = VisionHxRect(PosS(pSprite->wPosX) / 32, pSprite->wPosY / 32, 1, 1, false);
+    VisionHxSpriteSet(pSprite, qHigh);
+  }
   if (bOld == bNew)
     return FALSE;
   bOld &= (BYTE)gdwLocalMask;
   pSprite->SetMask(bNew);
+  if (g_hxPlayers && bNew == 0 && HxSpriteSightKept())  // Hyperion: SetMask(0) emptied it with the byte
+    VisionHxSpriteSet(pSprite, qHigh);
   if (bOld != 0) {
     if (!(this->pSprite->bVisibilityFlags & (BYTE)gdwLocalMask))
       return TRUE;
@@ -598,14 +604,18 @@ BOOL CThingy::sub_417C10() {
     bNew = 0xFF;
   else
     bNew = (BYTE)sub_418D00(nX, nY, nW, nH);
-  if (g_hxPlayers)  // Hyperion: the slots past 7
-    VisionHxSpriteSet(this->pSprite, bNew == 0xFF && gPlayback != 0 && sgbShowAll_g != 0
-                                         ? PlayerSet::All() : VisionHxRect(nX, nY, nW, nH, true));
+  PlayerSet qHigh;
+  if (g_hxPlayers) {  // Hyperion: the slots past 7
+    qHigh = bNew == 0xFF && gPlayback != 0 && sgbShowAll_g != 0 ? PlayerSet::All() : VisionHxRect(nX, nY, nW, nH, true);
+    VisionHxSpriteSet(this->pSprite, qHigh);
+  }
   BYTE bOld = this->pSprite->bVisibilityFlags;
   if (bOld == bNew)
     return FALSE;
   bOld &= (BYTE)gdwLocalMask;
   this->pSprite->SetMask(bNew);
+  if (g_hxPlayers && bNew == 0 && HxSpriteSightKept())  // Hyperion: SetMask(0) emptied it with the byte
+    VisionHxSpriteSet(this->pSprite, qHigh);
   if (bOld != 0) {
     if (!(this->pSprite->bVisibilityFlags & (BYTE)gdwLocalMask))
       return TRUE;
@@ -640,6 +650,10 @@ BOOL CThingy::CalcVisibility(int nWidth, int nHeight) {
     return FALSE;
   bOld &= (BYTE)gdwLocalMask;
   pSprite->SetMask(bNew);
+  // Hyperion: SetMask(0) empties the slots past 7 with the byte. A sprite the first eight
+  // slots have just lost sight of, as many do at the sight's refresh, keeps what the others see.
+  if (g_hxPlayers && bNew == 0 && HxSpriteSightKept())
+    VisionHxSpriteSet(pSprite, qHigh);
   if (bOld != 0) {
     if (!(this->pSprite->bVisibilityFlags & (BYTE)gdwLocalMask))
       return TRUE;

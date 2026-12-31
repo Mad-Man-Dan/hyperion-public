@@ -84,6 +84,8 @@ struct Match {
   int nPic = 0;
   int nKey = 2 | 1 << 16, nSpeed = 6;  // the game type's template key, and 1.17's speed 0 to 6
   bool bHyperion = false;  // it plays by Hyperion's rules, the host's choice (hxrules.h)
+  int nMovement = 0;       // its pathing (1) and formations (2), the host's (SkirmishGame)
+  bool bExpansion = true;  // Brood War's units and maps rather than StarCraft's, the host's
   MutatorSet mut;          // and its mutators, the host's (port_mutators.h)
   // and the game mode it is played in, the host's (port_mode.h): the mode's id, "" for none,
   // the settings off the mode's own defaults as JSON object text, and the run's seed, 0 for one

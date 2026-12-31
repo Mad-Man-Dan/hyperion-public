@@ -20,6 +20,7 @@
 #include <SDL3/SDL.h>
 #include "../tools/port_bench.h"
 #include "../loop/port_clock.h"  // PortClockShown
+#include "../loop/port_tick.h"   // PortTickCount
 #include "../tools/port_debugview.h"  // PortDebugViewShown
 #include "port_overlay.h"  // PortOverlayFrameShown, PortOverlayHas, PortOverlayOutside
 #include "../platform/port_paths.h"  // PortLogFile, PortCommandOptions, PortDataFolder
@@ -34,6 +35,12 @@
 #include "../lan/port_instance.h"  // PortInstanceRestart
 #include "../data/port_chatfilter.h"  // PortChatFilterSet
 #include "port_view.h"
+#include "port_camera.h"  // PortCameraShown
+#include "port_motion.h"  // PortMotionMoving
+#include "../gameplay/port_cutscene.h"  // PortCutsceneRunning
+#include "../gameplay/port_pad.h"  // PortPadBusy
+#include "../front/port_gamemenu.h"  // PortGameMenuUp
+#include "../front/port_intro.h"     // PortIntroArmed
 #include "img.h"  // img_invalid
 #include "../platform/port_log.h"  // PortLogger
 #include "../platform/port_winmsg.h"
@@ -99,6 +106,7 @@ static bool g_hidden;
 static bool g_remoteInput;  // a streamed seat's: the mouse in game pixels (PortPresentRemoteInput)
 static bool g_background;
 static bool g_testMouse;      // HYPERION_TEST_MOUSE: a test's posted mouse is taken
+static bool g_testActive;     // HYPERION_TEST_ACTIVE: a background window is the game's active one
 static bool g_fullscreen;
 static int g_kind = PORT_DISPLAY_BORDERLESS;  // the full screen kind while g_fullscreen
 static bool g_frameDirty;
@@ -129,6 +137,7 @@ static int g_nArrowRaises;
 // What the system shows over the window in a game, NULL for nothing: the arrow, or with Settings'
 // "Hardware cursor" the game's own cursor (port_hwcursor.cpp), which one display count serves.
 static SDL_Cursor *g_pSystemShown;
+static bool g_pointerHidden;  // PortPointerHide
 
 static void PresentSystemCursor(SDL_Cursor *pCursor)
 {
@@ -137,7 +146,8 @@ static void PresentSystemCursor(SDL_Cursor *pCursor)
   if (pCursor != NULL) {
     SDL_SetCursor(pCursor);
     if (g_pSystemShown == NULL) {
-      SDL_ShowCursor();
+      if (!g_pointerHidden)
+        SDL_ShowCursor();
       while (g_nArrowRaises < 32 && ShowCursor(TRUE) < 0)
         ++g_nArrowRaises;
       ++g_nArrowRaises;
@@ -193,9 +203,9 @@ static void PresentSetWindowed(void)
 {
   SDL_Rect usable;
   RECT frame = {0, 0, 0, 0};
-  const int nWidth = PortViewGameWidth();
-  const int nHeight = g_portView.nHeight;
+  int nWidth, nHeight;
   int nScale;
+  PortViewGameSize(&nWidth, &nHeight);
 
   SDL_SetWindowFullscreen(g_window, false);
   SDL_SetWindowBordered(g_window, true);
@@ -679,7 +689,7 @@ static void PresentApplyCage(void);
 // The texture, the logical presentation and a background window take the view's
 // size (port_view.cpp) when it differs from theirs: at start-up, and when the
 // view changes between frames.
-// A background window's size in a game: the frame's, or HYPERION_GAME_SIZE=WxH's for a check of
+// A background or hidden window's size in a game: the frame's, or HYPERION_GAME_SIZE=WxH's for a check of
 // what is drawn round the game (a benchmark run's overlay, port_benchview.cpp).
 static void PresentTestGameSize(int *pnW, int *pnH)
 {
@@ -687,7 +697,7 @@ static void PresentTestGameSize(int *pnW, int *pnH)
   *pnH = g_portView.nHeight;
   const char *pszSize = SDL_getenv("HYPERION_GAME_SIZE");
   int nW = 0, nH = 0;
-  if (g_background && pszSize != NULL && SDL_sscanf(pszSize, "%dx%d", &nW, &nH) == 2 && nW > 0 && nH > 0) {
+  if (pszSize != NULL && SDL_sscanf(pszSize, "%dx%d", &nW, &nH) == 2 && nW > 0 && nH > 0) {
     *pnW = nW;
     *pnH = nH;
   }
@@ -975,8 +985,10 @@ void PortPresentInit(void *pWnd)
   g_hWnd = static_cast<HWND>(pWnd);
   g_hidden = pszMode != NULL && SDL_strcasecmp(pszMode, "hidden") == 0;
   g_background = pszMode != NULL && SDL_strcasecmp(pszMode, "background") == 0;
-  g_testMouse = g_background && SDL_getenv("HYPERION_TEST_MOUSE") != NULL &&
+  g_testMouse = (g_background || g_hidden) && SDL_getenv("HYPERION_TEST_MOUSE") != NULL &&
                 SDL_strcmp(SDL_getenv("HYPERION_TEST_MOUSE"), "1") == 0;
+  g_testActive = g_background && SDL_getenv("HYPERION_TEST_ACTIVE") != NULL &&
+                 SDL_strcmp(SDL_getenv("HYPERION_TEST_ACTIVE"), "1") == 0;
   SDL_SetHint(SDL_HINT_MOUSE_AUTO_CAPTURE, "0");
   // SDL minimizes an exclusive full screen when it loses focus, so a click on another monitor
   // hid the game; it stays up, as the borderless one does
@@ -1411,6 +1423,7 @@ void PortPresentPerfFlush(bool bKeep)
 // the camera's glide and eases, moves at the frame rate.
 static int g_nFrameRate = -1;
 static Uint64 g_frameDueAt;
+static Uint64 g_againDueAt;  // PortPresentAgain's own beat, where the frame rate has no limit
 // PortPresentHold: a frame asked for now waits for the next one due
 static bool g_presentHeld;
 // PortPresentFrontKeep: no game's frame shown before this tick, while the front end's last stays up
@@ -1498,6 +1511,55 @@ bool PortFrameDue(void)
   // frame late by more than a period starts the beat again
   g_frameDueAt = g_frameDueAt != 0 && nNow - g_frameDueAt < nPeriod ? g_frameDueAt + nPeriod : nNow + nPeriod;
   return true;
+}
+
+static bool g_bStillStep = true;  // the game has stepped since the last frame drawn
+static Uint64 g_nStillDrawn;
+
+void PortFrameDrawn(void)
+{
+  g_bStillStep = false;
+  g_nStillDrawn = SDL_GetTicks();
+}
+
+bool PortFrameStill(bool bStep, bool bPointer)
+{
+#ifdef SDL_PLATFORM_ANDROID
+  static bool s_bOn = true;
+#else
+  static bool s_bOn = false;
+#endif
+  static bool s_bRead;
+  if (!s_bRead) {
+    s_bRead = true;
+    const char *psz = SDL_getenv("HYPERION_STILL");
+    if (psz != NULL && psz[0] != '\0')
+      s_bOn = psz[0] == '1';
+  }
+  g_bStillStep = g_bStillStep || bStep;
+  if (!s_bOn || !PortClockRestOn())
+    return false;
+  // what moves between the steps; for a moment after it stops too, as things ease to their ends
+  static double s_dX, s_dY, s_dZoom;
+  static Uint64 s_nMoved;
+  double dX = 0.0, dY = 0.0;
+  PortViewCameraMiddle(&dX, &dY);
+  const double dZoom = PortCameraShown();
+  const Uint64 nNow = SDL_GetTicks();
+  if (bPointer || dX != s_dX || dY != s_dY || dZoom != s_dZoom || PortPadBusy() || PortMotionMoving() ||
+      PortIntroArmed() || PortCutsceneRunning() || PortGameMenuUp())
+    s_nMoved = nNow;
+  s_dX = dX;
+  s_dY = dY;
+  s_dZoom = dZoom;
+  return !g_bStillStep && nNow - s_nMoved > 250 && nNow - g_nStillDrawn < 100;
+}
+
+void PortFrameDueRestart(void)
+{
+  const double dHz = PortFrameRate() != 0 ? FrameRateHz() : 0.0;
+  if (dHz != 0.0)
+    g_frameDueAt = SDL_GetPerformanceCounter() + static_cast<Uint64>(SDL_GetPerformanceFrequency() / dHz);
 }
 
 double PortFrameDueIn(void)
@@ -1646,7 +1708,8 @@ void PortPresentFrame(void)
     LanWatchFollowPump();
   // a browser player's seat on the host: its window is the player's game, active for them (1.17
   // scrolls and cycles colours only in the active window), and the frame as shown goes to them
-  if (g_remoteInput)
+  // and a test's background window that asks for it (HYPERION_TEST_ACTIVE), so a test scrolls it
+  if (g_remoteInput || g_testActive)
     sgbWindowActive_g = 1;
   if (g_palette != NULL && LanStreamWants())
     LanStreamFrame(PresentShown(), g_portView.nWidth, g_portView.nHeight, g_portView.nWidth,
@@ -1662,6 +1725,7 @@ void PortPresentFrame(void)
     if (SDL_GetTicks() < g_frontKeepUntil)
       return;
     g_frontKeepUntil = 0;
+    PresentApplyCage();
   }
   // A snapshot asked for is taken of a frame drawn for it, paused or not.
   const bool bSnap = g_gpu && PortGpuSnapPending();
@@ -1757,6 +1821,8 @@ void PortPresentFrame(void)
       g_frameDirty = true;
     else
       PortClockShown();  // Debug Tools' game clock counts the frames that reached the window
+    // a frame shown again comes a refresh after this one at the soonest
+    g_againDueAt = SDL_GetPerformanceCounter() + static_cast<Uint64>(SDL_GetPerformanceFrequency() / DisplayHz());
     logged.dPresentMs = PresentMs(nPresentFrom);
     g_dPerfPresentMs += logged.dPresentMs;
     g_paletteChanged = false;
@@ -1781,6 +1847,69 @@ void PortPresentFrame(void)
     logged.dPassMs = PortSceneLastPassMs();
     PortFrameLogShown(logged);
   }
+}
+
+bool PortPresentAgainCan(void)
+{
+  return g_gpu && !g_hidden && g_window != NULL;
+}
+
+// Whether a frame shown again would be seen now: not behind the front end's screens, nor while
+// the loop holds the present.
+static bool PresentAgainShows(void)
+{
+  return PortPresentAgainCan() && !g_frontUp && !g_presentHeld && g_frontKeepUntil == 0 && PortFrameRate() != 0;
+}
+
+// A frame shown again is the last picture with the cursor and the scroll moved: past the
+// display's rate it shows nothing a frame before it did not. Where the frame rate has no
+// limit, then, the frames shown again keep the display's beat by a due time of their own,
+// and leave the processor and the card to the game's frame that is running. A frame of the
+// game shown starts the beat again (PortPresentFrame).
+static bool AgainOwnBeat(void)
+{
+  return PortFrameRate() != 0 && FrameRateHz() == 0.0;
+}
+
+static bool AgainDue(void)
+{
+  if (!AgainOwnBeat())
+    return PortFrameDue();
+  const Uint64 nNow = SDL_GetPerformanceCounter();
+  if (g_againDueAt != 0 && nNow < g_againDueAt)
+    return false;
+  g_againDueAt = nNow + static_cast<Uint64>(SDL_GetPerformanceFrequency() / DisplayHz());
+  return true;
+}
+
+double PortPresentAgainDueIn(void)
+{
+  if (!PresentAgainShows())
+    return 0.004;
+  if (AgainOwnBeat()) {
+    const Uint64 nNow = SDL_GetPerformanceCounter();
+    return g_againDueAt > nNow
+               ? static_cast<double>(g_againDueAt - nNow) / static_cast<double>(SDL_GetPerformanceFrequency())
+               : 0.0;
+  }
+  return PortFrameDueIn();
+}
+
+void PortPresentAgain(void)
+{
+  WinMsgPumpOnly();
+  PortViewTickScrollStep();  // the scroll's step, when one is due
+  if (!PresentAgainShows() || !AgainDue())
+    return;
+  const Uint64 nFrom = SDL_GetPerformanceCounter();
+  if (!PortGpuFrameAgain())
+    return;
+  PortTickCount(PORT_TICK_AGAIN);
+  ++g_nPerfFrames;
+  const double dMs = PresentMs(nFrom);
+  g_dPerfPresentMs += dMs;
+  if (PortFrameLogOn())
+    PortFrameLogAgain(dMs);
 }
 
 // The front end (port_front.cpp) presents itself; see port_present.h.
@@ -1812,7 +1941,8 @@ void PortPresentFrontBegin(int *pnWidth, int *pnHeight, float *pfRefresh)
   }
   if (!g_hidden && !g_background) {
     // the game draws its own cursor into its frame; the front end has the system's
-    SDL_ShowCursor();
+    if (!g_pointerHidden)
+      SDL_ShowCursor();
     if (ShowCursor(TRUE) > 0)
       ShowCursor(FALSE);
   }
@@ -1874,14 +2004,26 @@ void PortToggleFullscreen(void)
   PortPresentFrame();
 }
 
-int PortDisplayViewWidth(void)
+void PortDisplayShape(int *pnWidth, int *pnHeight)
 {
+  *pnWidth = *pnHeight = 0;
+  if (g_window == NULL)
+    return;
+#if defined(__ANDROID__)
+  // the part of the screen the app has, which is all of it unless the player shares it
+  SDL_GetWindowSizeInPixels(g_window, pnWidth, pnHeight);
+#else
+  // a test's window stands for the screen it checks
+  if ((g_hidden || g_background) && SDL_getenv("HYPERION_GAME_SIZE") != NULL) {
+    PresentTestGameSize(pnWidth, pnHeight);
+    return;
+  }
   SDL_Rect bounds;
-
-  if (g_window == NULL || !SDL_GetDisplayBounds(SDL_GetDisplayForWindow(g_window), &bounds) ||
-      bounds.h <= 0)
-    return 0;
-  return bounds.w * g_portView.nHeight / bounds.h;
+  if (SDL_GetDisplayBounds(SDL_GetDisplayForWindow(g_window), &bounds)) {
+    *pnWidth = bounds.w;
+    *pnHeight = bounds.h;
+  }
+#endif
 }
 
 // The window's own picture saved for a screenshot: the frame is drawn again for a shot of it,
@@ -2099,6 +2241,21 @@ LONG PortMouseToGame(LONG lParam)
   return MAKELONG(g_nPointerX, g_nPointerY);
 }
 
+unsigned int PortCursorLive(int *pnX, int *pnY)
+{
+  int nX, nY;
+  UINT_PTR wParam;
+  const unsigned int nSerial = WinMsgMouseLast(&nX, &nY, &wParam);
+  // as the message will be taken when it is dispatched: not at all in a window that ignores
+  // the mouse, and held where it was off the game's picture
+  const bool bTest = (wParam & PORT_TEST_MOUSE) != 0 && (g_testMouse || g_remoteInput);
+  if (nSerial == 0 || ((g_hidden || g_background) && !bTest) ||
+      PresentOffGame(static_cast<float>(nX), static_cast<float>(nY)))
+    return 0;
+  PresentClientToGame(static_cast<float>(nX), static_cast<float>(nY), pnX, pnY);
+  return nSerial;
+}
+
 void PortCursorGet(int *pnX, int *pnY)
 {
   POINT pt;
@@ -2170,7 +2327,10 @@ static void PresentApplyCage(void)
     return;
   }
 #endif
-  if (!g_caged || g_frontUp || g_cursorFree || g_hWnd == NULL || GetForegroundWindow() != g_hWnd) {
+  // Between two of the front end's screens too: the game's picture is 4:3 there, and its cage
+  // would push a pointer over the front end's bar to the picture's edge.
+  if (!g_caged || g_frontUp || g_frontKeepUntil != 0 || g_cursorFree || g_hWnd == NULL ||
+      GetForegroundWindow() != g_hWnd) {
     ClipCursor(NULL);
     return;
   }
@@ -2243,6 +2403,19 @@ void PortCursorOffGame(LONG lParam)
     PresentArrow(bOff);
 }
 
+void PortPointerHide(bool bHide)
+{
+  if (bHide == g_pointerHidden)
+    return;
+  g_pointerHidden = bHide;
+  if (g_hidden || g_background || (!g_frontUp && g_pSystemShown == NULL))
+    return;
+  if (bHide)
+    SDL_HideCursor();
+  else
+    SDL_ShowCursor();
+}
+
 void PortCursorRecheck(void)
 {
   POINT pt;
@@ -2286,6 +2459,64 @@ void PortDragScrollSet(bool bOn, float fSpeed)
   g_dragScroll = bOn;
   g_fDragSpeed = fSpeed;
 }
+
+// ---------------------------------------------------------------------------
+// The pointer for a controller (port_pad.cpp), in the window's client pixels.
+
+bool PortPointerPlayers(void) { return !g_hidden && !g_background; }
+
+bool PortPointerGet(float *pfX, float *pfY, float *pfW, float *pfH)
+{
+  int nW = 0, nH = 0;
+  if (g_hWnd == NULL)
+    return false;
+  PortPresentClientSize(&nW, &nH);
+  if (nW <= 0 || nH <= 0)
+    return false;
+  *pfW = static_cast<float>(nW);
+  *pfH = static_cast<float>(nH);
+  if (!PortPointerPlayers()) {
+    int nX, nY;
+    UINT_PTR wParam;
+    if (!g_testMouse)
+      return false;
+    if (WinMsgMouseLast(&nX, &nY, &wParam) == 0) {
+      nX = nW / 2;
+      nY = nH / 2;
+    }
+    *pfX = static_cast<float>(nX);
+    *pfY = static_cast<float>(nY);
+    return true;
+  }
+  POINT pt;
+  if (GetForegroundWindow() != g_hWnd || !GetCursorPos(&pt))
+    return false;
+  ScreenToClient(g_hWnd, &pt);
+  *pfX = static_cast<float>(pt.x);
+  *pfY = static_cast<float>(pt.y);
+  return true;
+}
+
+void PortPointerPut(float fX, float fY)
+{
+  POINT pt;
+  pt.x = static_cast<LONG>(SDL_floorf(fX));
+  pt.y = static_cast<LONG>(SDL_floorf(fY));
+  if (!PortPointerPlayers()) {
+    WinMsgRemoteMouse(WM_MOUSEMOVE, pt.x, pt.y);
+    return;
+  }
+  g_sensAt = false;  // no mouse moved it: not Mouse sensitivity's to scale
+  ClientToScreen(g_hWnd, &pt);
+  SetCursorPos(pt.x, pt.y);
+}
+
+static void PresentGameScale(float *pfX, float *pfY);
+void PortPointerScale(float *pfX, float *pfY) { PresentGameScale(pfX, pfY); }
+
+void PortPointerToGame(float fX, float fY, int *pnX, int *pnY) { PresentClientToGame(fX, fY, pnX, pnY); }
+
+void PortPointerFromGame(float fX, float fY, float *pfX, float *pfY) { PresentGameToClient(fX, fY, pfX, pfY); }
 
 // From half Windows' speed at Slow to twice it at Fast, the same at the middle.
 void PortMouseSensitivitySet(bool bOn, float fSpeed)
@@ -2367,6 +2598,12 @@ static void PresentGameScale(float *pfX, float *pfY)
 // one and a half times it, a plain grab at 0.64; the movement is taken in the screen's
 // pixels and the parts of a game pixel carried to the next step, so a slow drag is smooth.
 // Never in a background or hidden window, whose runs the real mouse must not reach.
+bool PortDragScrollHeld(void)
+{
+  return g_dragScroll && !g_hidden && !g_background && !g_frontUp && g_hWnd != NULL &&
+         GetForegroundWindow() == g_hWnd && (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
+}
+
 bool PortDragScroll(int *pnX, int *pnY)
 {
   static bool s_bHeld;

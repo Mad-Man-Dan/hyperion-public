@@ -40,6 +40,9 @@
 #include "../port/data/port_moddata.h"  // Hyperion: ModRaceAiClassic
 #include "../port/gameplay/port_ai.h"    // Hyperion: AiModeKeeps: a unit classic's AI leaves alone
 #include "../h/typelimits.h"  // Hyperion: UnitTypeValid
+#include "../port/loop/port_workers.h"  // Hyperion: PortWorkersFor -- tai_captain_recompute_threats
+#include <stdio.h>   // Hyperion: HYPERION_THREATS_CHECK's log
+#include <stdlib.h>  // getenv
 
 // The globals this TU reaches, dual-spelled, one `#ifndef` per name: the plain
 // `extern` arm alone would make the --dll-mode check vacuous, and the literal
@@ -1366,17 +1369,34 @@ void TAI_Captain_aiscript_value_area(int nNation, int nX, int nY)
 // prove the store does not alias the sprite reads. Caching the two coordinates
 // in locals ahead of the second sweep would move two payload-form bytes and is
 // not taken; the natural form is kept.
+// Hyperion: one sweep, find_first_unit_near with tai_attack_helpless_cb. The search leaves out
+// the units the callback passes over, with nothing done, by their owner and their flags, which
+// no call it makes changes: those that are no enemy of pUnit, and those on the ground in the
+// far sweep or when pUnit has flag 0x8000, which the callback reads of it for each of them.
+static void CallAttackersSweep(CUnit *pUnit, int nRadius)
+{
+  const int x = PosU(pUnit->pSprite->wPosX), y = PosU(pUnit->pSprite->wPosY);
+  mrect_t rc;
+  rc.left = PosS(x - nRadius);
+  rc.top = PosS(y - nRadius);
+  rc.right = PosS(x + nRadius);
+  rc.bottom = PosS(y + nRadius);
+  g_pFindFoesOf = pUnit;
+  g_dwFindFlags = dword_6B1A9C != 0 || (pUnit->dwFlags & 0x8000) != 0 ? 0x04 : 0;
+  CUnit **ppList = get_units_in_rect(&rc);
+  g_pFindFoesOf = NULL;
+  g_dwFindFlags = 0;
+  for (CUnit **pp = ppList; *pp != NULL; ++pp)
+    tai_attack_helpless_cb(*pp, pUnit);
+  finish_unit_iteration(ppList);
+}
+
 void tai_call_attackers_on_unit(CUnit *pUnit)
 {
   dword_6B1A9C = 0;
-  find_first_unit_near(pUnit->pSprite->wPosX, pUnit->pSprite->wPosY, 0x280,
-             tai_attack_helpless_cb, pUnit);
-  {
-    // __restrict: the payload's literal flag must not pin the sprite reads.
-    CSprite *__restrict pSprite = pUnit->pSprite;
-    dword_6B1A9C = 1;
-    find_first_unit_near(pSprite->wPosX, pSprite->wPosY, 0x500, tai_attack_helpless_cb, pUnit);
-  }
+  CallAttackersSweep(pUnit, 0x280);
+  dword_6B1A9C = 1;
+  CallAttackersSweep(pUnit, 0x500);
 }
 
 // tai_call_attackers_if_disabled, oracle 0x4AF270 (78 B)
@@ -1407,8 +1427,7 @@ void tai_call_attackers_if_disabled(CUnit *__restrict pUnit)
       (pUnit->dwFlags & 0x8000) == 0)
     return;
 
-  find_first_unit_near(pUnit->pSprite->wPosX, pUnit->pSprite->wPosY, 0x280,
-             tai_attack_helpless_cb, pUnit);
+  CallAttackersSweep(pUnit, 0x280);
 }
 
 // tai_call_attackers_when_hit, oracle 0x4AF2C0 (55 B)
@@ -3098,6 +3117,56 @@ void tai_soldier_unload_into_neighbor(CUnit *pUnit)
 // air into +0x1A and ground into +0x18. The chained clear gives the in-loop
 // zero register; the row is indexed in the loop and hoisted only because
 // sgCaptain is static.
+// Hyperion: a unit of the walk below that counts, as a nation's sums take it.
+namespace {
+struct threat_unit_t {
+  WORD wStrength, wRegion;
+  BYTE bPlayer;  // its owner
+  BYTE bSide;    // the player IsEnemyUnit asks the alliances of: neutral's is its sprite's maker
+  BYTE bAir;
+};
+std::vector<threat_unit_t> g_threatUnits;
+
+// HYPERION_THREATS_CHECK=1: classic's walk, every unit for every nation, into sums of its own,
+// compared with the tables.
+void ThreatsCheck(unsigned nAreas)
+{
+  static unsigned long s_nChecked, s_nDiffer;
+  const unsigned nSlots = PlayerLobbySlots();
+  std::vector<WORD> sums(static_cast<size_t>(nSlots) * nAreas * 2, 0);
+  for (CUnit *pUnit = CUnit::GetUsedList(); pUnit != NULL; pUnit = pUnit->pNext) {
+    if (pUnit->IsDeadOrDying())
+      continue;
+    const unsigned nA = *reinterpret_cast<WORD *>(&pUnit->_unmapped_138[0x00]);
+    const unsigned nB = *reinterpret_cast<WORD *>(&pUnit->_unmapped_138[0x02]);
+    const unsigned nStrength = nA > nB ? nA : nB;
+    if (nStrength == 0)
+      continue;
+    const unsigned nRegion = GetRegion_CUnit(pUnit);
+    for (unsigned p = 0; p < nSlots; p++) {
+      if (gPlayerData[p].nType != 1 || pUnit->bPlayer == p || !IsEnemyUnit(p, pUnit))
+        continue;
+      WORD &w = sums[(static_cast<size_t>(p) * nAreas + nRegion) * 2 + ((pUnit->dwFlags & 0x04) != 0 ? 0 : 1)];
+      w = static_cast<WORD>(w + nStrength);
+    }
+  }
+  bool bSame = true;
+  for (unsigned p = 0; p < nSlots && bSame; p++)
+    for (unsigned i = 1; i < nAreas && bSame; i++)
+      bSame = sgCaptain[p][i].wUnknown18 == sums[(static_cast<size_t>(p) * nAreas + i) * 2] &&
+              sgCaptain[p][i].wUnknown1A == sums[(static_cast<size_t>(p) * nAreas + i) * 2 + 1];
+  ++s_nChecked;
+  if (!bSame)
+    ++s_nDiffer;
+  if (!bSame || (s_nChecked & 0x07) == 1)
+    if (FILE *f = fopen("hyperion_threats_check.log", "a")) {
+      fprintf(f, "%lu recounts checked (the last of %u units that count), %lu differ\n", s_nChecked,
+              static_cast<unsigned>(g_threatUnits.size()), s_nDiffer);
+      fclose(f);
+    }
+}
+}  // namespace
+
 void tai_captain_recompute_threats(int nArg0)
 {
   CUnit *pUnit;
@@ -3115,10 +3184,14 @@ void tai_captain_recompute_threats(int nArg0)
       sgCaptain[n][i].wUnknown18 = sgCaptain[n][i].wUnknown1A = 0;
   }
 
+  // Hyperion: classic walks the units and, for each, the nations. Here the units that count
+  // are listed once in the walk's order, and each nation takes its sums from the list, a
+  // nation a thread: its sums are of the same units in the same order, and no nation writes
+  // another's table. With 70,000 units and 64 computers the walk was 25 ms of one frame in
+  // every 60.
+  g_threatUnits.clear();
   for (pUnit = CUnit::GetUsedList(); pUnit != NULL; pUnit = pUnit->pNext) {
     unsigned nStrength;
-    unsigned nRegion;
-    unsigned p;
 
     if (pUnit->IsDeadOrDying())
       continue;
@@ -3131,22 +3204,37 @@ void tai_captain_recompute_threats(int nArg0)
     if (nStrength == 0)
       continue;
 
-    nRegion = GetRegion_CUnit(pUnit);
-    for (p = 0; p < PlayerLobbySlots(); p++) {  // Hyperion
-      if (gPlayerData[p].nType != 1)
-        continue;
-      if (pUnit->bPlayer == p)
-        continue;
-      if (!IsEnemyUnit(p, pUnit))
-        continue;
-      if ((pUnit->dwFlags & 0x04) != 0)
-        sgCaptain[p][nRegion].wUnknown18 =
-            static_cast<WORD>(sgCaptain[p][nRegion].wUnknown18 + nStrength);
-      else
-        sgCaptain[p][nRegion].wUnknown1A =
-            static_cast<WORD>(sgCaptain[p][nRegion].wUnknown1A + nStrength);
-    }
+    threat_unit_t u;
+    u.wStrength = static_cast<WORD>(nStrength);
+    u.wRegion = GetRegion_CUnit(pUnit);
+    u.bPlayer = pUnit->bPlayer;
+    u.bSide = u.bPlayer == 11 ? pUnit->pSprite->bCreator : u.bPlayer;  // IsEnemyUnit's
+    u.bAir = (pUnit->dwFlags & 0x04) != 0;
+    g_threatUnits.push_back(u);
   }
+  const auto nation = [](int p) {
+    if (gPlayerData[p].nType != 1)
+      return;
+    TAI_Captain *const pTable = sgCaptain[p];
+    for (const threat_unit_t &u : g_threatUnits) {
+      if (u.bPlayer == p || sgbAlliances_g[p][u.bSide] != 0)
+        continue;
+      if (u.bAir)
+        pTable[u.wRegion].wUnknown18 = static_cast<WORD>(pTable[u.wRegion].wUnknown18 + u.wStrength);
+      else
+        pTable[u.wRegion].wUnknown1A = static_cast<WORD>(pTable[u.wRegion].wUnknown1A + u.wStrength);
+    }
+  };
+  const int nSlots = static_cast<int>(PlayerLobbySlots());
+  if (g_threatUnits.size() * nSlots < 100000 || PortWorkersCount() < 2) {
+    for (int p = 0; p < nSlots; p++)
+      nation(p);
+  } else {
+    PortWorkersFor(nSlots, nation);
+  }
+  static const bool s_bCheck = getenv("HYPERION_THREATS_CHECK") != NULL;
+  if (s_bCheck)
+    ThreatsCheck(nAreas);
 }
 
 // tai_captain_regions_connected, oracle 0x4AB330 (234 B).
@@ -3323,11 +3411,9 @@ BOOL tai_captain_find_two_dark_templar(int nPlayer, CUnit **ppFirst, CUnit **ppS
 // is defending. The neighbour test is indexed and its store goes through pStates, which
 // gives the oracle's reload of nBase for the store.
 #if !defined(OC_PAYLOAD) || defined(OC_WITH_HELD)
-void tai_captain_flood_reachable_regions(int nNation, int nRegion)
+// Classic's flood: sweeps over every region until a sweep changes nothing.
+static void FloodBySweeps(int nNation, int nRegion, BYTE *pStates)
 {
-  dword_6B68C0[nNation] = g_dwElapsedTime;
-  dword_6B68E0[nNation] = nRegion;
-  BYTE *pStates = sgRegions[nNation];  // Hyperion: a row a nation
   memset(pStates, 0, AI_AREAS_117);
   pStates[nRegion] = 1;
   const unsigned nAreas = NumAreas();
@@ -3353,6 +3439,64 @@ void tai_captain_flood_reachable_regions(int nNation, int nRegion)
       }
     }
   } while (bChanged);
+}
+
+// Hyperion: the same states from a queue. A region's first state depends only on its own
+// captain, and each region the sweeps would open (state 1, index 1 to the count) is opened
+// once here, so the order does not matter and the end is the sweeps'. The sweeps cost every
+// region a pass and a pass a step of the flood's depth, a twentieth of a game of 64 computers.
+static void FloodByQueue(int nNation, int nRegion, BYTE *pStates)
+{
+  memset(pStates, 0, AI_AREAS_117);
+  pStates[nRegion] = 1;
+  const unsigned nAreas = NumAreas();
+  WORD awOpen[AI_AREAS_117];
+  unsigned nHead = 0, nTail = 0;
+  if (nRegion >= 1 && static_cast<unsigned>(nRegion) < nAreas)
+    awOpen[nTail++] = static_cast<WORD>(nRegion);
+  while (nHead < nTail) {
+    const unsigned i = awOpen[nHead++];
+    pStates[i] = 2;
+    WORD *pPaths;
+    int nPaths = GetRegionPaths(i, &pPaths);
+    for (; nPaths != 0; nPaths--, pPaths++) {
+      const WORD wNext = *pPaths;
+      if (pStates[wNext] != 0)
+        continue;
+      const TAI_Captain *pCaptain = &sgCaptain[nNation][wNext];
+      if (pCaptain->pUnit1C != NULL || pCaptain->pUnit20 != NULL) {
+        pStates[wNext] = 2;
+      } else {
+        pStates[wNext] = 1;
+        if (wNext >= 1 && wNext < nAreas)
+          awOpen[nTail++] = wNext;
+      }
+    }
+  }
+}
+
+void tai_captain_flood_reachable_regions(int nNation, int nRegion)
+{
+  dword_6B68C0[nNation] = g_dwElapsedTime;
+  dword_6B68E0[nNation] = nRegion;
+  BYTE *pStates = sgRegions[nNation];  // Hyperion: a row a nation
+  FloodByQueue(nNation, nRegion, pStates);
+  // HYPERION_REACH_CHECK=1: classic's sweeps into states of their own, compared with the queue's.
+  static const bool s_bCheck = getenv("HYPERION_REACH_CHECK") != NULL;
+  if (s_bCheck) {
+    static unsigned long s_nChecked, s_nDiffer;
+    BYTE abSweeps[AI_AREAS_117];
+    FloodBySweeps(nNation, nRegion, abSweeps);
+    const bool bSame = memcmp(abSweeps, pStates, AI_AREAS_117) == 0;
+    ++s_nChecked;
+    if (!bSame)
+      ++s_nDiffer;
+    if (!bSame || (s_nChecked & 0xFFF) == 1)
+      if (FILE *f = fopen("hyperion_reach_check.log", "a")) {
+        fprintf(f, "%lu floods checked, %lu differ\n", s_nChecked, s_nDiffer);
+        fclose(f);
+      }
+  }
 }
 #endif  // OC_PAYLOAD  (tai_captain_flood_reachable_regions)
 
@@ -5327,7 +5471,11 @@ void tai_call_allies_on_attacker(CUnit *pUnit, CUnit *pAttacker, int bCaptainsOn
   rc.left = pUnit->pSprite->wPosX - nRadius;
   rc.right = pUnit->pSprite->wPosX + nRadius;
 
+  // Hyperion: the search keeps the player's own units alone, the loop's first test; it is set
+  // for this search only, as the calls below make searches of their own
+  g_nFindPlayer = pUnit->bPlayer;
   pp = get_units_in_rect(&rc);
+  g_nFindPlayer = -1;
   ppList = pp;
   const BOOL bNoDefense = !banker_all_defensebuild_empty(pUnit->bPlayer);
   const int nPlayer = pUnit->bPlayer;
@@ -5857,10 +6005,8 @@ void __fastcall tai_unit_was_attacked(CUnit *pUnit, CUnit *pAttacker, int a3, in
           sai_soldier_set_type(pCapB, 5);
       }
       if (!a4) {
-        pCapB->wUnknown18 =
-            tai_get_total_ground_threat_region(pUnit->bPlayer, pCapB->wRegion);
-        pCapB->wUnknown1A =
-            tai_get_total_air_threat_region(pUnit->bPlayer, pCapB->wRegion);
+        // Hyperion: the two sums from one search of the region
+        tai_get_total_threats_region(pUnit->bPlayer, pCapB->wRegion, &pCapB->wUnknown18, &pCapB->wUnknown1A);
         if (pCapB->wUnknown0E > pCapA->wUnknown0E)
           pCapA->wUnknown0E = pCapB->wUnknown0E;
         if (pCapB->wUnknown0C > pCapA->wUnknown0C)

@@ -32,6 +32,7 @@
 #include "../h/typelimits.h"         // Hyperion: UnitTypeMod
 #include "../port/data/port_moddata.h"    // Hyperion: ModCardButtons
 #include "../port/gameplay/port_ai.h"         // Hyperion: AiThinkFrames, AiModeKeeps
+#include "../h/hxseat.h"  // Hyperion: a command seat is not classic's AI
 
 // Every callee this TU reaches is declared in a header, none of them here:
 // tai_captain_init, TAI_Captain_RemoveUnit and tai_review_allied_strength in
@@ -233,7 +234,7 @@ void CUnit::DispatchAIPatrol()
 // re-reads this->dwUnion7C; the oracle loads [edi+7Ch] again after the call.
 void CUnit::DispatchNeutral()
 {
-  CUnit *pAttacker = reinterpret_cast<CUnit *>(this->dwUnion7C);
+  CUnit *pAttacker = reinterpret_cast<CUnit *>(this->dwUnion7C.v);
   CUnit *pUnit;
 
   if (pAttacker == NULL)
@@ -245,17 +246,17 @@ void CUnit::DispatchNeutral()
 
     gPlayerData[this->bPlayer].nType = 1;
     sgbAlliances_g[this->bPlayer]
-                  [reinterpret_cast<CUnit *>(this->dwUnion7C)->bPlayer] = 0;
-    sgbAlliances_g[reinterpret_cast<CUnit *>(this->dwUnion7C)->bPlayer]
+                  [reinterpret_cast<CUnit *>(this->dwUnion7C.v)->bPlayer] = 0;
+    sgbAlliances_g[reinterpret_cast<CUnit *>(this->dwUnion7C.v)->bPlayer]
                   [this->bPlayer] = 0;
-    if (this->CanTarget(reinterpret_cast<CUnit *>(this->dwUnion7C), 1)) {
+    if (this->CanTarget(reinterpret_cast<CUnit *>(this->dwUnion7C.v), 1)) {
       this->ClearTarget();
       this->SetOrder_CUnit(gubUnitOrderAttackUnit[this->wType],
-                           reinterpret_cast<CUnit *>(this->dwUnion7C));
+                           reinterpret_cast<CUnit *>(this->dwUnion7C.v));
       pSubunit = this->subunit;
       if (this->IsTurret(pSubunit))
         pSubunit->SetOrder_CUnit(gubUnitOrderAttackUnit[pSubunit->wType],
-                                 reinterpret_cast<CUnit *>(this->dwUnion7C));
+                                 reinterpret_cast<CUnit *>(this->dwUnion7C.v));
     } else {
       this->SetOrder(gubUnitOrderGuard[this->wType]);
     }
@@ -282,7 +283,7 @@ void CUnit::DispatchNeutral()
       pTurret = pUnit->subunit;
       if (pUnit->IsTurret(pTurret))
         pTurret->SetOrder_CUnit(gubUnitOrderAttackUnit[pTurret->wType],
-                                reinterpret_cast<CUnit *>(this->dwUnion7C));
+                                reinterpret_cast<CUnit *>(this->dwUnion7C.v));
       pUnit->AttachAiRecord();
     }
   }
@@ -435,7 +436,7 @@ void __fastcall register_unit_for_ai(CUnit *pUnit, CUnit *pParent)
 {
   WORD wType;
 
-  if (gPlayerData[pUnit->bPlayer].nType != 1)
+  if (!PlayerTypeClassicAi(pUnit->bPlayer, gPlayerData[pUnit->bPlayer].nType))  // Hyperion: != 1 in classic
     return;
 
   banker_register_medic(pParent);

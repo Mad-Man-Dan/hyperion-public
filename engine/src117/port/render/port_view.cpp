@@ -9,6 +9,7 @@
 // drawn the full 480 rows and 1.17's 640-wide layout (the console, the dialogs, the map's text)
 // sits nConsoleX from the left; PortViewSet changes the view and PortViewApply switches a
 // running game over between frames, moving what a game placed from it.
+#include <algorithm>
 #include <windows.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -38,8 +39,13 @@
 #include "../replays/port_tv.h"
 #include "port_view.h"
 #include "../gameplay/port_cutscene.h"  // PortCutsceneAim, PortCutsceneRunning
+#include "../gameplay/port_pad.h"  // PortPadPan
+#include "../gameplay/port_touch.h"  // PortTouchOn
 #include "port_scene.h"     // PortSceneStage, the render view's slots
 #include "../platform/port_settings.h"
+#include "../loop/port_tick.h"  // PortTickShows
+#include "../front/port_intro.h"  // PortIntroHolds
+#include "scroll.h"  // ScrollTickBegin
 #include <math.h>
 #include <vector>
 #include "../../gen/globals117.h"
@@ -68,14 +74,25 @@ extern DWORD sgAutoScrollY_g;  // 0x6A5EE0
 enum {
   VIEW_MIN_WIDTH = 640,
   VIEW_HEIGHT = 480,
-  VIEW_STEP = 16      // a view's width is whole dirty-grid cells
+  VIEW_CONSOLE = 80,  // the rows at the foot that do not count as map on screen
+  VIEW_STEP = 16      // a view's sides are whole dirty-grid cells
 };
+
+// A HUD unit's game pixels: 1080 units to 480 rows, or in a taller view 1440 to its 640 across.
+static const double VIEW_HUD_UNIT = 480.0 / 1080.0;
+
+// A view's size, in game pixels.
+struct ViewSize {
+  int nW, nH;
+  bool operator==(const ViewSize &o) const { return nW == o.nW && nH == o.nH; }
+};
+static const ViewSize VIEW_CLASSIC = {VIEW_MIN_WIDTH, VIEW_HEIGHT};
 
 static unsigned char g_abInvalMap[PORT_VIEW_GRID_MAX];
 
 // 1.17's view until something asks for another; the sizes after nConsoleX are
 // what ViewDerive gives for it.
-PortView g_portView = {640, 480, 400, 400, 0, 21, 14, 672, 672 * 448, 40, 30, g_abInvalMap};
+PortView g_portView = {640, 480, 400, 400, 0, 0, 21, 14, 672, 672 * 448, 40, 30, g_abInvalMap};
 
 // The sizes that follow from the screen's and the map view's.
 static void ViewDerive(PortView *pView)
@@ -106,31 +123,57 @@ static int ViewRoundWidth(int nWidth)
   return nWidth;
 }
 
+// And nHeight, inside the heights.
+static int ViewRoundHeight(int nHeight)
+{
+  nHeight = (nHeight + VIEW_STEP / 2) / VIEW_STEP * VIEW_STEP;
+  return nHeight < VIEW_HEIGHT ? VIEW_HEIGHT : nHeight > PORT_VIEW_MAX_HEIGHT ? PORT_VIEW_MAX_HEIGHT : nHeight;
+}
+
+// The view a screen of fW by fH is filled by: at 480 rows, or at 640 across where it is
+// narrower than 4:3.
+static ViewSize ViewOfShape(double fW, double fH)
+{
+  if (fW <= 0.0 || fH <= 0.0)
+    return VIEW_CLASSIC;
+  if (fW * VIEW_HEIGHT >= fH * VIEW_MIN_WIDTH)
+    return {ViewRoundWidth(static_cast<int>(VIEW_HEIGHT * fW / fH)), VIEW_HEIGHT};
+  return {VIEW_MIN_WIDTH, ViewRoundHeight(static_cast<int>(VIEW_MIN_WIDTH * fH / fW))};
+}
+
 // With no console (a benchmark's run, PortViewFullRows) the map has every row at any width.
 static bool g_bFullRows;
 
-void PortViewSet(int nWidth)
+static int ViewMapRows(int nWidth, int nHeight)
+{
+  return nWidth > VIEW_MIN_WIDTH || nHeight > VIEW_HEIGHT || g_bFullRows ? nHeight : VIEW_HEIGHT - VIEW_CONSOLE;
+}
+
+void PortViewSet(int nWidth, int nHeight)
 {
   nWidth = ViewRoundWidth(nWidth);
-  const int nMapRows = nWidth > VIEW_MIN_WIDTH || g_bFullRows ? VIEW_HEIGHT : 400;
-  if (nWidth == g_portView.nWidth && nMapRows == g_portView.nMapRows)
+  nHeight = ViewRoundHeight(nHeight);
+  const int nMapRows = ViewMapRows(nWidth, nHeight);
+  if (nWidth == g_portView.nWidth && nHeight == g_portView.nHeight && nMapRows == g_portView.nMapRows)
     return;
 
   g_portView.nWidth = nWidth;
-  g_portView.nHeight = VIEW_HEIGHT;
+  g_portView.nHeight = nHeight;
   g_portView.nMapRows = nMapRows;
-  g_portView.nViewRows = 400;
+  g_portView.nViewRows = nHeight - VIEW_CONSOLE;
   g_portView.nConsoleX = (nWidth - VIEW_MIN_WIDTH) / 2;
+  g_portView.nConsoleY = nHeight - VIEW_HEIGHT;
   ViewDerive(&g_portView);
 
   // What 1.17 set once, in its data section or at start-up, for 640x480.
-  SetRect(&sgrScreenValid_g, 0, 0, nWidth - 1, VIEW_HEIGHT - 1);
-  SetRect(&sgrScreenSize_g, 0, 0, nWidth, VIEW_HEIGHT);
-  SetRect(&sgConsoleAreaRect_g, g_portView.nConsoleX + 496, 354, g_portView.nConsoleX + 639, 479);
+  SetRect(&sgrScreenValid_g, 0, 0, nWidth - 1, nHeight - 1);
+  SetRect(&sgrScreenSize_g, 0, 0, nWidth, nHeight);
+  SetRect(&sgConsoleAreaRect_g, g_portView.nConsoleX + 496, g_portView.nConsoleY + 354, g_portView.nConsoleX + 639,
+          nHeight - 1);
   _img_draw_buf.nWidth = static_cast<short>(nWidth);
-  _img_draw_buf.nHeight = static_cast<short>(VIEW_HEIGHT);
+  _img_draw_buf.nHeight = static_cast<short>(nHeight);
   _img_list[2].nWidth = static_cast<short>(nWidth);
-  _img_list[2].nHeight = static_cast<short>(VIEW_HEIGHT);
+  _img_list[2].nHeight = static_cast<short>(nHeight);
   // The map's layer stays in use after a game, as in 1.17, under the menus'
   // dialogs; it keeps the view's size too (gamemap_reinit sets it in a game).
   if (_img_list[5].bInUse) {
@@ -141,6 +184,8 @@ void PortViewSet(int nWidth)
   // The cursor stays on the screen, and an uncaged cursor gets the whole of it.
   if (gCursorPos_g[0] > nWidth - 1)
     gCursorPos_g[0] = nWidth - 1;
+  if (gCursorPos_g[1] > nHeight - 1)
+    gCursorPos_g[1] = nHeight - 1;
   sub_4CE820(static_cast<int>(dword_6D3160));
 
   // The grid's rows are a new length, so all of it is stale: clear it and mark
@@ -149,30 +194,29 @@ void PortViewSet(int nWidth)
   memset(g_portView.pbInvalMap, 1, g_portView.nGridWidth * g_portView.nGridHeight);
 }
 
-// --view's width, or 0 without it.
-static int ViewCommandWidth(void)
+// --view's size, or 0 by 0 without it.
+static ViewSize ViewCommand(void)
 {
   const char *pszView = PortCommandOptions()->szView;
   const char *pszColon;
 
   if (pszView[0] == '\0')
-    return 0;
+    return {0, 0};
   pszColon = strchr(pszView, ':');
   if (pszColon != NULL) {
     int nW = atoi(pszView);
     int nH = atoi(pszColon + 1);
-    if (nW > 0 && nH > 0)
-      return ViewRoundWidth(VIEW_HEIGHT * nW / nH);
-    return VIEW_MIN_WIDTH;
+    return ViewOfShape(nW, nH);
   }
-  return ViewRoundWidth(atoi(pszView));
+  return {ViewRoundWidth(atoi(pszView)), VIEW_HEIGHT};
 }
 
-// The display's shape as a width, or 16:9 when the display is no wider than 4:3.
-static int ViewDisplayWidth(void)
+// The view that fills the screen the game is on.
+static ViewSize ViewDisplay(void)
 {
-  const int nWidth = ViewRoundWidth(PortDisplayViewWidth());
-  return nWidth > VIEW_MIN_WIDTH ? nWidth : ViewRoundWidth(VIEW_HEIGHT * 16 / 9);
+  int nW = 0, nH = 0;
+  PortDisplayShape(&nW, &nH);
+  return ViewOfShape(nW, nH);
 }
 
 int PortViewShape(void)
@@ -183,15 +227,15 @@ int PortViewShape(void)
   return nShape == PORT_VIEW_4_3 || nShape == PORT_VIEW_16_9 ? nShape : PORT_VIEW_FIT;
 }
 
-// A shape's width: 640, 16:9's 848, or the display's shape.
-static int ViewShapeWidth(int nShape)
+// A shape's size: 640 by 480, 16:9's 848 by 480, or the display's.
+static ViewSize ViewShapeSize(int nShape)
 {
   if (nShape == PORT_VIEW_4_3)
-    return VIEW_MIN_WIDTH;
-  return nShape == PORT_VIEW_16_9 ? ViewRoundWidth(VIEW_HEIGHT * 16 / 9) : ViewDisplayWidth();
+    return VIEW_CLASSIC;
+  return nShape == PORT_VIEW_16_9 ? ViewOfShape(16, 9) : ViewDisplay();
 }
 
-// The wide shape the view hotkey goes to: the last one chosen ("viewWide"), the display's
+// The other shape the view hotkey goes to: the last one chosen ("viewWide"), the display's
 // unless it was 16:9.
 static int ViewWideShape(void)
 {
@@ -200,23 +244,44 @@ static int ViewWideShape(void)
   return static_cast<int>(d) == PORT_VIEW_16_9 ? PORT_VIEW_16_9 : PORT_VIEW_FIT;
 }
 
-// --view's width, or without it Settings' View shape.
-static int ViewStartWidth(void)
+// --view's size, or without it Settings' View shape.
+static ViewSize ViewStart(void)
 {
-  const int nWidth = ViewCommandWidth();
-  if (nWidth > 0)
-    return nWidth;
-  return ViewShapeWidth(PortViewShape());
+  const ViewSize size = ViewCommand();
+  return size.nW > 0 ? size : ViewShapeSize(PortViewShape());
 }
 
-static int g_nGameWidth;  // the width games are played at, 0 until it is first asked for
-static int g_nRequest;    // a width asked for and not yet applied, or 0
+static ViewSize g_game;     // the size games are played at, 0 until it is first asked for
+static ViewSize g_request;  // a size asked for and not yet applied, or 0
 
-int PortViewGameWidth(void)
+#if defined(__ANDROID__)
+// The screen folded or opened, or the app given part of it: a view that fits the screen takes
+// its new shape, in a game too.
+static void ViewFollowScreen(void)
 {
-  if (g_nGameWidth == 0)
-    g_nGameWidth = ViewStartWidth();
-  return g_nGameWidth;
+  static ViewSize s_seen;
+  int nW = 0, nH = 0;
+  PortDisplayShape(&nW, &nH);
+  if (nW <= 0 || nH <= 0 || (nW == s_seen.nW && nH == s_seen.nH))
+    return;
+  const bool bFirst = s_seen.nW == 0;
+  s_seen = {nW, nH};
+  if (bFirst || ViewCommand().nW > 0 || PortViewShape() != PORT_VIEW_FIT)
+    return;
+  g_game = ViewDisplay();
+  g_request = g_game;
+}
+#endif
+
+void PortViewGameSize(int *pnWidth, int *pnHeight)
+{
+#if defined(__ANDROID__)
+  ViewFollowScreen();
+#endif
+  if (g_game.nW == 0)
+    g_game = ViewStart();
+  *pnWidth = g_game.nW;
+  *pnHeight = g_game.nH;
 }
 
 void PortViewChoose(int nShape)
@@ -224,29 +289,34 @@ void PortViewChoose(int nShape)
   PortSettingSetNumber("hyperion", "view", nShape);
   if (nShape != PORT_VIEW_4_3)
     PortSettingSetNumber("hyperion", "viewWide", nShape);
-  if (ViewCommandWidth() == 0)
-    g_nGameWidth = ViewShapeWidth(nShape);
+  if (ViewCommand().nW == 0) {
+    g_game = ViewShapeSize(nShape);
+    if (gwGameMode == 3)
+      g_request = g_game;
+  }
 }
 
-void PortViewRequest(int nWidth)
+void PortViewRequest(int nWidth, int nHeight)
 {
-  g_nRequest = ViewRoundWidth(nWidth);
+  g_request = {ViewRoundWidth(nWidth), ViewRoundHeight(nHeight)};
 }
 
-// The width the view hotkey goes to from 640: --view's when it is wider, else the wide
-// shape last chosen.
-static int ViewWideWidth(void)
+// The size the view hotkey goes to from 640 by 480: --view's when it is another, else the
+// shape last chosen, or 16:9 where the screen is 4:3 itself.
+static ViewSize ViewOther(void)
 {
-  const int nWidth = ViewCommandWidth();
-  return nWidth > VIEW_MIN_WIDTH ? nWidth : ViewShapeWidth(ViewWideShape());
+  ViewSize size = ViewCommand();
+  if (size.nW == 0 || size == VIEW_CLASSIC)
+    size = ViewShapeSize(ViewWideShape());
+  return size == VIEW_CLASSIC ? ViewShapeSize(PORT_VIEW_16_9) : size;
 }
 
-// 640 or the wide width, whichever the game is not at; true when it goes wide.
+// 640 by 480 or the other size, whichever the game is not at; true when it leaves 640 by 480.
 static bool ViewToggle(void)
 {
-  const bool bWide = g_portView.nWidth <= VIEW_MIN_WIDTH;
-  PortViewRequest(bWide ? ViewWideWidth() : VIEW_MIN_WIDTH);
-  return bWide;
+  const bool bOther = g_portView.nWidth == VIEW_CLASSIC.nW && g_portView.nHeight == VIEW_CLASSIC.nH;
+  g_request = bOther ? ViewOther() : VIEW_CLASSIC;
+  return bOther;
 }
 
 // The view hotkey's switch, kept as Settings' View shape.
@@ -262,6 +332,13 @@ int PortViewDialogShift(const ctrl_t *pDlg)
   if (pDlg != NULL && (pDlg == sgpStatResDlg || pDlg == sgpStatLBDlg))
     return PortViewDialogAnchor(pDlg) * g_portView.nConsoleX;
   return PortConsoleShift(pDlg);
+}
+
+int PortViewDialogShiftDown(const ctrl_t *pDlg)
+{
+  if (pDlg != NULL && (pDlg == sgpStatResDlg || pDlg == sgpStatLBDlg))
+    return 0;
+  return PortConsoleShiftDown(pDlg);
 }
 
 int PortViewDialogAnchor(const ctrl_t *pDlg)
@@ -407,13 +484,17 @@ static void ViewScrollRightApply(void)
     cell_set_pos(glScrollPixelX, glScrollPixelY);
 }
 
-// The view becomes nWidth wide in a running game. PortViewSet sizes the view;
+// The view becomes nWidth by nHeight in a running game. PortViewSet sizes the view;
 // the rest is what the game placed from the old one when it started.
-static void ViewSwitchGame(int nWidth)
+static void ViewSwitchGame(int nWidth, int nHeight)
 {
   const int nOldConsoleX = g_portView.nConsoleX;
+  const int nOldConsoleY = g_portView.nConsoleY;
   const LONG nOldCursorX = gCursorPos_g[0];
+  const LONG nOldCursorY = gCursorPos_g[1];
+  const bool bOnConsole = nOldCursorY >= g_portView.nViewRows;
   int nDelta;
+  int nDown;
   ctrl_t *pDlg;
   int nRight;
   LONG nCursorX;
@@ -423,8 +504,9 @@ static void ViewSwitchGame(int nWidth)
     usel_cancel_drag_evt();
 
   PortConsoleUnsplit();  // the console as 1.17's, then moved (port_console.cpp)
-  PortViewSet(nWidth);
+  PortViewSet(nWidth, nHeight);
   nDelta = g_portView.nConsoleX - nOldConsoleX;
+  nDown = g_portView.nConsoleY - nOldConsoleY;
 
   // the pointer stays over the same place as the console and the map move under it; in a
   // window of the game's shape that is where the mouse already is
@@ -433,7 +515,9 @@ static void ViewSwitchGame(int nWidth)
     nCursorX = 0;
   else if (nCursorX > g_portView.nWidth - 1)
     nCursorX = g_portView.nWidth - 1;
-  mou_set_pos(static_cast<short>(nCursorX), static_cast<short>(gCursorPos_g[1]));
+  LONG nCursorY = nOldCursorY + (bOnConsole ? nDown : nDown / 2);
+  nCursorY = nCursorY < 0 ? 0 : nCursorY > g_portView.nHeight - 1 ? g_portView.nHeight - 1 : nCursorY;
+  mou_set_pos(static_cast<short>(nCursorX), static_cast<short>(nCursorY));
   cur_update();  // the cursor's layer to the pointer, which only a move or a new image does
 
   // the dialogs keep their places against the console, or the screen's edge for the two
@@ -442,10 +526,16 @@ static void ViewSwitchGame(int nWidth)
     const int nShift = PortViewDialogAnchor(pDlg) * nDelta;
     pDlg->rc.left = static_cast<short>(pDlg->rc.left + nShift);
     pDlg->rc.right = static_cast<short>(pDlg->rc.right + nShift);
+    if (pDlg != sgpStatResDlg && pDlg != sgpStatLBDlg) {
+      pDlg->rc.top = static_cast<short>(pDlg->rc.top + nDown);
+      pDlg->rc.bottom = static_cast<short>(pDlg->rc.bottom + nDown);
+    }
   }
   dlg_set_all_update();
   sgMinimapArea_g.left += nDelta;
   sgMinimapArea_g.right += nDelta;
+  sgMinimapArea_g.top += nDown;
+  sgMinimapArea_g.bottom += nDown;
   minimap_force_redraw();
 
   // the console's mask moved to its new place, not made again, since the art it came from is
@@ -456,14 +546,17 @@ static void ViewSwitchGame(int nWidth)
     pNode->nRight += nDelta;
     vid_mask_initialize();
   }
+  if (nDown != 0)
+    PortConsoleViewHeight();
 
-  // the map: its rectangle, the scroll's limit across and the view's middle kept; the ring's rows
+  // the map: its rectangle, the scroll's limits and the view's middle kept; the ring's rows
   // are a new length, so all of it is painted again from black, and the fog's grids rebuilt
   SetRect(&gGameMapRect, 0, 0, g_portView.nWidth - 1, g_portView.nMapRows - 1);
   nRight = ViewScrollRight();
   glMapPixelRgt = static_cast<DWORD>(nRight > 0 ? nRight : 0);
+  cell_scroll_bottom();
   memset(_gfpScrollBuf, 0, PORT_VIEW_RING_MAX);
-  cell_set_pos(glScrollPixelX - nDelta, glScrollPixelY);
+  cell_set_pos(glScrollPixelX - nDelta, glScrollPixelY - nDown / 2);
 
   // a centre-view trigger's scroll was aimed from the old width: aimed again it still ends, where
   // an old target past the new scroll limit is never reached and the trigger waits for good
@@ -488,24 +581,26 @@ void PortViewFullRows(bool bFull, bool bInGame)
   if (g_portView.nWidth == 0)
     return;
   if (bInGame) {
-    ViewSwitchGame(g_portView.nWidth);
+    ViewSwitchGame(g_portView.nWidth, g_portView.nHeight);
     return;
   }
   // between games: the next game's map takes its rows from the view (gamemap.cpp)
-  g_portView.nMapRows = g_portView.nWidth > VIEW_MIN_WIDTH || g_bFullRows ? VIEW_HEIGHT : 400;
+  g_portView.nMapRows = ViewMapRows(g_portView.nWidth, g_portView.nHeight);
   ViewDerive(&g_portView);
 }
 
 void PortViewApply(void)
 {
-  const int nWidth = g_nRequest;
-
-  if (nWidth == 0 || gwGameMode != 3)
+#if defined(__ANDROID__)
+  ViewFollowScreen();
+#endif
+  const ViewSize size = g_request;
+  if (size.nW == 0 || gwGameMode != 3)
     return;
-  g_nRequest = 0;
-  g_nGameWidth = nWidth;
-  if (nWidth != g_portView.nWidth)
-    ViewSwitchGame(nWidth);
+  g_request = {0, 0};
+  g_game = size;
+  if (size.nW != g_portView.nWidth || size.nH != g_portView.nHeight)
+    ViewSwitchGame(size.nW, size.nH);
 }
 
 // The replay harness's switch (rt_observer.cpp, view_every): F5's, applied
@@ -643,7 +738,7 @@ static double CameraRaiseRows(const PortView &view)
   if (gwGameMode != 3 || !PortConsoleHudOn() || !RenderZoomCan() || view.nHeight <= 0 || g_fSideL > 0.0 ||
       g_fSideR > 0.0)
     return 0.0;
-  return PortHudMapRaise() * view.nHeight / 1080.0;
+  return PortHudMapRaise() * VIEW_HUD_UNIT;
 }
 
 // This pass's side columns, from the HUD as last laid out.
@@ -654,8 +749,8 @@ static void CameraSides(const PortView &view)
     return;
   double l, r;
   PortHudSides(&l, &r);
-  g_fSideL = l * view.nHeight / 1080.0;
-  g_fSideR = r * view.nHeight / 1080.0;
+  g_fSideL = l * VIEW_HUD_UNIT;
+  g_fSideR = r * VIEW_HUD_UNIT;
 }
 // The scroll's glide (Settings, "Frame rate" past 1.17's): scroll_update stamps each step
 // with its time (PortViewScrollStep), and the camera is placed where the game's view was a
@@ -669,6 +764,31 @@ static GlideStep g_glide[16];
 static int g_nGlide;              // the steps kept, oldest first
 static double g_fGlideMs = 15.6;  // the time between steps, averaged
 
+// The camera's placing as the last pass left it, for the frames shown again while the next
+// frame runs (PortViewTickCamera): the game's view it was placed from, the glide's lag taken
+// off, whether the glide was on, and whether the camera is the game's view and nothing else's
+// (no aim, no zoom about the cursor, no jump).
+static struct {
+  LONG nX, nY;
+  double fLagX, fLagY;
+  bool bGlide;
+  bool bPlain;
+} g_pass;
+
+// The scroll while a frame runs on the tick thread (port_view.h).
+static struct {
+  bool bArmed;    // a frame is out, and its scroll is stepped here
+  bool bShift;    // the frames shown again are placed by nX, nY
+  bool bStepped;  // a step was taken here since the loop last asked
+  PortTickScrollIn in;
+  PortTickScrollOut out;       // nScrollX, nScrollY: the game's view and the steps since
+  DWORD dwStep;                // the tick count at the last step, the loop's or one here
+  unsigned int nMouse;         // the mouse messages there had been when the frame went out
+  int nAtX, nAtY;              // the cursor, by the last one since
+  int nLoX, nHiX, nLoY, nHiY;  // where the view may go
+  double fLoX, fHiX, fLoY, fHiY;  // how far the camera may move from the last pass's
+} g_tick;
+
 static double GlideNowMs(void)
 {
   LARGE_INTEGER now, freq;
@@ -677,7 +797,8 @@ static double GlideNowMs(void)
   return static_cast<double>(now.QuadPart) * 1000.0 / static_cast<double>(freq.QuadPart);
 }
 
-void PortViewScrollStep(LONG nFromX, LONG nFromY)
+// A scroll step from nFromX, nFromY to nToX, nToY, now.
+static void GlideStepTo(LONG nFromX, LONG nFromY, LONG nToX, LONG nToY)
 {
   PortClockScroll();
   const double fNow = GlideNowMs();
@@ -695,7 +816,12 @@ void PortViewScrollStep(LONG nFromX, LONG nFromY)
     memmove(&g_glide[0], &g_glide[1], 15 * sizeof g_glide[0]);
     --g_nGlide;
   }
-  g_glide[g_nGlide++] = {fNow, static_cast<double>(glScrollPixelX), static_cast<double>(glScrollPixelY)};
+  g_glide[g_nGlide++] = {fNow, static_cast<double>(nToX), static_cast<double>(nToY)};
+}
+
+void PortViewScrollStep(LONG nFromX, LONG nFromY)
+{
+  GlideStepTo(nFromX, nFromY, glScrollPixelX, glScrollPixelY);
 }
 
 // How far the game's view was, a step's length ago, short of where it is now: the lag to place
@@ -729,6 +855,56 @@ static void CameraGameMiddle(double *pfX, double *pfY)
   const LONG nScrollY = g_bRendering ? g_saved.nScrollY : glScrollPixelY;
   *pfX = nScrollX + ViewShown(view) * 0.5;
   *pfY = nScrollY + view.nViewRows * 0.5;
+}
+
+// How far the camera's middle is past the last place that shows more, along one side of the map:
+// 0 inside it, and with the whole side in sight.
+static double PastShown(double fMiddle, double fSeen, double fMap)
+{
+  if (fSeen >= fMap)
+    return 0.0;
+  const double fLo = fSeen * 0.5, fHi = fMap - fSeen * 0.5;
+  return fMiddle < fLo ? fMiddle - fLo : fMiddle > fHi ? fMiddle - fHi : 0.0;
+}
+
+void PortViewScrollShown(int nDirX, int nDirY)
+{
+  const double z = g_fCamCacheZ;
+  if (!g_bCamOn || !g_bCamCached || g_bRendering || gwGameMode != 3 || IsAutoScroll() ||
+      (z == 1.0 && !ViewSides()))
+    return;
+  const PortView &view = g_portView;
+  double gx, gy;
+  CameraGameMiddle(&gx, &gy);
+  // the camera's middle with the scroll's steps since the last pass
+  const double fMidX = g_fCamX + gx - g_fCamLastX;
+  const double fMidY = g_fCamY + gy - g_fCamLastY;
+  double fPastX = PastShown(fMidX, ViewShown(view) * z, gwMapWidth * 32.0);
+  double fPastY = PastShown(fMidY, ViewShownRows(view) * z, gwMapHeight * 32.0 + (ViewSides() ? 0.0 : 24.0));
+  if (fPastX * nDirX >= 0.0)
+    fPastX = 0.0;
+  if (fPastY * nDirY >= 0.0)
+    fPastY = 0.0;
+  if (fPastX == 0.0 && fPastY == 0.0)
+    return;
+  const LONG nFromX = glScrollPixelX, nFromY = glScrollPixelY;
+  cell_set_pos(static_cast<int>(floor(fMidX - fPastX - ViewShown(view) * 0.5 + 0.5)),
+               static_cast<int>(floor(fMidY - fPastY - view.nViewRows * 0.5 + 0.5)));
+  CameraGameMiddle(&gx, &gy);
+  g_fAnchorMX += fMidX - fPastX - g_fCamX;
+  g_fAnchorMY += fMidY - fPastY - g_fCamY;
+  g_fCamX = fMidX - fPastX;
+  g_fCamY = fMidY - fPastY;
+  g_fCamOffX = g_fCamX - gx;
+  g_fCamOffY = g_fCamY - gy;
+  g_fCamLastX = gx;
+  g_fCamLastY = gy;
+  // the last pass placed the same picture from here, and the glide starts from here
+  g_pass.nX += glScrollPixelX - nFromX;
+  g_pass.nY += glScrollPixelY - nFromY;
+  g_pass.fLagX = g_pass.fLagY = 0.0;
+  g_nGlide = 0;
+  gamemap_force_redraw();
 }
 
 static int CameraUpdate(double *pfX, double *pfY, double *pfZoom)
@@ -800,6 +976,9 @@ static int CameraUpdate(double *pfX, double *pfY, double *pfZoom)
     } else {
       g_fCamX += dx;
       g_fCamY += dy;
+      // a scroll while the wheel's zoom still eases moves what is held under the cursor too
+      g_fAnchorMX += dx;
+      g_fAnchorMY += dy;
       if (dx != 0.0 || dy != 0.0) {
         bGlide = true;
         pszMode = "scroll";
@@ -901,10 +1080,22 @@ static int CameraUpdate(double *pfX, double *pfY, double *pfZoom)
   g_fCamLastY = gy;
   // the glide, while a scroll's steps are being shown; anything but a scroll ends it
   double fLagX = 0.0, fLagY = 0.0;
+  bool bLag = false;
   if (!bGlide && strcmp(pszMode, "rest") != 0 && strcmp(pszMode, "ease") != 0)
     g_nGlide = 0;
-  else if (PortFrameRate() != 0 && PortCameraSmooth())
+  else if ((bLag = PortFrameRate() != 0 && PortCameraSmooth()) != false)
     GlideLag(&fLagX, &fLagY);
+  if (!g_bRendering) {
+    g_pass.nX = glScrollPixelX;
+    g_pass.nY = glScrollPixelY;
+    g_pass.fLagX = fLagX;
+    g_pass.fLagY = fLagY;
+    g_pass.bGlide = bLag;
+    g_pass.bPlain = g_bCamOn && !g_bCamAnchor &&
+                    (strcmp(pszMode, "rest") == 0 || strcmp(pszMode, "scroll") == 0 || strcmp(pszMode, "ease") == 0) &&
+                    !(gPlayback && (fabs(g_fCamOffX) > 8.0 || fabs(g_fCamOffY) > 8.0));
+    g_tick.bShift = false;  // until a frame goes out after this pass
+  }
   if (fLagX != 0.0 || fLagY != 0.0)
     bMoving = true;
   const PortView &view = g_bRendering ? g_saved.view : g_portView;
@@ -934,6 +1125,195 @@ int PortViewCamera(double *pfX, double *pfY, double *pfZoom)
   *pfY = g_fCamCacheY;
   *pfZoom = g_fCamCacheZ;
   return g_nCamCacheMoving;
+}
+
+// HYPERION_TICK_MARGIN: what the render view is drawn past the screen, in the screen's pixels,
+// where frames are shown again while a frame runs, so that the scroll has map to show.
+static double TickMargin(void)
+{
+  static double s_fMargin = -1.0;
+  if (s_fMargin < 0.0) {
+    const char *psz = getenv("HYPERION_TICK_MARGIN");
+    const int n = psz != NULL && psz[0] != 0 ? atoi(psz) : 192;
+    s_fMargin = n < 0 ? 0.0 : n > 1024 ? 1024.0 : n;
+  }
+  return PortTickShows() ? s_fMargin : 0.0;
+}
+
+void PortViewScrollTimer(DWORD dwStep)
+{
+  g_tick.dwStep = dwStep;
+}
+
+bool PortViewTickScrollStepped(DWORD *pdwStep)
+{
+  const bool bStepped = g_tick.bStepped;
+  g_tick.bStepped = false;
+  *pdwStep = g_tick.dwStep;
+  return bStepped;
+}
+
+void PortViewTickScrollBegin(void)
+{
+  g_tick.bArmed = false;
+  if (!PortTickOn() || !PortTickShows() || gwGameMode != 3 || g_bRendering || PortIntroHolds() ||
+      !ScrollTickBegin(&g_tick.in))
+    return;
+  const PortTickScrollIn &in = g_tick.in;
+  g_tick.bArmed = true;
+  g_tick.out.nScrollX = in.nScrollX;
+  g_tick.out.nScrollY = in.nScrollY;
+  g_tick.out.nRamp = in.nRamp;
+  g_tick.out.nLastX = in.nLastX;
+  g_tick.out.nLastY = in.nLastY;
+  g_tick.out.bKeyMoved = in.bKeyMoved;
+  g_tick.nAtX = in.nCursorX;
+  g_tick.nAtY = in.nCursorY;
+  int nUnusedX, nUnusedY;
+  g_tick.nMouse = PortCursorLive(&nUnusedX, &nUnusedY);
+  g_tick.nLoX = g_tick.nLoY = 0;
+  g_tick.nHiX = in.nMaxX;
+  g_tick.nHiY = in.nMaxY;
+  // the frames shown again follow the steps where the last pass drew the GPU's render view
+  // and placed the camera by the game's view alone, and as far as that render view reaches
+  g_tick.bShift = false;
+  if (!g_portRender.bOn || g_bSoftShown || !g_pass.bPlain)
+    return;
+  const double z = g_portRender.fZoom;
+  double fLoX = g_portRender.nX - g_portRender.fCamX;
+  double fLoY = g_portRender.nY - g_portRender.fCamY;
+  double fHiX = g_portRender.nX + g_portRender.nWidth - g_portView.nWidth * z - g_portRender.fCamX;
+  double fHiY = g_portRender.nY + g_portRender.nRows - g_portView.nMapRows * z - g_portRender.fCamY;
+  fLoX = fLoX > 0.0 ? 0.0 : fLoX;
+  fLoY = fLoY > 0.0 ? 0.0 : fLoY;
+  fHiX = fHiX < 0.0 ? 0.0 : fHiX;
+  fHiY = fHiY < 0.0 ? 0.0 : fHiY;
+  const int nLoX = g_pass.nX + static_cast<int>(ceil(fLoX)), nHiX = g_pass.nX + static_cast<int>(floor(fHiX));
+  const int nLoY = g_pass.nY + static_cast<int>(ceil(fLoY)), nHiY = g_pass.nY + static_cast<int>(floor(fHiY));
+  // a view already past it (a jump since the pass) waits for the next pass
+  if (in.nScrollX < nLoX || in.nScrollX > nHiX || in.nScrollY < nLoY || in.nScrollY > nHiY)
+    return;
+  g_tick.bShift = true;
+  g_tick.fLoX = fLoX;
+  g_tick.fLoY = fLoY;
+  g_tick.fHiX = fHiX;
+  g_tick.fHiY = fHiY;
+  g_tick.nLoX = nLoX > 0 ? nLoX : 0;
+  g_tick.nLoY = nLoY > 0 ? nLoY : 0;
+  g_tick.nHiX = nHiX < in.nMaxX ? nHiX : in.nMaxX;
+  g_tick.nHiY = nHiY < in.nMaxY ? nHiY : in.nMaxY;
+}
+
+// One step, as scroll_update takes it: the keys' direction or the screen's edge under the
+// mouse, the ramp a place on, the view moved by the ramp's pixels.
+void PortViewTickScrollStep(void)
+{
+  if (!g_tick.bArmed)
+    return;
+  const DWORD dwNow = GetTickCount();
+  if (dwNow - g_tick.dwStep <= 10)
+    return;
+  g_tick.dwStep = dwNow;
+  g_tick.bStepped = true;
+  const PortTickScrollIn &in = g_tick.in;
+  PortTickScrollOut &out = g_tick.out;
+  int nX = in.nShiftX, nY = in.nShiftY;
+  const int *pnSpeed = in.anKey;
+  int nPadX, nPadY;
+  if (PortPadPan(in.fPixels, &nPadX, &nPadY)) {  // a controller's stick
+    const int nFromX = out.nScrollX, nFromY = out.nScrollY;
+    if (nFromX >= g_tick.nLoX && nFromX <= g_tick.nHiX)
+      out.nScrollX = (std::max)(g_tick.nLoX, (std::min)(nFromX + nPadX, g_tick.nHiX));
+    if (nFromY >= g_tick.nLoY && nFromY <= g_tick.nHiY)
+      out.nScrollY = (std::max)(g_tick.nLoY, (std::min)(nFromY + nPadY, g_tick.nHiY));
+    out.nRamp = 0;
+    out.bKeyMoved = 1;
+    if (out.nScrollX != nFromX || out.nScrollY != nFromY)
+      GlideStepTo(nFromX, nFromY, out.nScrollX, out.nScrollY);
+    return;
+  }
+  if (nX != 0 || nY != 0) {
+    out.bKeyMoved = 1;
+  } else {
+    pnSpeed = in.anEdge;
+    int nAtX, nAtY;
+    const unsigned int nMouse = PortCursorLive(&nAtX, &nAtY);
+    const bool bMouseMoved = nMouse != 0 && nMouse != g_tick.nMouse;
+    if (bMouseMoved) {
+      g_tick.nAtX = nAtX;
+      g_tick.nAtY = nAtY;
+    }
+    // after a key scroll the edge waits for the mouse to move (cursor_get_scroll_cursor)
+    if (!PortTouchOn() &&
+        (!out.bKeyMoved || bMouseMoved || g_tick.nAtX != in.nCursorX || g_tick.nAtY != in.nCursorY)) {
+      out.bKeyMoved = 0;
+      if (g_tick.nAtX <= 1 && out.nScrollX != 0)
+        nX = -1;
+      else if (g_tick.nAtX >= in.nWidth - 2 && out.nScrollX < in.nMaxX)
+        nX = 1;
+      if (g_tick.nAtY <= 1 && out.nScrollY != 0)
+        nY = -1;
+      else if (g_tick.nAtY >= in.nHeight - 2 && out.nScrollY < in.nMaxY)
+        nY = 1;
+    }
+  }
+  if (nX == 0 && nY == 0) {
+    out.nRamp = 0;
+    return;
+  }
+  if (out.nRamp < 6)
+    ++out.nRamp;
+  out.nLastX = nX;
+  out.nLastY = nY;
+  const int nFromX = out.nScrollX, nFromY = out.nScrollY;
+  const int nSpeed = pnSpeed[out.nRamp];
+  // as far as the limits; a view outside them is not brought back in
+  int nToX = nFromX, nToY = nFromY;
+  if (nX != 0) {
+    nToX = nFromX + nX * nSpeed;
+    nToX = nToX < g_tick.nLoX ? g_tick.nLoX : nToX > g_tick.nHiX ? g_tick.nHiX : nToX;
+    if ((nToX - nFromX) * nX < 0)
+      nToX = nFromX;
+  }
+  if (nY != 0) {
+    nToY = nFromY + nY * nSpeed;
+    nToY = nToY < g_tick.nLoY ? g_tick.nLoY : nToY > g_tick.nHiY ? g_tick.nHiY : nToY;
+    if ((nToY - nFromY) * nY < 0)
+      nToY = nFromY;
+  }
+  if (nToX == nFromX && nToY == nFromY)
+    return;
+  out.nScrollX = nToX;
+  out.nScrollY = nToY;
+  GlideStepTo(nFromX, nFromY, nToX, nToY);
+}
+
+void PortViewTickScrollEnd(void)
+{
+  if (!g_tick.bArmed)
+    return;
+  g_tick.bArmed = false;
+  // the frame may have moved the view itself (a trigger's centre view): then its place stands
+  if (!ScrollTickEnd(&g_tick.in, &g_tick.out))
+    g_tick.bShift = false;
+  g_tick.out.nScrollX = glScrollPixelX;
+  g_tick.out.nScrollY = glScrollPixelY;
+}
+
+bool PortViewTickCamera(double *pfX, double *pfY)
+{
+  if (!g_tick.bShift || !g_bCamCached)
+    return false;
+  double fLagX = 0.0, fLagY = 0.0;
+  if (g_pass.bGlide)
+    GlideLag(&fLagX, &fLagY);
+  double x = (g_tick.out.nScrollX - g_pass.nX) - (fLagX - g_pass.fLagX);
+  double y = (g_tick.out.nScrollY - g_pass.nY) - (fLagY - g_pass.fLagY);
+  x = x < g_tick.fLoX ? g_tick.fLoX : x > g_tick.fHiX ? g_tick.fHiX : x;
+  y = y < g_tick.fLoY ? g_tick.fLoY : y > g_tick.fHiY ? g_tick.fHiY : y;
+  *pfX = g_fCamCacheX + x;
+  *pfY = g_fCamCacheY + y;
+  return x != 0.0 || y != 0.0;
 }
 
 void PortViewMinimapPress(void)
@@ -1091,7 +1471,9 @@ static void RenderPlace(double fZoom, double x, double y)
 
   // the render view: the sight rounded out, inside the map's top left; zoomed, with a margin
   // for the camera's moving before the next pass (the presents take it as it is then)
-  const double fMargin = fZoom != 1.0 ? 32.0 * fZoom : 0.0;
+  // and where frames are shown again while a frame runs, for the scroll's steps meanwhile
+  const double fTick = TickMargin() * fZoom;
+  const double fMargin = fZoom != 1.0 && fTick < 32.0 * fZoom ? 32.0 * fZoom : fTick;
   int nX = RenderFloor8(x - fMargin);
   int nY = RenderFloor8(y - fMargin);
   if (nX < 0)
@@ -1271,7 +1653,9 @@ void PortViewRenderBegin(void)
   // moved off the game's view at zoom 1 (a replay's camera): the render view too
   const bool bOff = bZoom && (fabs(fCamX - glScrollPixelX) >= 0.5 || fabs(fCamY - glScrollPixelY) >= 0.5);
   const int nStage = bSoft ? SCENE_SCREEN : PortSceneStage();
-  if (gwGameMode != 3 || nStage != SCENE_SCREEN || (fZoom == 1.0 && !bForced && !bOff)) {
+  // and where frames are shown again while a frame runs: the render view with its margin
+  const bool bTick = bGpu && TickMargin() > 0.0;
+  if (gwGameMode != 3 || nStage != SCENE_SCREEN || (fZoom == 1.0 && !bForced && !bOff && !bTick)) {
     g_portRender.bOn = 0;
     g_bSoftShown = false;
     if (g_bRenderedLast) {
@@ -1311,6 +1695,7 @@ void PortViewRenderBegin(void)
   g_portView.nViewRows = g_portRender.nRows;
   g_portView.nHeight = g_portRender.nRows + nBelow;
   g_portView.nConsoleX = 0;
+  g_portView.nConsoleY = 0;
   ViewDerive(&g_portView);
   const size_t nGrid = static_cast<size_t>(g_portView.nGridWidth + 1) * (g_portView.nGridHeight + 1);
   if (g_renderGrid.size() < nGrid)
@@ -1425,15 +1810,49 @@ int PortViewWheel(int nDelta)
   return 1;
 }
 
+static double g_fGripMX, g_fGripMY;  // the map point a finger holds
+
+void PortViewGrip(double fX, double fY)
+{
+  double fCamX, fCamY, z;
+  PortViewCamera(&fCamX, &fCamY, &z);
+  g_fGripMX = fCamX + fX * z;
+  g_fGripMY = fCamY + fY * z;
+}
+
+void PortViewGripMove(double fX, double fY, double fZoom)
+{
+  if (gwGameMode != 3)
+    return;
+  PortFollowStop();
+  PortTvInput();
+  if (!RenderZoomCan()) {
+    // no camera of its own: the game's view, by whole pixels
+    cell_set_pos(static_cast<int>(floor(g_fGripMX - fX + 0.5)), static_cast<int>(floor(g_fGripMY - fY + 0.5)));
+    gamemap_force_redraw();
+    return;
+  }
+  g_fAnchorSX = fX;
+  g_fAnchorSY = fY;
+  g_fAnchorMX = g_fGripMX;
+  g_fAnchorMY = g_fGripMY;
+  g_bCamAnchor = true;
+  PortCameraZoomSet(fZoom);
+  gamemap_force_redraw();
+}
+
 int PortViewPointOnMap(int nX, int nY)
 {
   if (gwGameMode != 3 || nX < 0 || nY < 0 || nX >= g_portView.nWidth || nY >= g_portView.nMapRows)
     return 0;
-  // the console's art over the map's rows, and any dialog shown
-  if (nY >= g_portView.nViewRows && nX >= g_portView.nConsoleX && nX < g_portView.nConsoleX + VIEW_MIN_WIDTH)
+  // the console's art over the map's rows, and any dialog shown; under a HUD design there is no art,
+  // the console's own dialogs are held off the screen, and the message line has no use until a
+  // message is typed
+  if (!PortConsoleHudOn() && nY >= g_portView.nViewRows && nX >= g_portView.nConsoleX && nX < g_portView.nConsoleX + VIEW_MIN_WIDTH)
     return 0;
   for (const ctrl_t *pDlg = gpDlgList; pDlg != NULL; pDlg = pDlg->pNext)
-    if ((pDlg->dwFlags & 8) != 0 && nX >= pDlg->rc.left && nX <= pDlg->rc.right && nY >= pDlg->rc.top &&
+    if ((pDlg->dwFlags & 8) != 0 && !PortConsoleHudHeld(pDlg) && !(PortConsoleHudOn() && pDlg == sgpTextBoxDlg && EventKeysFree()) &&
+        nX >= pDlg->rc.left && nX <= pDlg->rc.right && nY >= pDlg->rc.top &&
         nY <= pDlg->rc.bottom)
       return 0;
   return 1;

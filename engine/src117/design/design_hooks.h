@@ -79,6 +79,13 @@ int DesignLaunch(void);
 // false for the command line's.
 bool DesignSeed(int *pnSeed);
 
+// A sprite an effect stands in for, left undrawn (design_emit.cpp, f.veil): asked by the looks for
+// each sprite drawn (port_looks.cpp, PortLookOfSprite) on the game's thread, and whether any is,
+// which keeps every sprite to the drawing that asks (PortLooksAny).
+class CSprite;
+bool DesignSpriteVeiled(const CSprite *pSprite);
+bool DesignVeilAny(void);
+
 // port_console.cpp: the classic console's mask (port_mask.cpp) and its place on the screen, or
 // NULL while none is drawn.
 const struct _HSTRANS *DesignConsoleMask(int *pnLeft, int *pnTop);

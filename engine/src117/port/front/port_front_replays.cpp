@@ -25,6 +25,7 @@
 #include "../../h/hxsim.h"        // HX_SIM_REVISION
 #include "../../h/hxrules.h"      // HX_RULE_HYPERION
 #include "../../h/port_hxreplay.h"  // ReplayHxPeek
+#include "port_frontdevice.h"
 #include "port_frontkit.h"
 #include "port_frontlobby.h"
 #include "port_frontscreens.h"
@@ -52,6 +53,15 @@ const char kRaceLetters[] = {'Z', 'T', 'P'};
 
 const char *const kTabs[] = {PT_("My Replays"), PT_("Online"), PT_("Leaderboards"), PT_("Replay TV")};
 const char *const kFormats[] = {PT_("Any format"), PT_("Classic"), PT_("Hyperion")};
+
+// Why a tab waits.
+const char *TabWaits(int i)
+{
+  return i == 1 ? PortText("Replays others put online, which Hyperion Online will keep and check. It does not exist yet.")
+         : i == 2 ? PortText("Hyperion Online's boards, whose games can be watched. They wait for Hyperion Online.")
+                  : PortText("One game after another, the camera going where the fighting is. It waits for Hyperion "
+                             "Online, and for a director that reads the replay ahead of the picture.");
+}
 
 // The panel (replays.css .rp): under the tabs, as wide as the lobby's, the list on the left
 // and the side, 520 units, on the right; and the list's columns.
@@ -111,6 +121,7 @@ std::string g_newName;
 bool g_bDelete;
 float g_fSideScroll;                // the side, scrolled down this far
 float g_fSideMax;                   // as far as it scrolls, from the last frame
+int g_nTab;                         // the tab shown on a device, of kTabs
 
 // ---------------------------------------------------------------------------
 // Reading the folder.
@@ -616,13 +627,7 @@ void Tabs(void)
          bOff ? kScInkOff : i == 0 ? kScInkHi : kScInkButton);
     Close();
     if (bOff)
-      TipOn(t.d.id, PortText(kTabs[i]),
-            i == 1 ? PortText("Replays others put online, which Hyperion Online will keep and check. It does not exist "
-                              "yet.")
-            : i == 2
-                ? PortText("Hyperion Online's boards, whose games can be watched. They wait for Hyperion Online.")
-                : PortText("One game after another, the camera going where the fighting is. It waits for Hyperion "
-                           "Online, and for a director that reads the replay ahead of the picture."));
+      TipOn(t.d.id, PortText(kTabs[i]), TabWaits(i));
   }
   Close();
 }
@@ -669,6 +674,51 @@ void Head(const char *pszTitle, const std::string &line)
   Close();
 }
 
+// The search box, focused when it is pressed.
+void SearchBox(Decl q)
+{
+  if (Clicked(q.d.id))
+    g_bSearch = true;
+  else if (g_bPressed && !Over(q.d.id))
+    g_bSearch = false;
+  const std::string was = g_search;
+  ScEdit(q, &g_search, 40, FullMenus() ? PortText("Search") : PortText("Search names, maps, players"), g_bSearch);
+  if (g_search != was) {
+    Filter();
+    g_nFirst = 0;
+  }
+}
+
+// The filters' pulldowns, as wide as they are told.
+void Filtered(int *pnFilter, int nTo)
+{
+  if (nTo < 0)
+    return;
+  *pnFilter = nTo;
+  Filter();
+  g_nFirst = 0;
+}
+
+void WhoPick(float fWidth)
+{
+  std::vector<std::string> who(1, PortText("Every profile"));
+  for (const std::string &s : g_who)
+    // {0} a player's name
+    who.push_back(PortTextF("{0}\xe2\x80\x99s", {s}));
+  Filtered(&g_nWho, Pulldown("rpwho", 0, fWidth, who, g_nWho));
+}
+
+void GamePick(float fWidth)
+{
+  Filtered(&g_nGame, Pulldown("rpgame", 0, fWidth, {PortText("All games"), "StarCraft", "Brood War"}, g_nGame));
+}
+
+void FormatPick(float fWidth)
+{
+  Filtered(&g_nFormat, Pulldown("rpformat", 0, fWidth, {PortText(kFormats[0]), PortText(kFormats[1]), PortText(kFormats[2])},
+                                g_nFormat));
+}
+
 void Tools(void)
 {
   Decl tools;
@@ -679,42 +729,16 @@ void Tools(void)
   tools.d.border = Border(kLbDivider, 0, 0, 0, Fs(2));
   Open(tools);
   Decl q = Box("rpsearch");
-  q.d.layout.sizing.width = Fixed(Sc(320));
+  // 320 wide where there is room, so that the choices beside it keep to one line
+  q.d.layout.sizing.width = Grow();
+  q.d.layout.sizing.width.size.minMax.min = Sc(130);
+  q.d.layout.sizing.width.size.minMax.max = Sc(320);
   q.d.layout.sizing.height = Fixed(Sc(36));
-  if (Clicked(q.d.id))
-    g_bSearch = true;
-  else if (g_bPressed && !Over(q.d.id))
-    g_bSearch = false;
-  const std::string was = g_search;
-  ScEdit(q, &g_search, 40, PortText("Search names, maps, players"), g_bSearch);
-  if (g_search != was) {
-    Filter();
-    g_nFirst = 0;
-  }
-  std::vector<std::string> who(1, PortText("Every profile"));
-  for (const std::string &s : g_who)
-    // {0} a player's name
-    who.push_back(PortTextF("{0}\xe2\x80\x99s", {s}));
-  const int nWho = Pulldown("rpwho", 0, 190, who, g_nWho);
-  if (nWho >= 0) {
-    g_nWho = nWho;
-    Filter();
-    g_nFirst = 0;
-  }
-  const std::vector<std::string> games = {PortText("All games"), "StarCraft", "Brood War"};
-  const int nGame = Pulldown("rpgame", 0, 190, games, g_nGame);
-  if (nGame >= 0) {
-    g_nGame = nGame;
-    Filter();
-    g_nFirst = 0;
-  }
+  SearchBox(q);
+  WhoPick(190);
+  GamePick(190);
   const char *const apszFormats[] = {PortText(kFormats[0]), PortText(kFormats[1]), PortText(kFormats[2])};
-  const int nFormat = Segments("rpfmt", apszFormats, 3, g_nFormat);
-  if (nFormat >= 0) {
-    g_nFormat = nFormat;
-    Filter();
-    g_nFirst = 0;
-  }
+  Filtered(&g_nFormat, Segments("rpfmt", apszFormats, 3, g_nFormat));
   Close();
 }
 
@@ -755,7 +779,7 @@ void List(void)
   Close();
 
   const int nMaxFirst = static_cast<int>(g_shown.size()) > g_nShownRows ? static_cast<int>(g_shown.size()) - g_nShownRows : 0;
-  g_nFirst += WheelRows(Over(Id("rplist")));
+  g_nFirst += WheelRows(Id("rplist"));
   if (g_bReveal) {
     g_bReveal = false;
     for (size_t k = 0; k < g_shown.size(); ++k)
@@ -780,7 +804,9 @@ void List(void)
     Decl row = Box("rprow", i);
     const bool bPick = i == g_nPick;
     const bool bHot = Over(row.d.id);
-    if (Clicked(row.d.id)) {
+    if (bPick)
+      PadStart(row.d.id);
+    if (RowPicked(row.d.id)) {
       Pick(i);
       if (DoubleClicked(row.d.id))
         Watch();
@@ -909,7 +935,7 @@ void Side(void)
   InnerBox(side);
   Open(side);
   // what the side holds scrolls under the wheel, when it is more than fits
-  g_fSideScroll += WheelPixels(Over(Id("rpsidebody")), Sc(60));
+  g_fSideScroll += WheelPixels(Id("rpsidebody"), Sc(60));
   g_fSideScroll = g_fSideScroll > g_fSideMax ? g_fSideMax : g_fSideScroll < 0 ? 0 : g_fSideScroll;
   Decl body = Box("rpsidebody");
   body.d.layout.sizing.width = Grow();
@@ -1063,7 +1089,7 @@ void Side(void)
                  "check. It waits for Hyperion Online."));
   Decl rn = Box("rprename");
   rn.d.layout.sizing.height = Fixed(Sc(32));
-  if (ScMini(rn, PortText("Rename"), 'N')) {
+  if (ScMini(PadOn(rn, PAD_NORTH), PortText("Rename"), 'N')) {
     g_bRename = true;
     g_newName = r->name;
   }
@@ -1083,6 +1109,7 @@ void Side(void)
 
 void RenameDialog(void)
 {
+  const ZoomIn zoom(760);
   const bool bOut = DialogOpen("rprenamedlg", 760, 260, 300);
   DialogTitle(PortText("RENAME REPLAY"));
   Decl e = Box("rprenameedit");
@@ -1103,7 +1130,7 @@ void RenameDialog(void)
   Decl no = Box("rprenameno");
   no.d.layout.sizing.width = Fixed(Sc(220));
   no.d.layout.sizing.height = Fixed(Sc(52));
-  const bool bNo = ScButton(no, PortText("Cancel"), 0, false);
+  const bool bNo = ScButton(PadOn(no, PAD_EAST), PortText("Cancel"), 0, false);
   Close();
   Close();
   if (bOk)
@@ -1114,9 +1141,251 @@ void RenameDialog(void)
   }
 }
 
+// ---------------------------------------------------------------------------
+// The screen on a device (port_frontdevice.h).
+
+std::string TilesOf(const Replay &r) { return std::to_string(r.nWidth) + " \xc3\x97 " + std::to_string(r.nHeight); }
+
+FullRow RowOf(int k)
+{
+  const Replay &r = g_reps[g_shown[k]];
+  FullRow row;
+  row.tag = !r.bOk ? "?" : r.info.bHx ? "HX" : "CL";
+  row.tagInk = !r.bOk ? kNoInk : r.info.bHx ? kHxInk : k117Ink;
+  row.name = r.name;
+  row.under = r.bOk ? r.map + kDot + r.matchup : r.rel;
+  row.rightUnder = Age(r.when);
+  if (CanWatch(r)) {
+    row.right = Clock(r.dwFrames, r.nSpeed);
+    row.pszSay = PortText("Watch");
+    return row;
+  }
+  row.rightInk = kNoInk;
+  row.right = !r.bOk ? PortText("Unreadable")
+              : r.info.refusal.find("the mod") != std::string::npos ? PortText("Needs a mod") : PortText("Can\xe2\x80\x99t play");
+  if (r.bOk)
+    row.rightUnder = Clock(r.dwFrames, r.nSpeed) + kDot + row.rightUnder;
+  return row;
+}
+
+void PlayerFull(const Player &p)
+{
+  Decl row;
+  row.d.layout.sizing.width = Grow();
+  row.d.layout.sizing.height = Fixed(Sc(39));
+  row.d.layout.childGap = Gap(Fs(14));
+  row.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+  Open(row);
+  Chip(p.nColour >= 0 ? kSlotColours[p.nColour] : 0xb4b4b4, 24);
+  Decl nm;
+  nm.d.layout.sizing.width = Grow();
+  Open(nm);
+  FullText(p.name, UI_FACE_BOLD, 27, 330, kLbInkInfo);
+  Close();
+  const struct {
+    const char *psz;
+    UiColor c;
+    float w;
+  } cells[] = {{p.nRace >= 0 ? PortText(kRaceNames[p.nRace]) : PortText("Random"), p.nRace >= 0 ? kRaceInk[p.nRace] : kScInkLabel, 124},
+               {p.nType == 1 ? PortText("Computer") : PortText("Player"), kScInkLabel, 134}};
+  for (const auto &c : cells) {
+    Decl d;
+    d.d.layout.sizing.width = Fixed(Sc(c.w));
+    Open(d);
+    FullText(c.psz, UI_FACE_TEXT, 26, c.w, c.c);
+    Close();
+  }
+  Close();
+}
+
+// All of the one picked: its map, whether it plays here, its players, and what its file says.
+void SideFull(const Replay &r, float x, float y, float w, float h)
+{
+  static std::string s_of;
+  static float s_fScroll;
+  if (s_of != r.path) {
+    s_of = r.path;
+    s_fScroll = 0.0f;
+  }
+  FullSideBody("rpfull", x, y, w, h, s_fScroll);
+  const float fIn = w - 48, fPic = 190;
+  Decl head;
+  head.d.layout.childGap = Gap(Fs(22));
+  Open(head);
+  if (r.bOk) {
+    const float f = SDL_max(1, SDL_max(r.nWidth, r.nHeight));
+    MapPreview("rppic", g_pic.of == r.path && g_pic.w > 0 ? &g_pic : NULL, r.nTileset, "", r.nWidth, r.nHeight,
+               fPic * r.nWidth / f, fPic * r.nHeight / f, FullZ(23), false, r.nGameType == 0x0A);
+  }
+  Decl t;
+  t.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+  t.d.layout.childGap = Gap(Fs(6));
+  Open(t);
+  const float fText = r.bOk ? fIn - fPic - 26 : fIn;
+  FullText(r.name, UI_FACE_BOLD, 39, fText, kScInkHi);
+  if (r.bOk) {
+    // {0} the map's name, {1} its size
+    FullText(PortTextF("{0}, {1} tiles", {r.map, TilesOf(r)}), UI_FACE_TEXT, 27, fText, kScInkLabel);
+    FullText(Clock(r.dwFrames, r.nSpeed) + kDot + Age(r.when), UI_FACE_TEXT, 27, fText, kScInkLabel);
+  } else {
+    FullText(Age(r.when), UI_FACE_TEXT, 27, fText, kScInkLabel);
+  }
+  Close();
+  Close();
+  const Verdict v = VerdictOf(r);
+  FullState(v.head, v.line + (v.needs.empty() ? std::string() : " " + v.needs), v.nKind == VERDICT_OK ? kOkInk : kNoInk);
+  if (r.bOk) {
+    const size_t nShow = r.players.size() > 8 ? 7 : r.players.size();
+    Decl pl;
+    pl.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+    pl.d.layout.sizing.width = Grow();
+    Open(pl);
+    for (size_t i = 0; i < nShow; ++i)
+      PlayerFull(r.players[i]);
+    Close();
+    if (nShow < r.players.size()) {
+      size_t nCpu = 0;
+      for (size_t i = nShow; i < r.players.size(); ++i)
+        nCpu += r.players[i].nType == 1;
+      // {0} how many players are not shown, {1} how many of them are computers
+      FullPara(PortTextNF("and {0} more: {1} computer", "and {0} more: {1} computers", static_cast<long long>(nCpu),
+                          {std::to_string(r.players.size() - nShow), std::to_string(nCpu)}));
+    }
+    FullFact(PortText("Format"), r.info.bHx ? PortText("Hyperion replay (hxRS)") : PortText("Classic replay (reRS)"));
+    FullFact(PortText("Game"), std::string(r.bExpansion ? "Brood War" : "StarCraft") + kDot + r.type);
+    // {0} how many frames it is, {1} the speed it was recorded at
+    FullFact(PortText("Length"),
+             PortTextF("{0} frames at {1}",
+                       {Thousands(r.dwFrames),
+                        PortText(kSpeedNames[r.nSpeed >= 0 && r.nSpeed < kPortSpeeds ? r.nSpeed : kPortSpeeds - 1])}));
+    FullFact(PortText("Rules"), r.info.bHx && r.info.bRule && strcmp(r.info.szRule, HX_RULE_HYPERION) == 0 ? "Hyperion"
+                                                                                                        : PortText("Classic"));
+    if (r.info.bHx && r.info.szMod[0])
+      FullFact(PortText("Mod"), r.info.szDepends[0] ? PortTextF("{0}, with {1}", {r.info.szMod, r.info.szDepends})
+                                                    : std::string(r.info.szMod));
+    FullFact(PortText("State checks"), r.info.bHx ? PortTextF("{0}, one a second of game time", {Thousands(r.info.dwChecks)})
+                                                  : std::string(PortText("None: the classic format has no room for them")));
+    if (r.info.bHx)
+      FullFact(PortText("Recorded by"), r.info.szBuild);
+  }
+  FullFact(PortText("File"), r.rel);
+  FullSideEnd("rpfull", &s_fScroll);
+  if (!g_note.empty())
+    Text(Keep(g_note), UI_FACE_BOLD, Fs(25), 0.0f, kScInkAccept, -1, 1.2f);
+  Decl tools;
+  tools.d.layout.childGap = Gap(Fs(10));
+  Open(tools);
+  const float fBtn = (fIn - 20) / 3;
+  if (FullSmall("rprename", fBtn, 74, PortText("Rename"), 0)) {
+    g_bRename = true;
+    g_newName = r.name;
+  }
+  FullSmall("rpsubmit", fBtn, 74, PortText("Submit Online"), 0, false);
+  if (FullSmall("rpdelete", fBtn, 74, PortText("Delete"), 0))
+    g_bDelete = true;
+  Close();
+  Close();
+}
+
+void ReplaysFull(void)
+{
+  const FullUnits units;
+  FullPanelOpen("rppanel");
+  const float W = FullWidth(), H = FullPanelHeight(), fList = 1118, fX = 14 + fList + 22, fTop = 184;
+  const char *apTabs[4];
+  for (int i = 0; i < 4; ++i)
+    apTabs[i] = PortText(kTabs[i]);
+  const int nTab = FullPageTabs("rptab", 14, 14, apTabs, 4, g_nTab);
+  if (nTab >= 0)
+    g_nTab = nTab;
+  float fFoot = 14;
+  if (g_nTab != 0) {
+    PadStart(Id("rptab", g_nTab));
+    FullNotYet(100, H - 100, TabWaits(g_nTab));
+  } else {
+    {
+      Decl s = Floating(NULL, 0, Sc(14), Sc(98), FullZ(21), CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+      Open(s);
+      const float fTimes = 1.45f;
+      const FullUnits larger(fTimes);
+      Decl q = Box("rpsearch");
+      q.d.layout.sizing.width = Fixed(Sc(330 / fTimes));
+      q.d.layout.sizing.height = Fixed(Sc(74 / fTimes));
+      SearchBox(q);
+      Close();
+    }
+    FullPick(WhoPick, 352, 98, 250, 74);
+    FullPick(GamePick, 610, 98, 262, 74);
+    FullPick(FormatPick, 880, 98, 252, 74);
+    static FullListAt s_at;
+    int nAt = -1;
+    for (size_t k = 0; k < g_shown.size(); ++k)
+      if (g_shown[k] == g_nPick)
+        nAt = static_cast<int>(k);
+    bool bTwice;
+    const int n = FullList("rplist", "rprow", 14, fTop, fList, H - fTop - 8, 107, static_cast<int>(g_shown.size()), nAt, &s_at,
+                           &bTwice, RowOf);
+    if (n >= 0 && g_shown[n] != g_nPick) {
+      g_note.clear();
+      Pick(g_shown[n]);
+    }
+    if (g_shown.empty()) {
+      Decl none = At(NULL, 40, fTop + 26, fList - 60, 0);
+      Open(none);
+      Text(g_reps.empty()
+               ? PortText("No replays yet. Each game you play leaves one here, as LastReplay and in AutoSave.")
+               : PortText("No replay matches."),
+           UI_FACE_TEXT, Fs(29), 0.0f, kScInkLabel, -1, 1.3f);
+      Close();
+    }
+    const Replay *r = Picked();
+    if (r != NULL)
+      SideFull(*r, fX, 14, W - 14 - fX, H - 26);
+    if (FullFootButton("rpwatch", &fFoot, 440, PortText("Watch Replay"), 'W', PAD_WEST, true, r != NULL && CanWatch(*r)) ||
+        (n >= 0 && bTwice))
+      Watch();
+  }
+  if (FullFootButton("rpback", &fFoot, 226, PortText("Back"), 'B', PAD_EAST))
+    g_nResult = FRONT_REPLAYS_HOME;
+  Close();
+}
+
 }  // namespace
 
 namespace FrontKit {
+
+// The picked replay's map, large, on a device's second screen; false with none to show.
+bool ReplaysLow(void)
+{
+  const Replay *r = Picked();
+  if (g_nTab != 0 || r == NULL)
+    return false;
+  const LowPane pane(r->name.c_str());
+  if (!r->bOk || r->nWidth <= 0 || r->nHeight <= 0) {
+    Decl none = Floating(NULL, 0, Sc(22), Sc(96), 11, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+    none.d.layout.sizing.width = Fixed(Sc(LowWidth() - 44));
+    Open(none);
+    FullPara(PortText("This file has no map to show."));
+    Close();
+    return true;
+  }
+  const float W = LowWidth(), fPic = 640, f = static_cast<float>(SDL_max(r->nWidth, r->nHeight));
+  const float w = fPic * r->nWidth / f, h = fPic * r->nHeight / f;
+  Decl pic = Floating(NULL, 0, Sc((W - w) / 2), Sc(86), 11, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  Open(pic);
+  MapPreview("rplowpic", g_pic.of == r->path && g_pic.w > 0 ? &g_pic : NULL, r->nTileset, "", r->nWidth, r->nHeight, w, h, 12,
+             false, r->nGameType == 0x0A);
+  Close();
+  Decl t = Floating(NULL, 0, Sc(22), Sc(86 + h + 22), 11, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  t.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+  t.d.layout.childGap = Gap(Fs(8));
+  Open(t);
+  FullText(r->map, UI_FACE_BOLD, 34, W - 44, kLbInkInfo);
+  // {0} the map's size, {1} who played whom
+  FullText(PortTextF("{0} tiles \xc2\xb7 {1}", {TilesOf(*r), r->matchup}), UI_FACE_TEXT, 27, W - 44, kScInkLabel);
+  Close();
+  return true;
+}
 
 // ---------------------------------------------------------------------------
 // The replays screen.
@@ -1127,6 +1396,7 @@ void ReplaysOpen(void)
   g_note.clear();
   g_lbOpen.clear();
   g_bRename = g_bDelete = g_bSearch = false;
+  g_nTab = 0;
   ListReplays();
   size_t nHx = 0, nBad = 0;
   for (const Replay &r : g_reps) {
@@ -1151,9 +1421,8 @@ int ReplaysResult(void)
   return g_nResult;
 }
 
-void ReplaysScreen(void)
+static void ReplaysPanel(void)
 {
-  MapPreviewFrame();
   Tabs();
   Decl panel = Box("rppanel");
   panel.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
@@ -1184,6 +1453,15 @@ void ReplaysScreen(void)
   Side();
   Close();
   Close();
+}
+
+void ReplaysScreen(void)
+{
+  MapPreviewFrame();
+  if (FullMenus())
+    ReplaysFull();
+  else
+    ReplaysPanel();
   if (g_bRename)
     RenameDialog();
   if (g_bDelete) {

@@ -38,6 +38,11 @@ struct PortHudButton {
   char cHotkey;        // the key that presses it, lowercase, or 0
   int nCostKind;       // the tooltip's kind: 1 unit, 2 upgrade, 3 tech energy, 4 tech cost, 5 cost only
   char szText[256];    // the tooltip as 1.17 writes it, its colour bytes kept
+  int nUnit;           // the unit type a kind 1 or 5 makes, or -1
+  int anCost[4];       // what it costs: minerals, gas, supply, energy, 0 for none
+  int anCostRace[4];   // whose icon each wears: 0 Zerg, 1 Terran, 2 Protoss
+  bool abShort[4];     // and what the player has too little of for it
+  int nWay;            // PORT_WAY_RALLY or PORT_WAY_PATROL for the button of either (gameplay/port_ways.h), else 0
 };
 
 // The buttons 1.17's console has beside the card, and Hyperion's own.
@@ -85,6 +90,12 @@ struct PortHudPlayer {
 };
 
 // The values, at the moment they are read. With no game, bInGame is false and the rest 0.
+// A kind of unit in a control group and how many it has.
+struct PortHudKind {
+  int nType, nCount;
+};
+enum { PORT_HUD_GROUP_KINDS = 3 };
+
 struct PortHudState {
   bool bInGame;
   bool bReplay;
@@ -113,6 +124,8 @@ struct PortHudState {
   int nIdleWorkers;
   int nArmy;                    // army.count: the player's units that fight, not workers or Overlords
   int anGroups[10];             // live units in the control groups, index 1 the key 1, index 0 the key 0
+  PortHudKind aGroupKinds[10][PORT_HUD_GROUP_KINDS];  // their kinds, the strongest first; a count of 0 for none
+  bool abGroupChosen[10];       // the group is the whole selection
   int nGroupLast;               // group.last: the group recalled last, -1 for none
   bool bTerrain;                // minimap.terrain: the minimap shows the terrain, true until its button turns it off
   bool abButton[PORT_HUD_BTN_KINDS];  // each button shown, by 1.17's rules for the game
@@ -136,6 +149,10 @@ struct PortHudState {
   // the players' stats: the side view and the popup each shown, and the popup's page
   bool bStatsSide, bStatsPopup;  // stats.side, stats.popup
   int nStatsPage;                // 0 Overview, 1 Income, 2 Army, 3 Units lost
+  // a device's lower screen (port_low.h)
+  int nLowPage;                  // low.page: the tab that is up, from 0
+  bool bLowMap;                  // low.map: it is in use and does not show the map
+  bool bLowFollow;               // low.follow: its orders come up as units are chosen
 };
 
 enum PortHudEventKind {
@@ -178,6 +195,16 @@ struct PortHudEvent {
   int nView;             // stats.show and stats.hide: 0 the side view, 1 the popup; else -1
 };
 
+// The kinds of unit selected with their counts and the share of their life they have, in the order the
+// console has them, up to nMost of them; and which one the orders shown are for (port_low.cpp). The
+// orders of one kind shown, or with bOnly it alone selected.
+struct PortHudKindLife {
+  int nType, nCount;
+  float fLife;
+};
+int PortHudKindsChosen(PortHudKindLife *pKinds, int nMost, int *pnShown);
+void PortHudKindUse(int nType, bool bOnly);
+
 // The values now (the caller's copy).
 void PortHudGet(PortHudState *pState);
 // The replay's state against its last look, its events given on a change: once a game frame, and
@@ -207,6 +234,8 @@ int PortHudButtonByName(const char *pszName);
 // on 1.17's own; a control group recalled as its key recalls it (nGroup 0 to 9).
 bool PortHudPress(int nPlace, const char **ppszWhy);
 bool PortHudPressButton(int nKind, const char **ppszWhy);
+// The player's fighting units on the screen selected, above the console; false when there are none.
+bool PortHudSelectScreen(void);
 // A player's eye on the players' board: what the player sees shown or hidden, as View Players'
 // box for them and its OK do (a replay; nSlot 0 to 7).
 bool PortHudPressEye(int nSlot, const char **ppszWhy);

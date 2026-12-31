@@ -8,4 +8,9 @@
 void PortRecordFrame(void);
 void PortRecordAfterGame(void);
 
+// The crash report (port_crash.cpp): in a game being recorded, its replay up to the frame the
+// program stopped at, written as CrashReplay.rep beside LastReplay.rep, its path in pszPath;
+// false, and nothing written, when no game is recording.
+bool PortRecordCrashReplay(char *pszPath, unsigned cchPath);
+
 #endif

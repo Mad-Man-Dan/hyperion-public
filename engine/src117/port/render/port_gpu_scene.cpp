@@ -16,6 +16,8 @@
 #include "CSShow.spv.h"
 #include "CSSceneFull.dxil.h"
 #include "CSSceneFull.spv.h"
+#include "CSSceneFullPlain.dxil.h"
+#include "CSSceneFullPlain.spv.h"
 #include "CSDistortFull.dxil.h"
 #include "CSDistortFull.spv.h"
 #include "CSShowFull.dxil.h"
@@ -29,6 +31,7 @@
 #include "CSDistort.msl.h"
 #include "CSShow.msl.h"
 #include "CSSceneFull.msl.h"
+#include "CSSceneFullPlain.msl.h"
 #include "CSDistortFull.msl.h"
 #include "CSShowFull.msl.h"
 #include "CSHud.msl.h"
@@ -79,6 +82,7 @@ static SDL_GPUComputePipeline *g_scenePipeline;
 static SDL_GPUComputePipeline *g_distortPipeline;
 static SDL_GPUComputePipeline *g_showPipeline;
 static SDL_GPUComputePipeline *g_sceneFullPipeline;  // the full colour's (stage G)
+static SDL_GPUComputePipeline *g_sceneFullPlainPipeline;  // and for a frame with no looks, marks or distortions in it
 static SDL_GPUComputePipeline *g_distortFullPipeline;
 static SDL_GPUComputePipeline *g_showFullPipeline;
 static SDL_GPUComputePipeline *g_fogLightPipeline;  // the fog's light map (fog.hlsl)
@@ -174,6 +178,7 @@ bool GpuSceneInit(void)
   g_showPipeline = GpuComputePipeline(GPU_CODE(CSShow), "CSShow");
   // The full colour (stage G); without its pipelines the map is drawn as 1.17 draws it.
   g_sceneFullPipeline = GpuComputePipeline(GPU_CODE(CSSceneFull), "CSSceneFull");
+  g_sceneFullPlainPipeline = GpuComputePipeline(GPU_CODE(CSSceneFullPlain), "CSSceneFullPlain");
   g_distortFullPipeline = GpuComputePipeline(GPU_CODE(CSDistortFull), "CSDistortFull");
   g_showFullPipeline = GpuComputePipeline(GPU_CODE(CSShowFull), "CSShowFull");
   // the camera zoomed out; without it the zoom holds at 1
@@ -186,6 +191,7 @@ bool GpuSceneInit(void)
 
 void GpuSceneRelease(void)
 {
+  GpuKeptDrop();
   for (int i = 0; i < SCENE_STORES; ++i) {
     if (g_sceneStore[i].pBuffer != NULL)
       SDL_ReleaseGPUBuffer(g_device, g_sceneStore[i].pBuffer);
@@ -202,7 +208,7 @@ void GpuSceneRelease(void)
   g_nSceneDown = 0;
   g_nSceneTileset = 0;
   g_nSceneAtlasSerial = 0;
-  SDL_GPUComputePipeline **app[] = {&g_scenePipeline, &g_distortPipeline, &g_showPipeline, &g_sceneFullPipeline,
+  SDL_GPUComputePipeline **app[] = {&g_scenePipeline, &g_distortPipeline, &g_showPipeline, &g_sceneFullPipeline, &g_sceneFullPlainPipeline,
                                     &g_distortFullPipeline, &g_showFullPipeline, &g_hudPipeline, &g_fogLightPipeline};
   for (SDL_GPUComputePipeline **pp : app) {
     if (*pp != NULL)
@@ -1009,17 +1015,20 @@ static void GpuSceneRun(SDL_GPUCommandBuffer *pCmd, const SceneFrame *pFrame, co
   static std::vector<GpuDistortAt> s_at;
   s_at.clear();
   const int nBufferRows = static_cast<int>(lay.nBuffer / params.nWidth);
-  for (Uint32 n = 0; n < lay.nMapPrims; ++n)
+  // none where the squares hold them and the pass below draws them itself (nDistortIn)
+  for (Uint32 n = 0; n < lay.nMapPrims && pFrame->nDistortIn == 0; ++n)
     if ((pRun[n].nKind & 0xFF) == SCENE_PRIM_DISTORT) {
       GpuDistortAt at;
       GpuDistortOf(pFrame, n, params, nBufferRows, &at);
       s_at.push_back(at);
     }
+  const bool bPlain = pFrame->nDistortIn == 0 && params.nLooksAt == 0 && params.nMarksAt == 0 && g_sceneFullPlainPipeline != NULL;
+  SDL_GPUComputePipeline *const pScene = !bFull ? g_scenePipeline : bPlain ? g_sceneFullPlainPipeline : g_sceneFullPipeline;
   params.nFromTerrain = 1;
   params.nFirst = 0;
   params.nOrigin = 0;
   params.nLast = s_at.empty() ? lay.nMapPrims : s_at[0].nPrim;
-  GpuSceneDispatch(pCmd, bFull ? g_sceneFullPipeline : g_scenePipeline, params, (params.nWidth / 4 + 7) / 8,
+  GpuSceneDispatch(pCmd, pScene, params, (params.nWidth / 4 + 7) / 8,
                    (params.nRows + 7) / 8);
   params.nFromTerrain = 0;
   for (size_t i = 0; i < s_at.size();) {
@@ -1044,7 +1053,7 @@ static void GpuSceneRun(SDL_GPUCommandBuffer *pCmd, const SceneFrame *pFrame, co
       nB /= d;
       const Uint32 nX0 = static_cast<Uint32>(nL) & ~3u;
       params.nOrigin = nX0 | (static_cast<Uint32>(nT) << 16);
-      GpuSceneDispatch(pCmd, bFull ? g_sceneFullPipeline : g_scenePipeline, params,
+      GpuSceneDispatch(pCmd, pScene, params,
                        ((static_cast<Uint32>(nR) + 1 - nX0 + 3) / 4 + 7) / 8,
                        (static_cast<Uint32>(nB - nT) + 1 + 7) / 8);
       params.nOrigin = 0;
@@ -1187,6 +1196,9 @@ bool PortGpuScene(const SceneFrame *pFrame, const SDL_Color *pColors, bool bChec
 {
   if (g_device == NULL || g_scenePipeline == NULL || pFrame == NULL)
     return false;
+  // the stores and the map layer may be made again below: the last frame is not shown again
+  // until this one is presented
+  GpuKeptDrop();
   if (pFrame->pGame == NULL)
     bCheck = false;  // the software drew nothing to compare with
   const bool bShow = pFrame->nStage == SCENE_SCREEN && pFrame->pCopied != NULL;

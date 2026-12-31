@@ -101,6 +101,9 @@ BOOL LoadMapPass2(const char *pszName);                              // 0x469B80
 // The unit in ECX, its CHK entry's properties in EDX.
 struct chk_unit_props_t;
 void apply_unit_properties(CUnit *pUnit, chk_unit_props_t *pProps);  // 0x46A420, 481 B
+// Hyperion: a 36-byte UNIT record's unit made with its properties, as maphdr_UNIT makes one,
+// without its links to another; NULL where it cannot be made.
+CUnit *MapUnitFromRecord(const void *pRecord);
 
 // sub_469810 -- the addon half of the map-load fixup pass.
 maplink_t *sub_469810(maplink_t *pNode);                             // 0x469810, 200 B

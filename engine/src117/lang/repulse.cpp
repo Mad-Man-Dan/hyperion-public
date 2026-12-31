@@ -48,6 +48,8 @@ extern LONG sgnStagedDX_g;
 #else
 extern LONG sgnStagedDY_g;
 #endif
+// Hyperion: the staged position is the thread's own while it walks a cell (cells.h)
+#include "../h/cellglobals.h"
 
 // The unit's repulse bytes at +0x14C..+0x14F, inside CUnit::_unmapped_138.
 #define REPULSE_FLAGS(u)   ((u)->_unmapped_138[0x14])

@@ -8,8 +8,9 @@
 // distance from every start to every other base. A base no start's main or natural may turn rich
 // by the mutator's choice: any (past the naturals), one at least a radius from every start in a
 // straight line, or the farthest only; at the chance chosen, rolled once for each set of bases
-// that mirror one another, so every player gets the same. Every base turns every mineral field
-// and geyser rich (Gold Rush), mains and naturals too.
+// that mirror one another, so every player gets the same. Everywhere turns every mineral field
+// and geyser rich (Gold Rush), mains and naturals too, and Starting bases the main of each start
+// a player holds.
 //
 // The game's simulation reads one byte a unit (the resource, and whether a worker's load came
 // from one), kept with the trainer's snapshots, saved in a Hyperion save and part of the sync

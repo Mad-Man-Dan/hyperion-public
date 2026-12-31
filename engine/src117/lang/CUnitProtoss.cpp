@@ -213,7 +213,7 @@ void CUnit::RemoveFromPsiLink()
 {
   CUnit *pPrev = this->pPsiLinkPrev;
   if (pPrev != NULL)
-    pPrev->pPsiLinkNext = this->pPsiLinkNext;
+    pPrev->pPsiLinkNext = this->pPsiLinkNext.v;
 
   CUnit *pNext = this->pPsiLinkNext;
   if (pNext != NULL)
@@ -701,7 +701,7 @@ void CUnit::CopyStatus(CUnit *pOther)
     this->bParalyzeTimer = pOther->bParalyzeTimer;
   if (pOther->bIrradiateTimer > this->bIrradiateTimer) {
     this->bIrradiateTimer = pOther->bIrradiateTimer;
-    this->pIrradiateSource = pOther->pIrradiateSource;
+    this->pIrradiateSource = pOther->pIrradiateSource.v;
     this->bIrradiatePlayer = pOther->bIrradiatePlayer;
   }
   if (pOther->bStasisTimer > this->bStasisTimer)
@@ -886,7 +886,7 @@ void DestroyPsiLinks() {
       pUnit->pPowerTemplate->Kill();
     pUnit->pPowerTemplate = NULL;
     if (pUnit->pPsiLinkPrev)
-      pUnit->pPsiLinkPrev->pPsiLinkNext = pUnit->pPsiLinkNext;
+      pUnit->pPsiLinkPrev->pPsiLinkNext = pUnit->pPsiLinkNext.v;
     if (pUnit->pPsiLinkNext)
       pUnit->pPsiLinkNext->pPsiLinkPrev = pUnit->pPsiLinkPrev;
     if (sgJuiceLink_g == pUnit)

@@ -30,7 +30,7 @@ const char *const kNames[] = {
     "replay.length", "replay.tv", "replay.follow", "players.count", "stats.side", "stats.popup", "stats.page",
     "teams.count", "replay.seeking", "replay.live", "group.0.count", "group.1.count", "group.2.count",
     "group.3.count", "group.4.count", "group.5.count", "group.6.count", "group.7.count", "group.8.count",
-    "group.9.count"};
+    "group.9.count", "low.page", "low.map", "low.follow"};
 const int kNameCount = static_cast<int>(sizeof kNames / sizeof kNames[0]);
 enum {
   N_MINERALS, N_GAS, N_SUPPLY_USED, N_SUPPLY_MAX, N_TIME, N_TIME_SECONDS, N_APM, N_SELECTION_COUNT, N_UNIT_NAME,
@@ -39,7 +39,8 @@ enum {
   N_SELECTION_SUBGROUPS, N_GROUP_LAST, N_GAME_MULTIPLAYER, N_GAME_OBSERVER, N_GAME_REPLAY, N_MINIMAP_TERRAIN,
   N_ARMY_COUNT, N_REPLAY_PAUSED, N_REPLAY_SPEED, N_REPLAY_STEP, N_REPLAY_PROGRESS, N_REPLAY_ELAPSED,
   N_REPLAY_LENGTH, N_REPLAY_TV, N_REPLAY_FOLLOW, N_PLAYERS_COUNT, N_STATS_SIDE, N_STATS_POPUP, N_STATS_PAGE,
-  N_TEAMS_COUNT, N_REPLAY_SEEKING, N_REPLAY_LIVE, N_GROUP_0
+  N_TEAMS_COUNT, N_REPLAY_SEEKING, N_REPLAY_LIVE, N_GROUP_0,
+  N_LOW_PAGE = N_GROUP_0 + 10, N_LOW_MAP, N_LOW_FOLLOW
 };
 
 // JavaScript's String(number), near enough for a file's values: whole numbers without a point,
@@ -430,6 +431,9 @@ void HudEnv::Fill(const PortHudState &s) {
   values[N_REPLAY_SEEKING] = HudVal::Bool(s.bSeeking);
   for (int g = 0; g < 10; ++g)
     values[N_GROUP_0 + g] = HudVal::Num(s.anGroups[g]);
+  values[N_LOW_PAGE] = HudVal::Num(s.nLowPage);
+  values[N_LOW_MAP] = HudVal::Bool(s.bLowMap);
+  values[N_LOW_FOLLOW] = HudVal::Bool(s.bLowFollow);
   // the mode's values as its scripts last set them; a value that reads as a number is one, so a
   // design can count with it
   for (size_t i = 0; i < g_modeNames.size(); ++i) {

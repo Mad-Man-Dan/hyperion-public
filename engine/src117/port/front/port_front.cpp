@@ -18,6 +18,8 @@
 #include <SDL3/SDL.h>
 #include "../platform/port_log.h"  // PortLogger
 #include "port_frontkit.h"
+#include "port_frontdevice.h"
+#include "port_gamemenu.h"
 #include "port_frontscreens.h"
 #include "../lab/port_labfarm.h"  // PortLabFarmPump
 #include "../platform/port_discord.h"  // PortDiscordPump
@@ -32,6 +34,7 @@
 #include "gluCmpgn.h"        // ReadCharacterFile
 #include "net_glue.h"        // SetLocalPlayerName
 #include "glues.h"           // glues_reset_prev_pal
+#include "gluRdy.h"          // PortMusicPlaying, snd_play_music
 #include "../tools/port_control.h"
 #include "../render/port_gpu.h"
 #include "../lan/port_front_lan.h"   // Lan::ServerStart, Lan::ToConsole
@@ -261,12 +264,16 @@ void Choose(const char *pszId)
   }
 }
 
-// Menu background quality: 0 Auto, 1 High, 2 Low ("menuQuality"); -1 until read.
+// Menu background quality: 0 Auto, 1 High, 2 Low, 3 Medium ("menuQuality"); -1 until read.
 int g_nMenuQuality = -1;
 
 // Auto's share of the planet's lines, lowered while frames come slower than the display's
-// refresh and kept for the run.
+// refresh and kept for the run. A device on a battery begins at Medium's.
+#ifdef SDL_PLATFORM_ANDROID
+float g_fPlanetAuto = 0.75f;
+#else
 float g_fPlanetAuto = 1.0f;
+#endif
 
 double g_dPlanetSlowS = 0.0;
 
@@ -279,19 +286,31 @@ int MenuQuality(void)
   if (g_nMenuQuality < 0) {
     double d = 0.0;
     PortSettingNumber("hyperion", "menuQuality", &d);
-    g_nMenuQuality = d >= 0.0 && d <= 2.0 ? static_cast<int>(d) : 0;
+    g_nMenuQuality = d >= 0.0 && d <= 3.0 ? static_cast<int>(d) : 0;
   }
   return g_nMenuQuality;
 }
 
-// The planet's lines as a share of the frame's: no more than 1440 (High), 720 (Low), or
-// Auto's share of High's.
+// The planet's lines as a share of the frame's: all of them up to 1440 (High), three quarters of
+// those (Medium), half (Low), or Auto's share.
 float PlanetScale(int nHeight)
 {
   const int nQuality = MenuQuality();
-  const float fLines = nQuality == 2 ? 720.0f : 1440.0f;
-  const float fHigh = nHeight > fLines ? fLines / nHeight : 1.0f;
-  return nQuality == 0 ? fHigh * g_fPlanetAuto : fHigh;
+  const float fHigh = nHeight > 1440 ? 1440.0f / nHeight : 1.0f;
+  return fHigh * (nQuality == 0 ? g_fPlanetAuto : nQuality == 3 ? 0.75f : nQuality == 2 ? 0.5f : 1.0f);
+}
+
+// Whether this frame shows the planet as the last one drew it. Its turn is a few pixels a second, so
+// while the camera stands twenty pictures a second of it look the same as the display's sixty and
+// more, and drawing it is most of what the menus cost.
+bool PlanetKept(void)
+{
+  static Uint64 s_nDrawn;
+  const Uint64 nNow = SDL_GetTicksNS();
+  if (WorldStill() && nNow - s_nDrawn < 48000000)
+    return true;
+  s_nDrawn = nNow;
+  return false;
 }
 
 // Auto: over each 30 frames, when they came more than a fifth slower than the refresh, the
@@ -344,8 +363,14 @@ bool FrontInputMsg(void *hWnd, unsigned int uMsg, unsigned long long wParam, lon
     if (uMsg == 0x20A)  // WM_MOUSEWHEEL; its position is the screen's, not the client's
       g_nWheel += static_cast<short>((wParam >> 16) & 0xFFFF);
     if (uMsg != 0x20A) {
-      g_mouseX = static_cast<float>(static_cast<short>(lParam & 0xFFFF));
-      g_mouseY = static_cast<float>(static_cast<short>((lParam >> 16) & 0xFFFF));
+      const float fX = static_cast<float>(static_cast<short>(lParam & 0xFFFF));
+      const float fY = static_cast<float>(static_cast<short>((lParam >> 16) & 0xFFFF));
+      if (PadMouse(fX, fY, uMsg == 0x200))
+        return true;  // a controller has selected something, and no hand is on the mouse
+      if (TouchMessage(uMsg, fX, fY))
+        return true;
+      g_mouseX = fX;
+      g_mouseY = fY;
     }
     if (uMsg == 0x201) {          // WM_LBUTTONDOWN
       g_bDown = true;
@@ -386,15 +411,19 @@ void FrameBegin(void)
   g_customs.clear();
   if (g_bPressed)
     g_nPressedOn = 0;
+  TouchFrameBegin();
 }
 
 // And what it ends with, once laid out: the frame's input used up.
 void FrameEnd(void)
 {
+  PadFrameEnd();
   g_bPressed = g_bReleased = false;
+  TouchFrameEnd();
   g_keys.clear();
   g_typed.clear();
   g_nWheel = 0;
+  KitFrameEnd();
   ++g_nFrameNo;
 }
 
@@ -406,6 +435,9 @@ int ScDialog(const char *pszTitle, const char *pszBody, const char *const *ppszB
   static unsigned s_nLast = ~0u;
   const bool bFirst = s_nLast + 1 != g_nFrameNo;
   s_nLast = g_nFrameNo;
+  const float fTop = Sc(400);
+  const ZoomIn zoom(860);
+  PadLayer("dlgbox");
   Decl scrim;
   scrim.d.id = Id("dlgscrim");
   scrim.d.layout.sizing.width = Fixed(static_cast<float>(UiWidth()));
@@ -424,7 +456,7 @@ int ScDialog(const char *pszTitle, const char *pszBody, const char *const *ppszB
   d.d.floating.attachTo = CLAY_ATTACH_TO_ROOT;
   d.d.floating.attachPoints.element = CLAY_ATTACH_POINT_CENTER_TOP;
   d.d.floating.attachPoints.parent = CLAY_ATTACH_POINT_CENTER_TOP;
-  d.d.floating.offset.y = Sc(400);
+  d.d.floating.offset.y = fTop;
   d.d.floating.zIndex = 101;
   static UiCustom frame = {0.0f, DrawScFrame, const_cast<UiColor *>(&kScFillSolid)};
   d.d.custom.customData = &frame;
@@ -439,14 +471,18 @@ int ScDialog(const char *pszTitle, const char *pszBody, const char *const *ppszB
   row.d.layout.childGap = Gap(Fs(10));
   Open(row);
   int nChosen = -1;
+  // yes and no have a controller's A and B to themselves, so neither is to be selected first
+  PadLeave *pLeave = nButtons <= 2 ? new PadLeave : NULL;
   for (int k = 0; k < nButtons; ++k) {
     Decl b;
+    b.nPad = nButtons <= 2 && k == 0 ? PAD_SOUTH : k > 0 && k == nButtons - 1 ? PAD_EAST : b.nPad;
     b.d.id = Id("dlgbtn", k);
     b.d.layout.sizing.width = Fit();
     b.d.layout.sizing.height = Fixed(Sc(52));
     if (ScButton(b, ppszButtons[k], pszKeys[k], k == 0))
       nChosen = k;
   }
+  delete pLeave;
   Close();
   Close();
   for (int k = 0; k < nButtons && nChosen < 0 && !bFirst; ++k)
@@ -470,10 +506,55 @@ void MenuKeys(void)
     }
 }
 
+// The controller's shoulder buttons along the bar: home, then the sections and Mods, round. A room
+// on the network is not left by them, and the set-up has tabs of its own.
+void BarStep(void)
+{
+  if (DialogWasUp() || g_fOut >= 0.0f || g_fLeave >= 0.0f)
+    return;
+  if ((g_nScreen == SCREEN_SKIRMISH && SkirmishTabStep()) || (g_nScreen == SCREEN_LAN && LanTabStep()) ||
+      (g_nScreen == SCREEN_SCORE && ScoreTabStep()) || (g_nScreen == SCREEN_BENCH && BenchTabStep()))
+    return;
+  std::vector<const char *> ids = {"menu"};
+  for (const NavEntry &n : kNav)
+    if (strcmp(n.pszId, "menu") != 0)
+      ids.push_back(n.pszId);
+  const int n = static_cast<int>(ids.size());
+  int nAt = -1;
+  for (int i = 0; i < n; ++i)
+    if (strcmp(ids[i], g_bMods ? "mods" : ScreenId()) == 0)
+      nAt = i;
+  if (nAt < 0 && g_nScreen == SCREEN_BENCH && FullMenus())
+    nAt = 0;  // a device's home has it
+  if (nAt < 0)
+    return;  // a mod's own screen, or the score's
+  do
+    nAt = TabStepped(nAt, n);
+  while (!Enabled(ids[nAt]));
+  if (g_bMods) {
+    ModsClose();
+    if (strcmp(ids[nAt], "menu") == 0)
+      return;
+  }
+  NavPick(ids[nAt]);
+}
+
+// Whether the shoulder buttons step along the bar here, which then has their icons.
+bool BarSteps(void)
+{
+  if ((g_nScreen == SCREEN_SKIRMISH && SkirmishHasTabs()) || (g_nScreen == SCREEN_LAN && LanHasTabs()))
+    return false;
+  return g_nScreen != SCREEN_SCORE && (g_nScreen != SCREEN_BENCH || FullMenus()) && g_nScreen != SCREEN_TRAINER && g_nScreen != SCREEN_LAB;
+}
+
 void Keys(void)
 {
   if (g_nConfirm != CONFIRM_NONE)
     return;  // the dialog reads its own
+  if (PadBit(PAD_SELECT) && !g_bMenuOpen && !g_bSettings && !g_bMods && !NotesUp() && (PadFront() == 0 || ProfileCardUp())) {
+    CardToggle();
+    return;
+  }
   if (ProfileKeys())
     return;
   if (g_bMenuOpen) {
@@ -487,6 +568,10 @@ void Keys(void)
   }
   if (g_bSettings) {
     SettingsKeys();
+    return;
+  }
+  if (g_nTabStep != 0) {
+    BarStep();
     return;
   }
   if (g_nScreen == SCREEN_SKIRMISH) {
@@ -550,7 +635,11 @@ void Keys(void)
     return;
   }
   if (Key(VK_ESCAPE)) {
-    Choose("exit");
+    // a device's Back is easily pressed without meaning to
+    if (FullMenus())
+      g_nConfirm = CONFIRM_EXIT;
+    else
+      Choose("exit");
     return;
   }
   if (Key('N')) {
@@ -745,6 +834,16 @@ void LeaveBlack(int nWidth, int nHeight)
            UiRgb(0x000000, UiEase(UiSpan(g_fLeave, 0.3f, 0.8f))));
 }
 
+// Whether a screen's panel fills a device's screen, so that nothing of the world shows; not while
+// it fades.
+bool Covered(void)
+{
+  if (!FullMenus() || (g_nScreen == SCREEN_HOME && !g_bMods) || g_fOut >= 0.0f || g_fSwitch >= 0.0f || g_fLeave >= 0.0f)
+    return false;
+  return g_bMods || g_nScreen == SCREEN_SKIRMISH || g_nScreen == SCREEN_CAMPAIGN || g_nScreen == SCREEN_BENCH ||
+         g_nScreen == SCREEN_REPLAYS || (g_nScreen == SCREEN_LAN && LanFull());
+}
+
 // Any press or key brings the whole entrance in at once.
 void EnterSkip(void)
 {
@@ -752,8 +851,35 @@ void EnterSkip(void)
   WorldIntroSkip();
 }
 
+// What a device's second screen shows with the screen there is.
+void Low(void)
+{
+  if (!LowShown())
+    return;
+  const bool bOver = g_bMenuOpen || g_bSettings || g_nConfirm != CONFIRM_NONE || NotesUp() || ProfileOver() || DialogWasUp();
+  if (bOver)
+    LowFocus(false);
+  if (g_bSettings || g_nConfirm != CONFIRM_NONE || NotesUp() || ProfileOver() || (DialogWasUp() && !g_bMenuOpen))
+    LowSay(PortText("Answer on the upper screen."));
+  else if (g_nScreen == SCREEN_SKIRMISH && !g_bMenuOpen)
+    SkirmishLow();
+  else if (g_nScreen == SCREEN_CAMPAIGN && !g_bMenuOpen && !bOver)
+    CampaignLow();
+  else if (g_nScreen == SCREEN_BENCH && !g_bMenuOpen && !bOver)
+    BenchLow();
+  else if (g_bMods && !g_bMenuOpen && !bOver)
+    ModsLow();
+  else if (g_bMenuOpen || bOver ||
+           !((g_nScreen == SCREEN_REPLAYS && ReplaysLow()) || (g_nScreen == SCREEN_LAN && LanLow())))
+    LowHome();
+}
+
 void Home(void)
 {
+  if (FullMenus()) {
+    const FullUnits units;
+    PadHintsAt(UiWidth() - Sc(122), UiHeight() - Sc(44));
+  }
   Decl root;
   root.d.id = Id("root");
   root.d.layout.sizing.width = Grow();
@@ -792,24 +918,31 @@ void Home(void)
       NotesDialog();
     if (g_nConfirm != CONFIRM_NONE)
       Confirm();
+    Low();
     Close();
     return;
   }
-  Hero();
-  Plate();
-  News();
+  const bool bModsFull = g_bMods && FullMenus();  // a device's Mods is a section as the others are
+  if (bModsFull) {
+    ModsFull();
+  } else {
+    Hero();
+    Plate();
+    News();
+  }
   ProfileScreen();
   Enter();
   if (g_bMenuOpen)
     MenuPanel();
   if (g_bSettings)
     SettingsDialog();
-  if (g_bMods)
+  if (g_bMods && !bModsFull)
     ModsDialog();
   if (NotesUp())
     NotesDialog();
   if (g_nConfirm != CONFIRM_NONE)
     Confirm();
+  Low();
   Close();
 }
 
@@ -817,12 +950,12 @@ void LogState(void)
 {
   static std::string s_last;
   char sz[160];
-  SDL_snprintf(sz, sizeof sz, "menu %s, notifications %s, %d notes, mod %s, mods %s%s, settings %s%s%s, tip %d",
+  SDL_snprintf(sz, sizeof sz, "menu %s, notifications %s, %d notes, mod %s, mods %s%s, settings %s%s%s",
                g_bMenuOpen ? "open" : "shut", g_bNewsOpen ? "open" : "folded", NotesLeft(), ActiveMod().name.c_str(),
                g_bMods ? "open on " : "shut", g_bMods ? PortMods()[g_nModPick].name.c_str() : "",
                g_bSettings ? "open on " : "shut", g_bSettings ? kTabs[g_nTab].pszId : "",
                g_nConfirm == CONFIRM_RESTORE ? ", asking to restore"
-               : g_nConfirm == CONFIRM_RESTART || g_nConfirm == CONFIRM_MOD_RESTART ? ", restart needed" : "", g_nTip);
+               : g_nConfirm == CONFIRM_RESTART || g_nConfirm == CONFIRM_MOD_RESTART ? ", restart needed" : "");
   if (g_nScreen != SCREEN_HOME)
     SDL_snprintf(sz, sizeof sz, "%s", ScreenId());
   if (s_last != sz) {
@@ -864,6 +997,7 @@ void RunScreen(int nWindowW, int nWindowH, float fRefresh)
   const int nMode = gwGameMode;
 
   g_bUp = true;
+  PadReset();
   g_bDown = g_bPressed = g_bReleased = false;
   g_keys.clear();
   g_typed.clear();
@@ -925,19 +1059,27 @@ void RunScreen(int nWindowW, int nWindowH, float fRefresh)
     const double dSince = (nNow - nStart) / dFreq;
     nLast = nNow;
     g_fFrameDt = static_cast<float>(dt > 0.1 ? 0.1 : dt);
-    WorldStep(dt);
+    WorldStep(dt, MenuQuality() == 2);
+    const std::string planet = PortGpuPlanetNote();
+    if (!planet.empty()) {
+      FrontLog("%s\n", planet.c_str());
+      // the frames its maps went up in say nothing of how fast the card draws it
+      g_dPlanetSlowS = 0.0;
+      g_nPlanetFrames = 0;
+      g_nPlanetSettle = 10;
+    }
     if (const char *pszThen = ProfileThen())
       Choose(pszThen);
     if (ProfileChanged() && g_nScreen == SCREEN_CAMPAIGN)
       CampaignReread();
     if (g_fEnter >= 0.0f) {
-      if (g_bPressed || !g_keys.empty() || g_nScreen != SCREEN_HOME)
+      if (g_bPressed || !g_keys.empty() || PadAny() || LowAny() || g_nScreen != SCREEN_HOME)
         EnterSkip();
       else
         g_fEnter += static_cast<float>(dt);
     }
     if (g_fReturn >= 0.0f)
-      g_fReturn = g_bPressed || !g_keys.empty() ? -1.0f : g_fReturn + static_cast<float>(dt);
+      g_fReturn = g_bPressed || !g_keys.empty() || PadAny() || LowAny() ? -1.0f : g_fReturn + static_cast<float>(dt);
     // the switch's fades go on by a frame's time, but at most a 30th of a second a frame, so a
     // slow frame as a screen first draws does not take them in one step
     const float fStep = static_cast<float>(dt < 1.0 / 30.0 ? dt : 1.0 / 30.0);
@@ -948,6 +1090,8 @@ void RunScreen(int nWindowW, int nWindowH, float fRefresh)
     if (g_fOut >= 0.0f && g_pszOut != NULL) {
       g_fOut += fStep;
       g_bDown = g_bPressed = g_bReleased = false;
+      PadDrop();
+      LowFrameEnd();
       g_keys.clear();
       g_typed.clear();
       if (g_fOut >= kOutS) {
@@ -965,6 +1109,8 @@ void RunScreen(int nWindowW, int nWindowH, float fRefresh)
     if (g_fLeave >= 0.0f) {
       g_fLeave += static_cast<float>(dt);
       g_bDown = g_bPressed = g_bReleased = false;
+      PadDrop();
+      LowFrameEnd();
       g_keys.clear();
       g_typed.clear();
       if (g_fLeave >= 1.1f) {
@@ -986,6 +1132,7 @@ void RunScreen(int nWindowW, int nWindowH, float fRefresh)
     if (!bBegun) {
       ++nFailed;
       Keys();
+      PadDrop();
       g_keys.clear();
       g_typed.clear();
       if (nFrames == 0 && nFailed >= 10) {
@@ -1002,14 +1149,21 @@ void RunScreen(int nWindowW, int nWindowH, float fRefresh)
       if (bTrace)
         FrontLog("frame %u: %dx%d\n", nFrames, nWidth, nHeight);
       UiBegin(nWidth, nHeight);
+      UiZoom(MenuZoom());
       FrameBegin();
-      UiPlanet(0.0f, 0.0f, static_cast<float>(nWidth), static_cast<float>(nHeight));
+      LowBegin();
+      const bool bCovered = Covered();
+      if (!bCovered)
+        UiPlanet(0.0f, 0.0f, static_cast<float>(nWidth), static_cast<float>(nHeight));
       Keys();
       if (bTrace)
         FrontLog("frame %u: layout\n", nFrames);
       UiLayoutBegin(g_mouseX, g_mouseY, g_bDown);
       LayoutCheckBegin();
       Home();
+      // not while the screen comes in or goes
+      if (g_fOut < 0.0f && g_fLeave < 0.0f && g_fSwitch < 0.0f && (g_fEnter < 0.0f || !g_bEnterAll || g_fEnter > 1.4f))
+        PadDraw(g_nScreen != SCREEN_SCORE);
       if (g_nScreen == SCREEN_SKIRMISH && g_nChoice == 0)
         g_nChoice = SkirmishResult();
       else if (g_nScreen == SCREEN_CAMPAIGN && g_nChoice == 0)
@@ -1076,6 +1230,7 @@ void RunScreen(int nWindowW, int nWindowH, float fRefresh)
       Leave();
       SwitchIn();
       UiLayoutEnd();
+      LowEnd();
       ReturnBlack(nWidth, nHeight);
       LeaveBlack(nWidth, nHeight);
       LogState();
@@ -1083,10 +1238,12 @@ void RunScreen(int nWindowW, int nWindowH, float fRefresh)
         FrontLog("frame %u: drawn\n", nFrames);
       PlanetParams params;
       WorldParams(nWidth, nHeight, &params);
+      PlanetReal real;
+      const bool bReal = WorldReal(nWidth, nHeight, &real);
       int nPrims = 0;
       const UiPrim *pPrims = UiPrims(&nPrims);
       // the planet at no more than 1440 lines: it is soft, and the shader is the frame's cost;
-      // fewer with Menu background quality's Low, or Auto on a card that cannot keep up
+      // fewer with Menu background quality's Medium and Low, or Auto on a card that cannot keep up
       const float fPlanetScale = PlanetScale(nHeight);
       std::string toolSnap;
       const bool bToolSnap = PortControlFrontSnap(&toolSnap);
@@ -1094,8 +1251,9 @@ void RunScreen(int nWindowW, int nWindowH, float fRefresh)
       const Uint64 nLaidOut = SDL_GetPerformanceCounter();
       if (PortGpuUiShown())
         ++nShown;
-      const bool bSaved = PortGpuUiEnd(nWidth, nHeight, &params, fPlanetScale, pPrims, nPrims,
-                                       bToolSnap ? toolSnap.c_str() : bSnap ? pszSnap : NULL);
+      const bool bSaved = PortGpuUiEnd(nWidth, nHeight, &params, bReal ? &real : NULL, fPlanetScale, pPrims, nPrims,
+                                       bToolSnap ? toolSnap.c_str() : bSnap ? pszSnap : NULL, bCovered || PlanetKept());
+      PortGpuLowStep();
       const Uint64 nEnded = SDL_GetPerformanceCounter();
       dWaitS += (nBegun - nBegin) / dFreq;
       dLayoutS += (nLaidOut - nBegun) / dFreq;
@@ -1124,9 +1282,14 @@ void RunScreen(int nWindowW, int nWindowH, float fRefresh)
     // the display's pace
     const double dSpent = (SDL_GetPerformanceCounter() - nNow) / dFreq;
     if (dSpent < dFrame)
+#ifdef SDL_PLATFORM_ANDROID
+      SDL_DelayNS(static_cast<Uint64>((dFrame - dSpent) * 1e9));  // DelayPrecise spins its end
+#else
       SDL_DelayPrecise(static_cast<Uint64>((dFrame - dSpent) * 1e9));
+#endif
   }
   g_bUp = false;
+  LowEnd(false);
   FrontLog("front: %u frames in %.1f s; chose %d\n", nFrames, (SDL_GetPerformanceCounter() - nStart) / dFreq, g_nChoice);
   if (nFrames != 0)
     FrontLog("front: %u of the frames shown; a frame %.2f ms waiting for the swapchain, %.2f ms laying out, %.2f ms "
@@ -1144,6 +1307,41 @@ using namespace Front;
 int PortFrontActive(void)
 {
   return g_bUp;
+}
+
+void PortFrontTabStep(int nStep)
+{
+  if (PortFrontPadUp())
+    g_nTabStep = nStep;
+}
+
+bool PortFrontPadUp(void) { return g_bUp || PortGameMenuUp(); }
+
+bool PortFrontPadButton(int nButton, bool bDown)
+{
+  if (!PortFrontPadUp())
+    return false;
+  // home has nothing to go back to, and Escape there ends the program
+  if (nButton == PAD_EAST && g_bUp && g_nScreen == SCREEN_HOME && PadFront() == 0)
+    return true;
+  return PadPress(nButton, bDown);
+}
+
+void PortFrontLowTouch(int nKind, float x, float y)
+{
+  LowTouch(nKind, x, y);
+  if (!g_bUp)
+    PortPresentRedraw();
+}
+
+void PortFrontPadStick(bool bMoved, float *pfX, float *pfY)
+{
+  if (!PortFrontPadUp())
+    return;
+  if (bMoved)
+    PadStickTo(*pfX, *pfY);
+  else
+    PadStickFrom(pfX, pfY);
 }
 
 const char *PortFrontScreen(void)
@@ -1189,6 +1387,7 @@ int PortFrontPassProfile(void)
 
 void PortFrontProfileChosen(const char *pszName)
 {
+  CampaignAtRead();
   PortSettingSetString("hyperion", "profile", pszName);
 }
 
@@ -1213,12 +1412,12 @@ const char *PortFrontAfterProfile(void)
 // screens on the way stay unseen behind this one's last frame (PortPresentFrontKeep).
 static void FrontHandBack(bool bComesBack = false)
 {
-  PortPresentFrontEnd();
-  glues_reset_prev_pal();
   if (bComesBack) {
-    PortPresentFrontKeep();
+    PortPresentFrontKeep();  // before the end, which cages the pointer for the game otherwise
     g_qwHandedBack = SDL_GetTicksNS();
   }
+  PortPresentFrontEnd();
+  glues_reset_prev_pal();
 }
 
 // A seat of a LAN room (--join) where the front end cannot draw, a browser's: no
@@ -1295,7 +1494,8 @@ int PortFrontMainMenu(int *pbExpansion)
   g_bMenuOpen = false;
   g_nMod = PortModActive();
   g_bMods = false;
-  WorldSetPlanet(ActiveMod().world.c_str(), true);
+  CampaignAtRead();  // a game or a mission may have moved the profile on
+  WorldSetPlanet(HomeWorld(), true);
   if (const char *pszWorld = SDL_getenv("HYPERION_FRONT_WORLD"))
     WorldSetPlanet(pszWorld, true);
   // a section another screen's bar chose (g_pszSwitch): chosen here before a frame of home is
@@ -1413,6 +1613,14 @@ int PortFrontMainMenu(int *pbExpansion)
   return g_nChoice;
 }
 
+// The menus' music on a screen a game came back to, as classic's main menu starts it. One fading
+// into it from the score screen counts as playing.
+static void MenusMusic(void)
+{
+  if (PortMusicPlaying() < 0)
+    snd_play_music(0x16);
+}
+
 // Skirmish, in Play Custom's place (do_create_dlg, single player): 0x0C when the game is made,
 // 0 for home, -1 when the front end is off and Play Custom runs.
 int PortFrontSkirmish(int nSpeed)
@@ -1433,6 +1641,7 @@ int PortFrontSkirmish(int nSpeed)
   // back from a game: out of black, unless the score screen was up, which it takes over from
   g_fReturn = g_bBackFromGame && !g_bFromScore ? 0.0f : -1.0f;
   g_bBackFromGame = g_bFromScore = false;
+  MenusMusic();
   RunScreen(nWindowW, nWindowH, fRefresh);
   g_nScreen = SCREEN_HOME;
   FrontHandBack(g_nChoice == FRONT_SKIRMISH_HOME && !g_bExitNext);
@@ -1463,6 +1672,7 @@ int PortFrontReplays(void)
   ReplaysOpen();
   g_fReturn = g_bBackFromGame && !g_bFromScore ? 0.0f : -1.0f;
   g_bBackFromGame = g_bFromScore = false;
+  MenusMusic();
   RunScreen(nWindowW, nWindowH, fRefresh);
   ReplaysClose();
   // the replay was made ready at Watch; it starts now the screen is black
@@ -1599,6 +1809,7 @@ int PortFrontCampaign(void)
   g_bSettings = false;
   WorldSetView("campaign", false);
   CampaignOpen();
+  MenusMusic();
   RunScreen(nWindowW, nWindowH, fRefresh);
   if (g_nChoice == FRONT_CAMPAIGN_DONE && CampaignWatching())
     CampaignWatchStart();

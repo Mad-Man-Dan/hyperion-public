@@ -39,7 +39,16 @@ extern DWORD *g_pdwGroups;          // sgGroupUnits_g: unit ids, SELECTION_GROUP
 
 static inline int SelectionMax() { return g_nSelectionMax; }
 static inline bool SelectionWide() { return g_nSelectionMax > SELECTION_MAX; }
-static inline CUnit **SelectedRow(int nHuman) { return g_ppSelected + nHuman * g_nSelectionMax; }
+// A command seat (hxseat.h) selects as a person does, in the row of its slot: a slot below 8 in
+// the humans' rows, which no person has there, and one past 7 in a row of the port's own, which
+// holds its own units only and has no groups. SelectionRows is 8 in a game without such seats.
+extern int g_nSelectionRows;
+extern CUnit **g_ppSeatSelected;    // the rows from SELECTION_HUMANS on
+static inline int SelectionRows() { return g_nSelectionRows; }
+static inline CUnit **SelectedRow(int nHuman) {
+  return nHuman < SELECTION_HUMANS ? g_ppSelected + nHuman * g_nSelectionMax
+                                   : g_ppSeatSelected + (nHuman - SELECTION_HUMANS) * g_nSelectionMax;
+}
 static inline CUnit **NewUnits() { return g_ppNewUnits; }
 static inline CUnit **StatUnits() { return g_ppStatUnits; }
 static inline CUnit **NetSelected() { return g_ppNetSelected; }
@@ -64,6 +73,7 @@ void SelectionPageSet(int nFirst);
 // (1) or the last (-1), the subgroup key's work. Presentation only: a command from the card
 // goes to every selected unit that can carry it out, as in 1.17.
 void SelectionSubgroupsSort();
+int SelectionTypeRank(int nType);  // a type's rank in that order
 void SelectionSubgroupStep(int nStep);
 int SelectionSubgroup();
 int SelectionSubgroups();  // the kinds, as last sorted; 1 outside a game of Hyperion's selection

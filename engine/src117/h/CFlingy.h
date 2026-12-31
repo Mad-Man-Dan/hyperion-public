@@ -9,6 +9,7 @@
 #include "platform.h"   // ours: <stddef.h> for offsetof
 #include "point16.h"    // ours: the 4-byte signed point -- see the union at +0x10
 #include "pos.h"        // Hyperion: spos_t, mpoint_t (stage E)
+#include "unitrefs.h"     // Hyperion: UnitRef, the fields a death clears
 
 class CSprite;          // forward only: this header stores both as pointers and
 class CUnit;            // dereferences neither, so an include of CUnit.h here
@@ -57,7 +58,7 @@ public:
   // The unit the move target is tracking, or NULL when the target is a bare
   // coordinate: SetTarget_xy stores 0 and SetTarget_CUnit the incoming pointer,
   // which CFlingy::PostLoad round-trips through CUnit::FromId.
-  /*0x14*/ CUnit    *pMoveTargetUnit;
+  /*0x14*/ UnitRef<UNIT_REF_MOVE_TARGET> pMoveTargetUnit;
 
   // The turning point, written only as a whole-dword copy of the pair above, which
   // is what makes it a point and not two shorts. SetTargetTurningPoint is the one

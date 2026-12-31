@@ -7,7 +7,7 @@
 //
 // Five path_search_t fields come from this TU -- pBlocker, rcBlock, adwPath,
 // nPathIndex, nPathCount -- and are declared in src117/h/sai_PathFindArea.h,
-// which owns the struct. sub_491C10 gives the first two and sub_492860 the
+// which owns the struct. LocalPathAdvance gives the first two and sub_492860 the
 // last three.
 
 #include "oc_data.h"  // Hyperion: OC_VA
@@ -25,8 +25,15 @@
 #include "../h/CTarget.h"           // veclen
 #include "../gen/globals117.h"
 #include "../h/port_pathstats.h"  // Hyperion: the searches' counters
+#include "../port/gameplay/port_pathing.h"  // Hyperion: PathingLocalNodes, the pathing option's budget
 #include "../port/replays/port_snap.h"  // Hyperion: the trainer's snapshots hold it
 #include "../h/CUnitBounds.h"     // Hyperion: g_bFinderSideCheck
+#include "../port/gameplay/port_pathwork.h"  // Hyperion: PathLocalOwn
+#include "../port/gameplay/port_pathbatch.h"  // Hyperion: PathBatchAtSearch
+#include "../h/cells.h"  // Hyperion: what a cell's walk may read
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 // The local search's storage, dual-spelled one name per guard. All three are
 // registered, but no marked row lists them yet, so globals117.h does not emit them.
@@ -55,7 +62,7 @@ PORT_SNAP_KEEP(s_localQueue);
 #elif defined(OC_PAYLOAD)
 extern PriorityQueue<pathlocaluser_t,150> sgLocalPathWorkspace_g;
 #else
-// Static in the proof arm: sub_491F50 is 18 B short with it extern.
+// Static in the proof arm: LocalPathSearch is 18 B short with it extern.
 static PriorityQueue<pathlocaluser_t,150> sgLocalPathWorkspace_g;
 #endif
 #endif
@@ -87,11 +94,46 @@ void sub_491BA0(contour_workspace_t *pWs, pathlocaluser_t *pUser)
     sub_492DE0(&pWs->stack[i]);
 }
 
+#if !defined(OC_DLL_MODE) && !defined(_M_IX86)
+// Hyperion: HYPERION_PATH_SHADOW=1 runs each local search first on a copy of its request,
+// in a thread's own storage (PathLocalOwnUse) with the filters passed in, and then compares
+// the request as each left it, logging a difference to hyperion_path_shadow.log.
+static const bool g_bPathShadow = getenv("HYPERION_PATH_SHADOW") != NULL;
+static path_search_t s_shadow;
+static BOOL s_bShadowOk;
+
+static void LocalShadow(path_search_t *pSearch, int nRegion, point16_t pt)
+{
+  static PathLocalOwn *s_pOwn = PathLocalOwnNew();
+  s_shadow = *pSearch;
+  const PathFilter filter = {sgpResolveCollisionUnit_g, dword_69B578};
+  PathLocalOwnUse(s_pOwn);
+  PathFilterUse(&filter);
+  s_bShadowOk = LocalPathSearch(&s_shadow, nRegion, pt);
+  PathFilterUse(NULL);
+  PathLocalOwnUse(NULL);
+}
+
+static void LocalShadowCompare(const path_search_t *pSearch, BOOL bOk)
+{
+  static unsigned s_nSearches, s_nDiffer;
+  ++s_nSearches;
+  const bool bSame = (bOk != 0) == (s_bShadowOk != 0) && memcmp(&s_shadow, pSearch, sizeof s_shadow) == 0;
+  if (!bSame)
+    ++s_nDiffer;
+  if (!bSame || (s_nSearches & 0xFFF) == 0)
+    if (FILE *f = fopen("hyperion_path_shadow.log", "a")) {
+      fprintf(f, "%u searches, %u differ%s\n", s_nSearches, s_nDiffer, bSame ? "" : " (this one)");
+      fclose(f);
+    }
+}
+#endif
+
 // 0x491C10 (829 B). Advance the region cursor to the unit's own region, pick the
 // next waypoint, work out what is standing in the way and hand the step to
-// sub_491F50. Both area-search entry points tail-jmp here.
+// LocalPathSearch. Both area-search entry points tail-jmp here.
 //
-BOOL sub_491C10(path_search_t *pSearch)
+BOOL LocalPathAdvance(path_search_t *pSearch)
 {
   short nCount = pSearch->nRegionCount;
   WORD nStart = pSearch->nStartRegion;
@@ -127,7 +169,17 @@ BOOL sub_491C10(path_search_t *pSearch)
   else
   {
     bDirect = 0;
-    GetRegionPosition(static_cast<WORD>(pSearch->nRegions[pSearch->nCursor + 2]), &ptWay);
+    // Hyperion: with lanes (port_pathing.h) a point further on along a straight walk to the
+    // target, where one is clear; no unit is read for it, as for a region's middle
+    int nLaneX, nLaneY;
+    if (PathingLanes() && PathingLaneWay(pSearch->ptStart.x, pSearch->ptStart.y, pSearch->ptCur.x, pSearch->ptCur.y,
+                                         &nLaneX, &nLaneY))
+    {
+      ptWay.x = PosS(nLaneX);
+      ptWay.y = PosS(nLaneY);
+    }
+    else
+      GetRegionPosition(static_cast<WORD>(pSearch->nRegions[pSearch->nCursor + 2]), &ptWay);
   }
 
   if (pSearch->nCursor == pSearch->nRegionCount - 1)
@@ -164,11 +216,27 @@ closest:
   {
     pSearch->pBlocker = *reinterpret_cast<CUnit **>(pSearch->pUnit->_unmapped_14);
 
+    // Hyperion: a cell's walk (cells.h) reads no unit another cell of its colour may be
+    // moving; the request is then not taken, and the unit joins the tail
+    if (CellsWalking()) {
+      const int nX = static_cast<WORD>(pSearch->ptCur.x), nY = static_cast<WORD>(pSearch->ptCur.y);
+      const int nHalfX = (static_cast<WORD>(sgdwMaxSizeX_g) >> 1) + 1, nHalfY = (static_cast<WORD>(sgdwMaxSizeY_g) >> 1) + 1;
+      if (pSearch->pBlocker != NULL ? !CellMayRead(pSearch->pBlocker)
+                                    : !CellMayReadBox(nX - nHalfX, nY - nHalfY, nX + nHalfX, nY + nHalfY)) {
+        PathBatchRefuse();
+        return FALSE;
+      }
+    }
+
     if (pSearch->pBlocker == NULL)
     {
+      if (CellsWalking())
+        t_pCell->bFarRead = true;  // Hyperion: the box allowed above
       ppList = reinterpret_cast<CUnit **>(
           pSearch->pUnit->sub_421C80(static_cast<WORD>(pSearch->ptCur.x),
                                      static_cast<WORD>(pSearch->ptCur.y)));
+      if (CellsWalking())
+        t_pCell->bFarRead = false;
       CUnit **pp = ppList;
       CUnit *pIt = *ppList;
 
@@ -253,7 +321,26 @@ closest:
     }
   }
 
-  BOOL bOk = sub_491F50(pSearch, nRegion, ptWay);
+#if !defined(OC_DLL_MODE) && !defined(_M_IX86)
+  // Hyperion: a re-path's request taken for the batch after the movement walk, or its
+  // answer from it (port_pathbatch.h)
+  BOOL bOk;
+  switch (PathBatchAtSearch(pSearch, nRegion, ptWay, &bOk)) {
+  case 1:
+    return FALSE;
+  case 2:
+    break;
+  default:
+    if (g_bPathShadow)
+      LocalShadow(pSearch, nRegion, ptWay);
+    bOk = LocalPathSearch(pSearch, nRegion, ptWay);
+    if (g_bPathShadow)
+      LocalShadowCompare(pSearch, bOk);
+    break;
+  }
+#else
+  BOOL bOk = LocalPathSearch(pSearch, nRegion, ptWay);
+#endif
 
   if (bOk)
   {
@@ -294,7 +381,7 @@ closest:
   return bOk;
 }
 
-// Hyperion: the search's entries by their point. sub_491F50 looked each
+// Hyperion: the search's entries by their point. LocalPathSearch looked each
 // contour mark's point up among its entries by walking them from the second, every mark
 // against every entry so far: on a large map, of 1,000 entries, most of a battle's local
 // search. An entry's point is set as it is made and kept, and no two entries from the second
@@ -307,8 +394,49 @@ struct local_point_t {
   pathlocaluser_t *pEntry;
 };
 static const int LOCAL_POINTS_BITS = 12;  // 4,096 slots, past twice EP_LOCAL_NODES_MAX
+#if !defined(OC_DLL_MODE) && !defined(_M_IX86)
+static local_point_t s_localPointsGame[1 << LOCAL_POINTS_BITS];
+#else
 static local_point_t s_localPoints[1 << LOCAL_POINTS_BITS];
 static unsigned s_nLocalSearch = 0;
+#endif
+
+#if !defined(OC_DLL_MODE) && !defined(_M_IX86)
+// Hyperion: a search's storage through a pointer per thread, so that searches can run on
+// several threads at once (PathLocalStoreUse). The game's thread keeps 1.17's storage and
+// the regions' own marks.
+struct local_store_t {
+  pathlocaluser_t *pEntries;
+  PriorityQueue<pathlocaluser_t,150> *pQueue;
+  contour_workspace_t *pContours;
+  local_point_t *pPoints;
+  unsigned *pnSearch;
+  intptr_t *pMarks;  // a mark by region, or NULL for the regions' own nMark
+  PathStats *pStats;
+};
+static unsigned s_nLocalSearchGame;
+static constexpr local_store_t s_localGame = {
+  s_localEntries, &s_localQueue, &sgLocalPathContours_g, s_localPointsGame, &s_nLocalSearchGame, NULL,
+  &g_pathStats};
+static thread_local local_store_t t_local = s_localGame;
+#undef sgLocalPathEntries_g
+#define sgLocalPathEntries_g (t_local.pEntries)
+#undef sgLocalPathWorkspace_g
+#define sgLocalPathWorkspace_g (*t_local.pQueue)
+#define sgLocalPathContours_g (*t_local.pContours)
+#define g_pathStats (*t_local.pStats)
+#define s_localPoints (t_local.pPoints)
+#define s_nLocalSearch (*t_local.pnSearch)
+static inline intptr_t &LocalMark(ep_glob_t *pGlob, int nRegion)
+{
+  return t_local.pMarks ? t_local.pMarks[nRegion] : pGlob->aRegions[nRegion].nMark;
+}
+#else
+static inline intptr_t &LocalMark(ep_glob_t *pGlob, int nRegion)
+{
+  return pGlob->aRegions[nRegion].nMark;
+}
+#endif
 
 static local_point_t *LocalPointSlot(DWORD dwPoint)
 {
@@ -326,7 +454,7 @@ static local_point_t *LocalPointSlot(DWORD dwPoint)
 // The match needs the static queue and both merged pairs: the new node's pair keeps
 // nY256's load after the point copy, and the re-insert pair's pCur read ranks pCur's
 // reload ahead of nY256 for ECX.
-BOOL sub_491F50(path_search_t *pSearch, int nRegion, point16_t pt)
+BOOL LocalPathSearch(path_search_t *pSearch, int nRegion, point16_t pt)
 {
   BOOL bAtCur = pt.x == pSearch->ptCur.x && pt.y == pSearch->ptCur.y;  // Hyperion: by field (stage E)
   ep_glob_t *pGlob = static_cast<ep_glob_t *>(epGlob);
@@ -343,7 +471,7 @@ BOOL sub_491F50(path_search_t *pSearch, int nRegion, point16_t pt)
   WORD *pw = pPaths;
   for (int i = 0; i < nPaths; ++i, ++pw)
     if (*pw != wStart)
-      pGlob->aRegions[*pw].nMark = 1;
+      LocalMark(pGlob, *pw) = 1;
 
   int nGoalX = pt.x << 8;
   int nGoalY = pt.y << 8;
@@ -357,8 +485,8 @@ BOOL sub_491F50(path_search_t *pSearch, int nRegion, point16_t pt)
 
   // Hyperion: the map's budget, 1.17's 250 entries and 150 in the queue on a 1.17
   // map; the two points it gives up at are 1.17's 150 and 200 of the 250
-  const int nNodesMax = g_epLocalNodes;
-  const int nQueueMax = g_epLocalQueue;
+  const int nNodesMax = PathingLocalNodes(pSearch->pUnit, g_epLocalNodes);
+  const int nQueueMax = PathingLocalQueue(pSearch->pUnit, g_epLocalQueue);
   const int nGiveUpTarget = nNodesMax * 3 / 5;
   const int nGiveUpMarked = nNodesMax * 4 / 5;
 
@@ -393,8 +521,8 @@ BOOL sub_491F50(path_search_t *pSearch, int nRegion, point16_t pt)
   // the table, the walk
   const bool bPoints = nNodesMax * 2 <= (1 << LOCAL_POINTS_BITS);
   if (++s_nLocalSearch == 0) {
-    for (local_point_t &slot : s_localPoints)
-      slot.nSearch = 0;
+    for (int i = 0; i < (1 << LOCAL_POINTS_BITS); ++i)
+      s_localPoints[i].nSearch = 0;
     s_nLocalSearch = 1;
   }
 
@@ -441,7 +569,7 @@ BOOL sub_491F50(path_search_t *pSearch, int nRegion, point16_t pt)
         int x = ptMark.x;
         int wReg = GetRegion_xy(x, ptMark.y);
         BYTE bInTarget = static_cast<WORD>(wReg) == static_cast<WORD>(nRegion);
-        BYTE bMarked = pGlob->aRegions[wReg].nMark != 0;
+        BYTE bMarked = LocalMark(pGlob, wReg) != 0;
 
         if (pMark->bB)
         {
@@ -583,9 +711,9 @@ BOOL sub_491F50(path_search_t *pSearch, int nRegion, point16_t pt)
     pathlocaluser_t *p;
     for (p = &sgLocalPathEntries_g[1]; p < pNext; ++p)
     {
-      ep_region_t *pr = &pGlob->aRegions[p->nRegion];
-      if (pr->nMark)
-        ++pr->nMark;
+      intptr_t &nRegionMark = LocalMark(pGlob, p->nRegion);
+      if (nRegionMark)
+        ++nRegionMark;
 
       if (p->bClosed)
         continue;
@@ -616,7 +744,7 @@ BOOL sub_491F50(path_search_t *pSearch, int nRegion, point16_t pt)
       {
         if (*pw == wStart)
           continue;
-        int nMark = pGlob->aRegions[*pw].nMark;
+        int nMark = static_cast<int>(LocalMark(pGlob, *pw));
         if (nMark < 2)
           break;
         nOpen -= nMark / 2;
@@ -657,7 +785,7 @@ BOOL sub_491F50(path_search_t *pSearch, int nRegion, point16_t pt)
         int nScore;
         if (p->nRegion == wCur || p->nRegion == static_cast<WORD>(nRegion))
           nScore = p->nG / 2 + nH;
-        else if (pGlob->aRegions[p->nRegion].nMark)
+        else if (LocalMark(pGlob, p->nRegion))
           nScore = nH * 3 / 2;
         else if (p->nRegion == wStart)
           nScore = nH * 2;
@@ -698,7 +826,7 @@ done:
     pw = pPaths;
     for (int i = 0; i < nPaths; ++i, ++pw)
       if (*pw != wStart)
-        pGlob->aRegions[*pw].nMark = 0;
+        LocalMark(pGlob, *pw) = 0;
   }
 
   return static_cast<short>(pSearch->nPathCount) > 0;
@@ -826,3 +954,40 @@ void PriorityQueue<pathlocaluser_t, 150>::heapInsert(pathlocaluser_t *pElem)
 
   m_elems[i] = pNew;
 }
+
+#if !defined(OC_DLL_MODE) && !defined(_M_IX86)
+// Hyperion: a thread's own storage for local searches (port_pathwork.h).
+struct PathLocalOwn {
+  pathlocaluser_t entries[EP_LOCAL_NODES_MAX];
+  PriorityQueue<pathlocaluser_t,150> queue;
+  contour_workspace_t contours;
+  local_point_t points[1 << LOCAL_POINTS_BITS];
+  unsigned nSearch;
+  intptr_t marks[EP_REGION_RECS];
+  PathStats stats;
+  void *pBins;
+};
+
+PathLocalOwn *PathLocalOwnNew()
+{
+  PathLocalOwn *p = new PathLocalOwn();
+  p->pBins = PathBinsOwnNew();
+  return p;
+}
+
+void PathLocalOwnUse(PathLocalOwn *p)
+{
+  if (p == NULL) {
+    t_local = s_localGame;
+    PathBinsOwnUse(NULL);
+    return;
+  }
+  t_local = {p->entries, &p->queue, &p->contours, p->points, &p->nSearch, p->marks, &p->stats};
+  PathBinsOwnUse(p->pBins);
+}
+
+PathStats &PathLocalOwnStats(PathLocalOwn *p)
+{
+  return p->stats;
+}
+#endif

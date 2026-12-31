@@ -26,6 +26,26 @@ CUnit **__fastcall get_units_at_cursor_point(int nX, int nY);
 // ECX before the call.
 void __fastcall finish_unit_iteration(CUnit **ppList);
 
+// Hyperion: while set, get_units_in_rect leaves out the units this one is no enemy of
+// (CUnit::IsEnemyUnit), for a caller whose filter passes them over and changes nothing.
+extern CUnit *g_pFindEnemiesOf;
+// Hyperion: while 0 or more, get_units_in_rect leaves out the units of other players, likewise.
+extern int g_nFindPlayer;
+// Hyperion: while set, get_units_in_rect leaves out the units that are no enemy of this one
+// (the unit's own CUnit::IsEnemyUnit of it), and while not 0 the units with none of these bits
+// of dwFlags, likewise.
+extern CUnit *g_pFindFoesOf;
+extern unsigned g_dwFindFlags;
+// Hyperion: the count get_units_in_rect stamps its walk with, moved on as a search moves it,
+// for a caller that answers a search from one it has just made.
+void FinderSearchSkipped(void);
+// Hyperion: get_units_in_region's units, each handed to pfn in no order, for a caller to whom
+// the order makes no difference and which changes nothing as it goes; the stamp count moves on
+// as the search would move it.
+// With nEnemiesOf 0 or more, the units that are no enemy of that player by their owner
+// (IsEnemyUnit of the player and the unit) are passed over unread, for a caller that would.
+void FinderRegionEach(WORD nRegion, void (*pfn)(CUnit *, void *), void *pv, int nEnemiesOf = -1);
+
 // get_units_at_point -- oracle 0x4221F0, 182 B. The NULL-terminated candidate
 // list of units overlapping one pixel. A different function from
 // get_units_at_cursor_point (0x422150) above; both are closed by

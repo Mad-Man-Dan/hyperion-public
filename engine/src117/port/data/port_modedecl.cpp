@@ -167,7 +167,8 @@ bool ReadDecl(const PortMod &m, int nMod, PortModeDecl *pOut, std::string *pWhy)
   // otherwise, and Melee unless it names the type a game of it is launched as
   const PortJson &type = j["game_type"];
   d.typeName = type["name"].Str(m.name.c_str());
-  d.typeTag = type["tag"].Str(m.name.c_str());
+  d.typeTag = m.bOwnMode ? std::string() : type["tag"].Str(m.name.c_str());
+  d.bOwn = m.bOwnMode;
   d.typePlays = PlaysOf(m.id, type["plays"].Str());
   d.needs = j["needs"].Str("any race");
   d.sim = j["sim"].kind != PortJson::BOOL || j["sim"].b;
@@ -295,6 +296,43 @@ std::string ModeFolder(const PortModeDecl &d) {
 // empties it, for a tool that has changed the mode's scripts under it).
 std::map<std::string, std::pair<std::string, bool>> g_kept;
 
+// A line a set-up call answered: a number, a text, one of the mode's keys (mode/...), or a line with
+// its values as {text = key, values = {...}}, four deep at most, as the lines of a game are
+// (port_modlua.cpp's ModeText).
+std::string Words(const std::string &mod, const PortJson &j, int nDepth) {
+  if (j.kind == PortJson::NUMBER) {
+    char sz[40];
+    snprintf(sz, sizeof sz, "%.10g", j.Num(0));
+    return sz;
+  }
+  if (j.kind == PortJson::STRING) {
+    const std::string s = j.Str();
+    return s.compare(0, 5, "mode/") == 0 ? ModLangModeText(mod, s) : s;
+  }
+  if (j.kind != PortJson::OBJECT || nDepth >= 4)
+    return std::string();
+  std::string text = ModLangModeText(mod, j["text"].Str());
+  const PortJson &values = j["values"];
+  size_t from = 0;  // past the value before, whose own text may have a % in it
+  for (size_t i = 0; i < values.size(); ++i) {
+    const size_t at = text.find('%', from);
+    if (at == std::string::npos || at + 1 >= text.size())
+      break;
+    const std::string one = Words(mod, values.At(i), nDepth + 1);
+    text = text.substr(0, at) + one + text.substr(at + 2);
+    from = at + one.size();
+  }
+  return text;
+}
+
+// An answer in the player's language. A table comes as JSON text (ModLuaSetupCall).
+std::string Said(const std::string &mod, const std::string &answer) {
+  PortJson j;
+  if (!answer.empty() && answer[0] == '{' && PortJsonParse(answer.c_str(), &j))
+    return Words(mod, j, 0);
+  return answer.compare(0, 5, "mode/") == 0 ? ModLangModeText(mod, answer) : answer;
+}
+
 // The call's answer, kept by what it was asked: the function, the settings and the map.
 std::string Answer(const PortModeDecl &d, const std::string &fn, const std::string &id,
                    const std::string &settings, const char *pszMap, bool bMap, bool *pbTrue) {
@@ -336,14 +374,14 @@ void PortModeForget() {
 }
 
 std::string PortModeEffect(const PortModeDecl &d, const PortModeSetting &s, const std::string &settings) {
-  return Answer(d, s.effect, s.id, settings, nullptr, false, nullptr);
+  return Said(d.id, Answer(d, s.effect, s.id, settings, nullptr, false, nullptr));
 }
 
 std::string PortModeRead(const PortModeDecl &d, const PortModeSetting &s, const std::string &settings,
                          const char *pszMap) {
   if (pszMap == nullptr || pszMap[0] == '\0')
     return std::string();
-  return Answer(d, s.read, s.id, settings, pszMap, true, nullptr);
+  return Said(d.id, Answer(d, s.read, s.id, settings, pszMap, true, nullptr));
 }
 
 bool PortModeShown(const PortModeDecl &d, const PortModeSetting &s, const std::string &settings) {

@@ -1,7 +1,7 @@
 # Hyperion
 
-A source port of **StarCraft: Brood War**: a native 64-bit program for Windows, Mac and Linux
-that plays the game as the original engine does, with better performance and room to grow.
+A source port of **StarCraft: Brood War**: a native 64-bit program for Windows, Mac, Linux and
+Android that plays the game as the original engine does, with better performance and room to grow.
 Your maps, classic replays and saved games play as they always have. Expanded unit tables
 make room for new units and races, and mutators add new twists to skirmish and local
 multiplayer matches.
@@ -12,7 +12,10 @@ Hyperion is an early beta. Builds are on the [Releases](../../releases) page.
 
 - **Bigger games.** Maps up to 512 × 512 tiles and up to 32 players. Support for map editors
   to come.
-- **Modern controls.** Select up to 255 units, with StarCraft: Remastered's order fixes.
+- **Modern controls.** Select up to 255 units, with StarCraft: Remastered's order fixes. Play with
+  keyboard and mouse or a controller, and change what each button does.
+- **Android.** Phones, foldables and handheld game devices, by touch or with a controller, with
+  on-screen buttons you can move and resize.
 - **Any screen.** Widescreen and ultrawide, camera zoom, and HUD designs across the bottom or
   in a column at either side. Players can make their own HUD designs
   (`engine/docs/hud-format.md`), and more tools for it are planned.
@@ -37,6 +40,28 @@ Hyperion contains none of StarCraft's files. It reads them from your own install
 **StarCraft: Remastered** from Battle.net (free) or a classic **Brood War** install with its MPQ
 files.
 
+## Installing on Android
+
+Android 10 or later on a 64-bit ARM device with Vulkan. You need a computer with
+StarCraft on it, Remastered or classic, and a USB cable.
+
+1. On the device, download the `.apk` from [Releases](../../releases) and open it. Allow installs
+   from the app you opened it with, then tap Install. If a Samsung phone refuses, turn off Auto
+   Blocker (Settings, Security and privacy) for the install, and turn it back on afterwards.
+2. Open Hyperion once, so it makes its folder, and close it.
+3. Connect the device to the computer by USB and choose File transfer on the device.
+4. From your StarCraft folder, copy the game's files into
+   `Android/data/dev.hyperionhq.hyperion/files/StarCraft` on the device:
+   - from StarCraft: Remastered, `.build.info` and the `Data` folder (about 5.5 GB);
+   - from a classic StarCraft, `StarDat.mpq`, `BrooDat.mpq`, `StarCraft.mpq`, `BroodWar.mpq`,
+     `patch_rt.mpq` and `Local.dll` (about 1.3 GB).
+
+   Copy your `Maps` folder there too if you want its maps.
+5. Open Hyperion again.
+
+A newer `.apk` installs over the old one and keeps your profiles and saves. Uninstalling Hyperion
+deletes them. Hosting a room isn't available on Android yet.
+
 ## AI disclosure
 
 Most of Hyperion was built with AI tools, including the reverse engineering of StarCraft 1.16.1
@@ -58,6 +83,7 @@ Then build for your platform:
 | Linux x64 | `python tools/build_engine_linux.py` | Docker, or a Linux machine with clang, lld, CMake and Ninja |
 | Linux arm64 | `python tools/build_engine_linux.py --arch arm64` | the same |
 | Mac (Apple silicon) | `python tools/build_engine_linux.py`, then `python tools/package.py --mac`, on the Mac (`BUILDING.md`) | Xcode's command line tools, CMake and Ninja |
+| Android arm64 | `python tools/build_engine_android.py`, then `python tools/package_android.py` | the Android SDK with its NDK, and a JDK |
 | Browser | `python tools/build_engine_web.py` | Docker (Emscripten) |
 
 On Windows, keep the checkout at a short path such as `C:\hyperion`: some libraries' CMake
@@ -74,8 +100,7 @@ folder holds `hyperion_crash.log`; attaching it helps. For code and translations
 
 ## Want to give feedback?
 
-Join the [Discord](https://discord.gg/BtU6qU6Xf) to give feedback and share ideas for features
-you'd like to see.
+Open an issue to give feedback and share ideas for features you'd like to see.
 
 ## Acknowledgments and special thanks
 

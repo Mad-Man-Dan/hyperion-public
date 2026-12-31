@@ -2,6 +2,9 @@
 // and slot setup that runs before the first frame, the allocation of everything
 // the session owns, and the matching free. Bodies are in oracle VA order.
 
+#include "../h/CUnitPathUtil.h"  // Hyperion: PathStepsGameStart
+#include "../port/gameplay/port_pathbatch.h"  // Hyperion: PathAreaGameStart
+#include "../h/unitlist.h"  // Hyperion: UnitListDirty
 #include "oc_data.h"  // Hyperion: OC_VA
 #include "../h/game.h"
 #include "../port/gameplay/port_eud.h"  // Hyperion: EUD maps
@@ -70,6 +73,7 @@
 #include "../h/sai_path.h"       // Hyperion: SaiPathPoolForGame
 #include "../port/gameplay/port_teams.h"   // Hyperion: TeamsSeat, TeamsAlliances
 #include "../port/gameplay/port_ai.h"      // Hyperion: AiSeat
+#include "../port/ai/port_hxai.h"  // Hyperion: HxAiGameBegin
 #include "../port/data/port_moddata.h"  // Hyperion: ModRacesForGame
 #include "../port/gameplay/port_score.h"  // Hyperion: PortScoreGameStart
 #include "../port/tools/port_crashnotes.h"  // Hyperion: PortCrashNotesGameStart
@@ -421,9 +425,12 @@ BOOL game_init()
 {
     RulesForGame();  // Hyperion: the rules this game plays by
     EudGameStart();  // Hyperion: an EUD map's state
+    PathStepsGameStart();  // Hyperion: and its scripts' kept steps (CUnitPathUtil.h)
+    PathAreaGameStart();  // and its units' region searches (port_pathbatch.h)
     TeamsAlliances();  // Hyperion: a game with chosen teams allied by team (port_teams.h)
     ModRacesForGame();  // Hyperion: and the slots' races, a mod's
     AiForGame();  // Hyperion: and the computers' levels (port_ai.h)
+    HxAiGameBegin();  // Hyperion: and its command seats' thinking starts over (port_hxai.h)
     HandicapForGame();  // Hyperion: and the players' handicaps (port_handicap.h)
     MutatorsForGame();  // Hyperion: and its mutators (port_mutators.h)
     PortModeForGame();  // Hyperion: and its game mode, whose data CUnit::InitUnits loads (port_mode.h)
@@ -876,6 +883,7 @@ BOOL new_game()
     glCheatBits &= 0x28000200;
     if (!sub_443900())
         return FALSE;
+    UnitListDirty();  // Hyperion: the unit lists' table
     HxSaveLoaded();  // Hyperion: a loaded Hyperion game's random state and check
     if (!IsALoadedGame() && !gametype_load_triggers()) {
         err_popup(0x5D, 0, 0, 0, 1);

@@ -39,5 +39,9 @@ std::string PortHudHitsJson(void);
 bool PortHudTipShow(int nPlace, int nX, int nY, const char *pszName, bool bMark, const char *pszKey,
                     const char *pszLines, const int anCosts[4], const int anRaces[4] = nullptr);
 void PortHudTipHide(void);
+// A finger on a map of the game's drawn elsewhere (port_low.cpp), at fX, fY of it, 0 to 1: as the mouse
+// on the console's minimap, so it moves the view, or gives the order being aimed. nTouch is
+// port_lowscreen.h's.
+void PortHudMapTouch(int nTouch, float fX, float fY);
 // mou_cager's (dlgFatal.cpp): a cage over 1.17's minimap moved to where the HUD shows it.
 void PortHudCage(rect32_t *pRect);

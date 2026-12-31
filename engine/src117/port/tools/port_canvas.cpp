@@ -347,7 +347,9 @@ bool BuildChk(int nTileset, bool bBattle, const PortCanvasMap *pPush, std::vecto
   const int centre = W * TILE / 2;
   std::vector<BYTE> units;
   DWORD dwSerial = 1;
-  StartLocation(units, &dwSerial, 0, centre - 4 * TILE, mid);
+  const bool bStart = pPush != NULL && pPush->nStartX >= 0 && pPush->nStartY >= 0;
+  StartLocation(units, &dwSerial, 0, bStart ? pPush->nStartX * TILE + TILE / 2 : centre - 4 * TILE,
+                bStart ? pPush->nStartY * TILE + TILE / 2 : mid);
   StartLocation(units, &dwSerial, 1, east, mid);
   if (bBattle) {
     Place(units, &dwSerial, 0, kWestArmy, ARRAYSIZE(kWestArmy), west + 6 * TILE, mid);
@@ -407,9 +409,14 @@ bool PortCanvasCheck(const PortCanvasMap &map, std::string *pWhy) {
     *pWhy = "tileset is one of badlands, platform, install, ashworld, jungle, desert, ice, twilight";
     return false;
   }
-  auto sizeOk = [](int n) { return n == 64 || n == 96 || n == 128 || n == 192 || n == 256; };
+  auto sizeOk = [](int n) { return n == 64 || n == 96 || n == 128 || n == 192 || n == 256 || n == 512; };
   if (!sizeOk(map.nWidth) || !sizeOk(map.nHeight)) {
-    *pWhy = "width and height are each 64, 96, 128, 192 or 256 tiles";
+    *pWhy = "width and height are each 64, 96, 128, 192, 256 or 512 tiles";
+    return false;
+  }
+  if ((map.nStartX >= 0 || map.nStartY >= 0) &&
+      (map.nStartX < 0 || map.nStartX >= map.nWidth || map.nStartY < 0 || map.nStartY >= map.nHeight)) {
+    *pWhy = "start is [x, y] in tiles, on the map";
     return false;
   }
   const DWORD nGroups = TileGroups(nTileset);

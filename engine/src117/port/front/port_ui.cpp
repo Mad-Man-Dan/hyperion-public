@@ -74,6 +74,9 @@ std::vector<float> g_clips;  // x0, y0, x1, y1 each
 int g_nWidth;
 int g_nHeight;
 float g_fScale = 1.0f;
+float g_fStage = 1.0f;  // the scale at a zoom of 1
+float g_fZoom = 1.0f;
+float g_fLiftNext, g_fLift;  // UiLayoutLift's, and the frame's
 float g_turn[3];
 
 // Clay's arena and context.
@@ -378,6 +381,8 @@ void ClayDraw(Clay_RenderCommandArray commands)
     const Clay_BoundingBox b = pCmd->boundingBox;
     const Motion *pMotion = g_motions.empty() ? NULL : MotionAt(b);
     const size_t nFirst = g_prims.size();
+    if (pCmd->commandType != CLAY_RENDER_COMMAND_TYPE_TEXT && pCmd->userData != NULL)
+      UiZoom(static_cast<float>(reinterpret_cast<intptr_t>(pCmd->userData)) / 1000.0f);
     switch (pCmd->commandType) {
       case CLAY_RENDER_COMMAND_TYPE_RECTANGLE: {
         const Clay_RectangleRenderData &r = pCmd->renderData.rectangle;
@@ -465,7 +470,8 @@ void UiBegin(int nWidth, int nHeight)
   g_nHeight = nHeight;
   // a window narrower than the stage's 16:9 (4:3, as a game without --view leaves it) takes
   // the scale from its width, so the nav bar fits and the height to spare is below it
-  g_fScale = SDL_min(nHeight / kStageHeight, nWidth / kStageMinWidth);
+  g_fStage = g_fScale = SDL_min(nHeight / kStageHeight, nWidth / kStageMinWidth);
+  g_fZoom = 1.0f;
   g_prims.clear();
   g_clips.clear();
   g_turn[0] = 0.0f;
@@ -478,6 +484,21 @@ void UiBegin(int nWidth, int nHeight)
     g_nDirtyFirst = 0;
     g_nDirtyLast = kAtlasSize;
   }
+}
+
+float UiZoom(float fTimes)
+{
+  const float fWas = g_fZoom;
+  g_fZoom = fTimes;
+  g_fScale = g_fStage * fTimes;
+  return fWas;
+}
+
+float UiZoomNow(void) { return g_fZoom; }
+
+void *UiZoomMark(void)
+{
+  return reinterpret_cast<void *>(static_cast<intptr_t>(lroundf(g_fZoom * 1000.0f)));
 }
 
 float UiScale(void) { return g_fScale; }
@@ -707,6 +728,22 @@ void UiLineAdd(float x0, float y0, float x1, float y1, UiColor c, float fWidth)
   Stroke(x0, y0, x1, y1, c, fWidth, true);
 }
 
+void UiWay(float x0, float y0, float x1, float y1, float fWidth, float fStep, float fPhase, float fAlpha0, float fAlpha1, UiColor c)
+{
+  const float len = hypotf(x1 - x0, y1 - y0);
+  if (len <= 0.0f || fWidth <= 0.0f || fStep <= 0.0f || (fAlpha0 <= 0.0f && fAlpha1 <= 0.0f))
+    return;
+  const float mx = (x0 + x1) * 0.5f, my = (y0 + y1) * 0.5f, h = fWidth + 2.0f;  // a pixel more each side for its edges
+  c.a = fAlpha0;
+  UiPrim *p = Push(mx - len * 0.5f, my - h * 0.5f, len, h, c, UI_WAY);
+  p->uv[0] = atan2f(y1 - y0, x1 - x0);
+  p->uv[1] = mx;
+  p->uv[2] = my;
+  p->uv[3] = fPhase;
+  p->color2[0] = fAlpha1;
+  p->color2[1] = fStep;
+}
+
 void UiSetTurn(float fAngle, float x, float y)
 {
   g_turn[0] = fAngle;
@@ -864,6 +901,24 @@ void UiPicturesClean(void)
   g_nPicturesLast = -1;
 }
 
+// The second screen of a layout (UiLayoutLow), and what is drawn on it.
+struct LowPart {
+  float fTop;
+  int nWidth, nHeight;
+};
+static LowPart g_low, g_lowNext;
+static std::vector<UiPrim> g_lowPrims;
+
+static void PrimUp(UiPrim *p, float fUp)
+{
+  p->rect[1] -= fUp;
+  const UiPrimKind kind = static_cast<UiPrimKind>(static_cast<int>(p->shape[2]));
+  if (kind != UI_GLYPH && kind != UI_PICTURE && p->uv[0] != 0.0f)
+    p->uv[2] -= fUp;  // the turn's centre
+  p->clip[1] -= fUp;
+  p->clip[3] -= fUp;
+}
+
 void UiLayoutBegin(float fPointerX, float fPointerY, bool bPointerDown)
 {
   Clay_Dimensions dims;
@@ -880,20 +935,66 @@ void UiLayoutBegin(float fPointerX, float fPointerY, bool bPointerDown)
   }
   Clay_SetCurrentContext(g_pClay);
   Clay_SetLayoutDimensions(dims);
+  g_fLift = g_fLiftNext;
   Clay_Vector2 at;
   at.x = fPointerX;
-  at.y = fPointerY;
+  at.y = fPointerY + g_fLift;
   Clay_SetPointerState(at, bPointerDown);
   // Clay keeps scroll records for ten clipping elements and lets go of those not laid out last
   // frame only here, else a later one's childOffset does nothing; the scrolling is the screens'
   Clay_UpdateScrollContainers(false, Clay_Vector2{0.0f, 0.0f}, 0.0f);
+  g_low = g_lowNext;
+  g_lowPrims.clear();
+  Clay_SetCullingEnabled(g_low.fTop <= 0.0f);  // the second screen is outside the first
   Clay_BeginLayout();
 }
 
 void UiLayoutEnd(void)
 {
+  const size_t nFirst = g_prims.size();
+  const float fZoom = g_fZoom;
   ClayDraw(Clay_EndLayout());
+  UiZoom(fZoom);  // the drawing went through every element's own
   g_motions.clear();
+  if (g_low.fTop > 0.0f) {
+    const float fEdge = (static_cast<float>(g_nHeight) + g_low.fTop) / 2;
+    size_t n = nFirst;
+    for (size_t i = nFirst; i < g_prims.size(); ++i) {
+      if (g_prims[i].rect[1] < fEdge) {
+        g_prims[n++] = g_prims[i];
+        continue;
+      }
+      g_lowPrims.push_back(g_prims[i]);
+      UiPrim &p = g_lowPrims.back();
+      const bool bClipped = p.clip[3] > fEdge;
+      PrimUp(&p, g_low.fTop);
+      if (!bClipped) {  // the first screen's own edges
+        p.clip[0] = p.clip[1] = 0.0f;
+        p.clip[2] = static_cast<float>(g_low.nWidth);
+        p.clip[3] = static_cast<float>(g_low.nHeight);
+      }
+    }
+    g_prims.resize(n);
+  }
+  if (g_fLift != 0.0f)
+    for (size_t i = nFirst; i < g_prims.size(); ++i)
+      PrimUp(&g_prims[i], g_fLift);
+}
+
+void UiLayoutLow(float fTop, int nWidth, int nHeight)
+{
+  g_lowNext = LowPart{fTop, nWidth, nHeight};
+}
+
+const UiPrim *UiLowPrims(int *pnCount)
+{
+  *pnCount = static_cast<int>(g_lowPrims.size());
+  return g_lowPrims.data();
+}
+
+void UiLayoutLift(float fUp)
+{
+  g_fLiftNext = fUp;
 }
 
 void UiSetGlow(UiColor c)

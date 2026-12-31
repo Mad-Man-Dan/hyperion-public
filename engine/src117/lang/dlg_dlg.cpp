@@ -707,6 +707,7 @@ void __fastcall dlg_activate(ctrl_t *pDlg, dlg_dword_t dwUnused, PFN_CTRL_EVT pf
   // leaderboard at the screen's edges (port_view.cpp, PortViewDialogAnchor). A
   // dialog that centres itself does so at event 7 below, from the view's width.
   pDlg->rc.left = static_cast<short>(pDlg->rc.left + PortViewDialogShift(pDlg));
+  pDlg->rc.top = static_cast<short>(pDlg->rc.top + PortViewDialogShiftDown(pDlg));  // and in a taller view, down
   pDlg->dwFlags |= 0x44000000;
   pDlg->pfnDlgProc = 0;
   if (pfnEvt)

@@ -41,7 +41,7 @@
 #include "../port/lab/port_labworker.h"  // Hyperion: PortLabWorker
 #include "../port/gameplay/port_session.h"  // Hyperion: SessionAfterGame
 #include "../port/platform/port_standalone.h"  // Hyperion: PortStartUp
-#include "../port/render/port_view.h"  // Hyperion: PortViewSet, PortViewGameWidth, g_portView
+#include "../port/render/port_view.h"  // Hyperion: PortViewSet, PortViewGameSize, g_portView
 #include "../port/render/port_window.h"  // Hyperion: PortWindowCreated
 #include "../port/platform/port_winmsg.h"  // Hyperion: the window and its messages
 #include "../port/data/port_moddata.h"  // Hyperion: ModDataAfterGame
@@ -672,9 +672,11 @@ void main_game_run()
   BOOL bStarted;
   WORD wMode;
 
-  // Hyperion: the game is played at the view's width, --view; the menus
+  // Hyperion: the game is played at the view's size, --view; the menus
   // are 640x480 (port_view.cpp).
-  PortViewSet(PortViewGameWidth());
+  int nViewW, nViewH;
+  PortViewGameSize(&nViewW, &nViewH);
+  PortViewSet(nViewW, nViewH);
   set_rand_enabled(1);
   bStarted = new_game();
   set_rand_enabled(0);
@@ -707,7 +709,7 @@ void main_game_run()
     PortCrashNotesGameEnd();  // Hyperion: the games played, for a crash report
   }
   free_game(bStarted);
-  PortViewSet(640);  // Hyperion: back to the menus' size
+  PortViewSet(640, 480);  // Hyperion: back to the menus' size
   SessionAfterGame(wMode);  // Hyperion: the set-up's choices kept for a restart (port_session.h)
   PortRecordAfterGame();  // Hyperion: --record's replay kept, and the end
   PortBenchAfterGame();   // Hyperion: a benchmark's next step

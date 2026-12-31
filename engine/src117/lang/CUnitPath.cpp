@@ -17,9 +17,11 @@
 #include "../h/TrigAct.h"      // ours: int __fastcall net_rand(int)
 #include "../h/CUnitTSpells.h" // ours: net_randbetween (PathStartPath)
 #include "../h/sai_path.h"      // ours: sai_path_kill (gen must resolve it from OUR tree)
-#include "../h/CUnitPathUtil.h" // ours: sub_42EBF0 (PathFixCollision)
+#include "../h/CUnitPathUtil.h" // ours: CanCollideWith (PathFixCollision)
 #include "../h/CUnitFind.h"     // finish_unit_iteration (PathScoutPath)
 #include "../gen/globals117.h"
+#include "../port/gameplay/port_pathbatch.h"  // Hyperion: PathBatchDefer
+#include "../port/gameplay/port_pathing.h"    // Hyperion: PathingCrowds
 
 // The globals this TU reaches, spelled in-TU with the dual form, one #ifndef per name: a
 // plain extern here would leave the shipped form's baked slots unchecked.
@@ -90,6 +92,7 @@ extern LONG sgnStagedDX_g;                 // 0x543290
 extern LONG sgnStagedDY_g;                 // 0x543294
 extern LONG sgnStagedSpeed_g;              // 0x543298
 #endif
+#include "../h/cellglobals.h"  // Hyperion: the step's globals are a thread's own in a cell's walk
 
 // The unit's path object is sai_path (src117/h/sai_path.h): the TU that allocates it owns
 // its layout. Its speed at +0x14 is a signed int -- PathSlidePrep halves it with
@@ -139,10 +142,31 @@ static __forceinline BOOL path_at_move_target_x(CUnit *pUnit, upos_t wSpX,
 // 0x42AD30 CUnit::PathCalcMove (530 B). The unit's walk state machine: run the handler for
 // bPathState and keep stepping while it reports that the state changed. The goto keeps the
 // dispatch at the loop head; a for(;;) rotates a second copy of it to the bottom.
+// Hyperion: the states a cell's walk steps (cells.h). The others ask more than a cell may
+// read, and a unit that comes to one joins the tail as it stands. A state that makes a path
+// is walked as far as its request: taken for the batch after the walk, the unit stands in
+// its cell; a path made at once is the tail's. The illegal-spot states are walked in a game
+// with crowds (port_pathing.h): what they read lies by the unit, the one-step path they make
+// is made at the walk's end (PathOneStep), and a step that would reach further joins the tail
+// (CheckResolveCollision).
+bool CellStateWalked(int nPathState) {
+    switch (nPathState) {
+    case 0x0C: case 0x0D:
+        return PathingCrowds();
+    case 0x00: case 0x01: case 0x1E:
+        return false;
+    }
+    return true;
+}
+
 void CUnit::PathCalcMove() {
     sgbUpdateLos_g = byte_6663EC != 0;
     BOOL bAgain;
 top:
+    if (CellsWalking() && !CellStateWalked(bPathState)) {  // Hyperion
+        CellToTail();
+        return;
+    }
     switch (bPathState) {
     case 0x00: bAgain = PathInit(); break;
     case 0x01:
@@ -191,6 +215,15 @@ top:
         bPathState = 0x17;
         goto top;
     case 0x16:
+        {  // Hyperion: the search may wait for the batch after the walk (port_pathbatch.h)
+            const PathFilter filter = {sgpResolveCollisionUnit_g, dword_69B578};
+            if (PathBatchDefer(this, filter, false))
+                return;
+        }
+        if (CellsWalking()) {  // Hyperion: a path made at once is the tail's
+            CellToTail();
+            return;
+        }
         bPathState = PathFollow(moveTarget)
             ? 0x19 : 0x0F;
         return;
@@ -277,6 +310,15 @@ __declspec(noinline) BOOL CUnit::PathFailedPath() {  // noinline: PathCalcMove c
 // the path, and follows the move target again: bPathState becomes 0x19 when PathFollow
 // succeeds and 0x0F when it does not. The return is always 1 (`lea eax,[edx-0Eh]`).
 int CUnit::PathRepath() {
+    {  // Hyperion: the search may wait for the batch after the walk (port_pathbatch.h)
+        const PathFilter filter = {pPath ? FromIdAlive(pPath->dwUnitId) : sgpResolveCollisionUnit_g, dword_69B578};
+        if (PathBatchDefer(this, filter, true))
+            return FALSE;
+        if (CellsWalking()) {  // Hyperion: a path made at once is the tail's
+            CellToTail();
+            return FALSE;
+        }
+    }
     if (pPath) {
         sgpResolveCollisionUnit_g = FromIdAlive(pPath->dwUnitId);
         sai_path_kill(this);
@@ -301,10 +343,18 @@ int CUnit::PathCheckIllegal() {
         bPathState = 0x0D;
         return 0;
     }
+    if (CellsWalking() && CellStopped())  // Hyperion: the tail's, from here
+        return 0;
     bPathingFlags &= ~6u;
     if (path_at_move_target(this) || (bMoveFlags & 4)) {
         bPathState = 0x09;
         return 1;
+    }
+    // Hyperion: still on another unit, and staying. A path made now is dropped by the next
+    // frame's step, which comes back here (FixupPathState); with crowds the unit waits here.
+    if ((dwFlags & 0x40000) && PathingCrowds()) {
+        bPathState = 0x0C;
+        return 0;
     }
     bPathState = 0x16;
     return 1;
@@ -396,6 +446,10 @@ BOOL CUnit::PathRetryPath() {
         bPathSubState = bPathSubState + 1;
         return FALSE;
     }
+    if (CellsWalking()) {  // Hyperion: a new path is the tail's
+        CellToTail();
+        return FALSE;
+    }
     int ok = PathFollow(moveTarget);
     if (ok) {
         bPathState = 0x19;
@@ -428,17 +482,17 @@ BOOL CUnit::PathScoutPath() {
   if (FixupPathState(1))
     return TRUE;
   int nFound;
-  CUnit **ppUnits = (CUnit **)sub_42E1C0((intptr_t)this, 0x20, 0x20, &nFound);
+  CUnit **ppUnits = (CUnit **)GetCollidingUnits((intptr_t)this, 0x20, 0x20, &nFound);
   if (nFound) {
     mpoint_t ptMine;  // Hyperion: map points
-    if (sub_42E6C0(1, 0x1E, &ptMine)) {
+    if (PredictMovement(1, 0x1E, &ptMine)) {
       CUnit *aBlockers[32];
       int aOk[32];
       mpoint_t aPt[32];
       int *pOk = aOk;
       mpoint_t *pPt = aPt;
       for (CUnit **pp = ppUnits; *pp; ++pp, ++pOk, ++pPt)
-        *pOk = (*pp)->sub_42E6C0(1, 0x1E, pPt);
+        *pOk = (*pp)->PredictMovement(1, 0x1E, pPt);
       CUnit *pUnit;
       pOk = aOk;
       pPt = aPt;
@@ -481,6 +535,15 @@ BOOL CUnit::PathLumpWannabe() {
 // re-reads the move-target field rather than the register it was just read into, because
 // the dword_69B578 store may alias it.
 BOOL CUnit::PathRepathMovers() {
+    {  // Hyperion: the search may wait for the batch after the walk (port_pathbatch.h)
+        const PathFilter filter = {sgpResolveCollisionUnit_g, 1};
+        if (PathBatchDefer(this, filter, true))
+            return FALSE;
+        if (CellsWalking()) {  // Hyperion: a path made at once is the tail's
+            CellToTail();
+            return FALSE;
+        }
+    }
     sai_path_kill(this);
     mpoint_t ptMoveTargetSave = moveTarget;  // Hyperion: the point, not its DWORD (stage E)
     DWORD dwSlot14Save = *reinterpret_cast<DWORD *>(_unmapped_14);
@@ -492,7 +555,10 @@ BOOL CUnit::PathRepathMovers() {
         return TRUE;
     }
     moveTarget = ptMoveTargetSave;
-    *reinterpret_cast<DWORD *>(_unmapped_14) = dwSlot14Save;
+    // Hyperion: the low dword put back, as the store did, by the arm the index sees
+    _unmapped_14_width = reinterpret_cast<CUnit *>(
+        (reinterpret_cast<uintptr_t>(static_cast<CUnit *>(_unmapped_14_width)) & ~static_cast<uintptr_t>(0xFFFFFFFFu)) |
+        dwSlot14Save);
     bPathState = 0x13;
     return FALSE;
 }
@@ -539,7 +605,8 @@ BOOL CUnit::FinishUnitMovementOrStop() {
     if (GetGroundCollisionUnit() || GetCollisionWithTerrain()) {
         reinterpret_cast<CFlingy *>(this)->BreakToIdle();
         CUnit *pMoveTgt = *reinterpret_cast<CUnit *const *>(_unmapped_14);
-        if (pMoveTgt)
+        // Hyperion: its answer is not used, and a cell's walk may not read a unit anywhere
+        if (pMoveTgt && !CellsWalking())
             IsWithinTargetRange(1, pMoveTgt);
         reinterpret_cast<CFlingy *>(this)->ForceSpeed(0);
         CSprite *pSp = pSprite;
@@ -614,6 +681,15 @@ BOOL CUnit::PathSlidePrep() {
 // PathFollow refuses, otherwise 0x19, or 0x12 with a fresh net_randbetween jitter in the
 // path when bit 1 of +0x93 was set and the sub-state byte is 2.
 BOOL CUnit::PathStartPath() {
+    {  // Hyperion: the search may wait for the batch after the walk (port_pathbatch.h)
+        const PathFilter filter = {sgpResolveCollisionUnit_g, dword_69B578};
+        if (PathBatchDefer(this, filter, false))
+            return FALSE;
+        if (CellsWalking()) {  // Hyperion: a path made at once is the tail's
+            CellToTail();
+            return FALSE;
+        }
+    }
     BOOL ok = PathFollow(moveTarget);
     if (ok == 0) {
         bPathState = 0x0F;
@@ -879,6 +955,15 @@ BOOL CUnit::PathGetFree() {
 // 0x42C570 CUnit::PathTurnAndStart (158 B). PathRepath's sibling: hand the old path's unit
 // to the collision resolver, then start following the move target again.
 BOOL CUnit::PathTurnAndStart() {
+    if (!(path_at_move_target(this) || (bMoveFlags & 4))) {  // Hyperion: as PathRepath
+        const PathFilter filter = {pPath ? FromIdAlive(pPath->dwUnitId) : sgpResolveCollisionUnit_g, dword_69B578};
+        if (PathBatchDefer(this, filter, true))
+            return FALSE;
+        if (CellsWalking()) {  // Hyperion: a path made at once is the tail's
+            CellToTail();
+            return FALSE;
+        }
+    }
     if (pPath) {
         sgpResolveCollisionUnit_g = FromIdAlive(pPath->dwUnitId);
         sai_path_kill(this);
@@ -1162,9 +1247,35 @@ int CUnit::PathSlideFree() {
 BOOL CUnit::PathFollowPath() {
     if (FixupPathState(1))
         return TRUE;
-    if (!PathFollow(moveTarget)) {
-        bPathState = 0x16;
-        return TRUE;
+    if (CellsWalking()) {
+        // Hyperion: on course, PathFollow does nothing; off course its search waits for the
+        // batch as below, taken in the cell, or it takes a waypoint at once, which the tail does
+        if (!sub_48EE40(static_cast<int>(PosPack(moveTarget.x, moveTarget.y)))) {
+            const sai_path *p = pPath;
+            if ((dwFlags & 0x100000) && p != NULL && !(p->c1F + 1 >= p->cRegionCount)) {
+                // the path's next waypoint, which is the unit's own to take
+                if (!PathFollow(moveTarget)) {
+                    bPathState = 0x16;
+                    return TRUE;
+                }
+            } else {
+                const PathFilter filter = {sgpResolveCollisionUnit_g, dword_69B578};
+                if (PathBatchDefer(this, filter, false))
+                    return FALSE;
+                CellToTail();
+                return FALSE;
+            }
+        }
+    } else {
+        {  // Hyperion: the next waypoint's search may wait for the batch (port_pathbatch.h)
+            const PathFilter filter = {sgpResolveCollisionUnit_g, dword_69B578};
+            if (PathBatchDefer(this, filter, false))
+                return FALSE;
+        }
+        if (!PathFollow(moveTarget)) {
+            bPathState = 0x16;
+            return TRUE;
+        }
     }
     CFlingy *pFl = reinterpret_cast<CFlingy *>(this);
     LONG lSpeed = pFl->lTargetSpeed;
@@ -1243,13 +1354,24 @@ static __forceinline WORD path_unit_type(const CUnit *pUnit) { return pUnit->wTy
 int CUnit::PathFixCollision() {
     if (FixupPathState(1))
         return 1;
+    // Hyperion: a cell's walk reads only the units of its own cell and of the other colours';
+    // the unit it collided with or the one it moves to may be anywhere
+    if (CellsWalking()) {
+        CUnit *pHit = FromIdAlive(pPath->dwUnitId);
+        CUnit *pAim = *reinterpret_cast<CUnit *const *>(_unmapped_14);
+        if ((pHit != NULL && !CellMayRead(pHit)) || (pAim != NULL && !CellMayRead(pAim))) {
+            CellToTail();
+            return 0;
+        }
+    }
+    const BYTE bSubStateWas = bPathSubState;
     if (bPathSubState < 0xFF)
         ++bPathSubState;
     CUnit *pOther = FromIdAlive(pPath->dwUnitId);
     int nAction;
     if (!pOther || (pOther->pSprite->flags.b & 0x20) || !(pOther->bPathingFlags & 1)
         || (pOther->dwFlags & 0x200000) || pOther == this
-        || !sub_42EBF0((intptr_t)pOther, (intptr_t)this)) {
+        || !CanCollideWith((intptr_t)pOther, (intptr_t)this)) {
         bPathState = 0x19;
         return 0;
     }
@@ -1323,6 +1445,12 @@ act:
     if (oc_dwReplayFrame - pPath->dwFrame < 7
         && static_cast<unsigned>(nAction - 3) <= 2) {
         WalkInterrupt();
+        return 0;
+    }
+    // Hyperion: MakeImmovable asks the computer's transports, which is the tail's
+    if (CellsWalking() && (nAction == 1 || nAction == 2)) {
+        bPathSubState = bSubStateWas;
+        CellToTail();
         return 0;
     }
     switch (nAction) {

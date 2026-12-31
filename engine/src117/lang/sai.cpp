@@ -176,6 +176,38 @@ WORD __fastcall GetRegion_xy(int x, int y)
   return *(const WORD *)(pRec + (OC_SPLIT_BASE + 2));
 }
 
+// Hyperion: the regions GetRegion_xy can give for the pixels from (nX0, nY0) to (nX1, nY1)
+// that are in the map, a tile at a time: a split tile gives its two. Each is folded to a bit
+// (the region & 63) in *pqFold; the region is returned when there is one alone, else -1.
+int GetRegionsOfRect(int nX0, int nY0, int nX1, int nY1, unsigned long long *pqFold)
+{
+  const BYTE *pBase = (const BYTE *)epGlob;
+  const WORD *pMap = (const WORD *)(pBase + offsetof(ep_glob_t, wMap));
+  const int nW = gwMapWidth, nH = gwMapHeight;
+  const int tx0 = nX0 < 0 ? 0 : nX0 / 32, tx1 = nX1 / 32 >= nW ? nW - 1 : nX1 / 32;
+  const int ty0 = nY0 < 0 ? 0 : nY0 / 32, ty1 = nY1 / 32 >= nH ? nH - 1 : nY1 / 32;
+  unsigned long long qFold = 0;
+  int nOne = -2;  // none seen yet
+  for (int ty = ty0; ty <= ty1; ++ty)
+    for (int tx = tx0; tx <= tx1; ++tx) {
+      WORD awRegion[2];
+      int nCount = 1;
+      awRegion[0] = pMap[ty * EP_STRIDE + tx];
+      if (awRegion[0] >= 0x2000) {
+        const BYTE *pRec = pBase + awRegion[0] * 6;
+        awRegion[0] = *(const WORD *)(pRec + (OC_SPLIT_BASE + 2));
+        awRegion[1] = *(const WORD *)(pRec + (OC_SPLIT_BASE + 4));
+        nCount = 2;
+      }
+      for (int k = 0; k < nCount; ++k) {
+        qFold |= 1ull << (awRegion[k] & 63);
+        nOne = nOne == -2 || nOne == awRegion[k] ? awRegion[k] : -1;
+      }
+    }
+  *pqFold = qFold;
+  return nOne < 0 ? -1 : nOne;
+}
+
 // GetRegion_CUnit -- oracle 0x481BA0 (16 B).
 //
 //   mov eax, [ecx+0Ch] / movsx edx, word ptr [eax+16h]

@@ -380,7 +380,8 @@ void ModLangMode(const std::string &mod, PortModeDecl *pDecl) {
   take("line", &pDecl->line);
   take("about", &pDecl->about);
   take("game_type/name", &pDecl->typeName);
-  take("game_type/tag", &pDecl->typeTag);
+  if (!pDecl->bOwn)
+    take("game_type/tag", &pDecl->typeTag);
   for (size_t i = 0; i < pDecl->notes.size(); ++i)
     take("note/" + std::to_string(i + 1), &pDecl->notes[i]);
   for (PortModeSetting &s : pDecl->settings) {

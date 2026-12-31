@@ -385,6 +385,17 @@ void ShownRefresh(void)
     g_bShownKeyed = false;
     return;
   }
+  // the key below is made once a frame of the game and when the viewer changes: it reads
+  // every slot, and a large battle asks for thousands of images a pass
+  static DWORD s_dwFrame;
+  static int s_nMode = -1, s_nViewer = -1, s_nPlayback = -1;
+  if (g_bShownKeyed && s_dwFrame == oc_dwReplayFrame && s_nMode == static_cast<int>(gwGameMode) &&
+      s_nViewer == static_cast<int>(g_LocalNationID) && s_nPlayback == static_cast<int>(gPlayback != 0))
+    return;
+  s_dwFrame = oc_dwReplayFrame;
+  s_nMode = static_cast<int>(gwGameMode);
+  s_nViewer = static_cast<int>(g_LocalNationID);
+  s_nPlayback = static_cast<int>(gPlayback != 0);
   BYTE abKey[sizeof g_abShownKey];
   memset(abKey, 0, sizeof abKey);
   const bool bGame = gwGameMode == 3;

@@ -18,6 +18,18 @@
 extern PREFENTRY sgPrefs[16] OC_UNALIGNED;
 #endif
 
+// Hyperion: the player's own game speed. gOptions is also the speed of the game being played,
+// which a replay and a multiplayer game set to theirs; neither is to become the preference.
+static DWORD s_dwSpeedKept;
+
+void PortSpeedKeep(bool bOwn)
+{
+  if (bOwn)
+    s_dwSpeedKept = gOptions;
+  else
+    gOptions = s_dwSpeedKept;
+}
+
 // ini_file_close -- 0x4CE530. Saves every preference unless the exit is fatal.
 // In all three bodies the counter is a `while (n--)` beside the pointer and
 // the case arms are in 1.17's layout order (2, 1, 0).
@@ -25,6 +37,9 @@ void ini_file_close(BYTE bFatal)
 {
   if (bFatal)
     return;
+  const DWORD dwSpeed = gOptions;  // Hyperion: put back below
+  if (gwGameMode == 3 && (gbMultiPlayerMode || gPlayback))
+    PortSpeedKeep(false);
   PREFENTRY *pPref = sgPrefs;
   for (int n = 16; n--; ++pPref) {
     switch (pPref->dwType) {
@@ -40,6 +55,7 @@ void ini_file_close(BYTE bFatal)
       break;
     }
   }
+  gOptions = dwSpeed;
 }
 
 // ini_file_init -- 0x4CE5A0. Resets the defaults, then loads each preference
@@ -49,6 +65,7 @@ void ini_file_init()
   char szValue[260];
   DWORD dwValue;
   int n = 16;
+  sgPrefs[0].dwDefault = 6;  // Hyperion: "speed", Fastest where classic has Fast
   set_default_prefs();
   for (PREFENTRY *pPref = sgPrefs; n--; ++pPref) {
     switch (pPref->dwType) {
@@ -75,6 +92,7 @@ void ini_file_init()
       break;
     }
   }
+  PortSpeedKeep(true);
 }
 
 // set_default_prefs -- 0x4CE6A0. Stores every preference's default.

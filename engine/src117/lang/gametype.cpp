@@ -10,6 +10,8 @@
 #include "../h/playertables.h"  // Hyperion: player slots past 11
 #include "../port/gameplay/port_ai.h"     // Hyperion: AiMeleeScript
 #include "../h/mutators.h"  // Hyperion: the start resources
+#include "../port/tools/port_bench.h"  // Hyperion: PortBenchStressGame
+#include "victory.h"  // Hyperion: TrigCondition
 #include "gametype.h"
 #include "gluBNCreate.h"     // gametype_find_template, IsSimpleTemplate
 #include "net_misc.h"        // IsBNetGame
@@ -533,7 +535,17 @@ int __fastcall gametype_load_trigger_file(const char *pszFile) {
   }
   BYTE *pTrigger = (BYTE *)pData;
   int nCount = dwSize / 0x960;
+  // Hyperion: in a stress run whose armies meet at the map's middle (port_bench.h) a player is
+  // out when it commands no unit, where the game type's triggers count its buildings: an army
+  // with its base gone fights on, and is not the neutral slot's to stand where it was
+  const bool bUnits = PortBenchStressGame().nCentre != 0;
   for (int i = 0; i < nCount; i++) {
+    if (bUnits) {
+      TrigCondition *pCond = reinterpret_cast<TrigCondition *>(pTrigger);
+      for (int c = 0; c < 16; c++)
+        if (pCond[c].bCondition == 2 && pCond[c].wUnitType == 231)  // Command, of Buildings
+          pCond[c].wUnitType = 229;                                 // Any unit
+    }
     if (!TryAddTrigger(pTrigger, 0)) {
       break;
     }

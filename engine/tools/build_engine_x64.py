@@ -28,6 +28,7 @@ import sys
 ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ENGINE, "tools"))
 import coff  # noqa: E402
+import fetch_webrtc  # noqa: E402
 import third_party_patches  # noqa: E402
 import shader_layout  # noqa: E402
 import shader_msl  # noqa: E402
@@ -80,10 +81,14 @@ SHADER_ENTRIES = [("present.hlsl", "VSMain", "vs_6_0"), ("present.hlsl", "PSReso
                   ("present.hlsl", "PSCompose", "ps_6_0"), ("present.hlsl", "PSScale", "ps_6_0"),
                   ("scene.hlsl", "CSScene", "cs_6_0"), ("scene.hlsl", "CSDistort", "cs_6_0"),
                   ("scene.hlsl", "CSShow", "cs_6_0"), ("scene.hlsl", "CSSceneFull", "cs_6_0"),
+                  ("scene.hlsl", "CSSceneFullPlain", "cs_6_0"),
                   ("scene.hlsl", "CSDistortFull", "cs_6_0"), ("scene.hlsl", "CSShowFull", "cs_6_0"),
                   ("present.hlsl", "PSComposeFull", "ps_6_0"), ("present.hlsl", "PSGround", "ps_6_0"), ("scene.hlsl", "CSHud", "cs_6_0"),
                   ("ui.hlsl", "VSUi", "vs_6_0"), ("ui.hlsl", "PSUi", "ps_6_0"),
                   ("ui.hlsl", "VSFull", "vs_6_0"), ("ui.hlsl", "PSPlanet", "ps_6_0"),
+                  ("planet.hlsl", "PSAirTrans", "ps_6_0"), ("planet.hlsl", "PSAirMulti", "ps_6_0"),
+                  ("planet.hlsl", "PSWorld", "ps_6_0"), ("planet.hlsl", "PSWorldDown", "ps_6_0"),
+                  ("planet.hlsl", "PSWorldUp", "ps_6_0"), ("planet.hlsl", "PSWorldFinal", "ps_6_0"),
                   ("effects.hlsl", "PSBright", "ps_6_0"), ("effects.hlsl", "PSDown", "ps_6_0"),
                   ("effects.hlsl", "PSUp", "ps_6_0"), ("effects.hlsl", "PSPost", "ps_6_0"),
                   ("effects.hlsl", "PSLights", "ps_6_0"),
@@ -115,8 +120,8 @@ PORT = COMMON + ["/TP", "/EHsc", "/DOC_WITH_HELD", "/I" + os.path.join(SRC, "h")
                  "/I" + CLAY, "/I" + STB, "/I" + os.path.join(CASCLIB, "src"),
                  "/DCASCLIB_NO_AUTO_LINK_LIBRARY", "/I" + LIBVPX, "/I" + LIBVPX_CONFIG, "/I" + LIBWEBM,
                  "/I" + DRLIBS, "/I" + os.path.join(LIBWEBP, "src"), "/I" + os.path.join(DAV1D, "include"),
-                 # Luau's C API, for a mod's scripts (port_modlua.cpp)
-                 "/I" + os.path.join(LUAU, "VM", "include"),
+                 # Luau's C API and its flags, for a mod's scripts (port_modlua.cpp)
+                 "/I" + os.path.join(LUAU, "VM", "include"), "/I" + os.path.join(LUAU, "Common", "include"),
                  # libopus's headers, the streamed seats' build of it, for the Opus decoder
                  # (port_audiodecode.cpp)
                  "/I" + os.path.join(OUT, "webrtc", "include")]
@@ -127,6 +132,7 @@ NOT_GAME = ["code_map.obj", "data117.obj", "port_pklib.obj", "pk_implode.obj", "
 # A LAN room's streamed seats (port_lanstream.cpp): WebRTC, H.264 and Opus, built by
 # tools/build_webrtc.py into WEBRTC, and the Windows libraries they call.
 WEBRTC = os.path.join(OUT, "webrtc")
+WEBRTC_PATCHES = os.path.join(ENGINE, "tools", "webrtc-patches")
 WEBRTC_LIBS = ["datachannel.lib", "juice.lib", "srtp2.lib", "usrsctp.lib", "mbedtls.lib", "mbedx509.lib",
                "mbedcrypto.lib", "everest.lib", "p256m.lib", "opus.lib", "openh264.lib"]
 LIBS = ["user32.lib", "shell32.lib", "imm32.lib", "gdi32.lib", "advapi32.lib",
@@ -323,6 +329,7 @@ def build_image(env):
         sys.exit("[build_engine_x64] no libwebp in %s: run python tools/fetch_libwebp.py" % LIBWEBP)
     if not os.path.exists(os.path.join(STB, "stb_image.h")):
         sys.exit("[build_engine_x64] no stb_image in %s: run python tools/fetch_stb.py" % STB)
+    third_party_patches.check(STB, STB_PATCHES, "fetch_stb.py")
     os.makedirs(out, exist_ok=True)
     for f in glob.glob(os.path.join(out, "*.obj")):
         os.remove(f)
@@ -369,12 +376,14 @@ WEB_BUILT = os.path.join(ENGINE, "src117", "build", "web", "play")
 WEB_PROGRAM = ("hyperion.js", "hyperion.wasm")
 
 
-# Hyperion's built-in HUD designs (engine/huds), beside the program in huds/, where it
-# reads them as a package's Data\huds\ (PortPackagedFile).
-def copy_huds(out):
-    src = os.path.join(ENGINE, "huds")
-    if os.path.isdir(src):
-        shutil.copytree(src, os.path.join(out, "huds"), dirs_exist_ok=True)
+# Hyperion's built-in HUD designs (engine/huds) and the planets' maps (engine/planets), beside the
+# program in folders of those names, where it reads them as a package's Data\huds\ and
+# Data\planets\ (PortPackagedFile).
+def copy_data(out):
+    for name in ("huds", "planets"):
+        src = os.path.join(ENGINE, name)
+        if os.path.isdir(src):
+            shutil.copytree(src, os.path.join(out, name), dirs_exist_ok=True)
 
 
 def copy_web(out):
@@ -403,6 +412,13 @@ def main():
                     help="build libvpx, libwebm's parser and stb_vorbis again, and libwebp's decoder and stb_image")
     ap.add_argument("--dav1d", action="store_true", help="build dav1d again")
     ap.add_argument("--no-install", action="store_true", help="leave the folders install_to.txt names as they are")
+    ap.add_argument("--ltcg", action="store_true",
+                    help="the lang and port TUs compiled again with /GL into gl/ and linked with /LTCG")
+    ap.add_argument("--ltcg-plain", default="",
+                    help="with --ltcg: TUs (comma-separated, as foo.cpp) linked from their plain objects")
+    ap.add_argument("--pgo", choices=("train", "use"), default=None,
+                    help="with --ltcg: an exe that counts its runs (/GENPROFILE), or one made from the counts "
+                         "(/USEPROFILE), both with Hyperion.pgd beside the exe")
     ap.add_argument("--no-studio", action="store_true",
                     help="build Hyperion alone, and leave HyperionStudio.exe as it is")
     a = ap.parse_args()
@@ -430,7 +446,7 @@ def main():
     if a.webm or not os.path.exists(webm) or os.path.getmtime(webm) < webm_config:
         webm = build_webm(env)
     image = os.path.join(OUT, "image", "image.lib")
-    if a.webm or not os.path.exists(image):
+    if a.webm or not os.path.exists(image) or os.path.getmtime(image) < webm_config:
         image = build_image(env)
     dav1d = os.path.join(OUT, "dav1d", "dav1d.lib")
     dav1d_config = max(os.path.getmtime(f) for f in glob.glob(os.path.join(DAV1D_CONFIG, "*")))
@@ -468,7 +484,8 @@ def main():
         msl = shader_msl.convert(os.path.join(SHADERS, entry + ".spv.h"), stage, entry)
         shader_msl.write_header(msl, os.path.join(SHADERS, entry + ".msl.h"), "k%sMsl" % entry, entry)
     # before the port TUs, whose Opus decoder includes its headers
-    if not all(os.path.exists(os.path.join(WEBRTC, "lib", l)) for l in WEBRTC_LIBS):
+    if (not all(os.path.exists(os.path.join(WEBRTC, "lib", l)) for l in WEBRTC_LIBS)
+            or not third_party_patches.built(WEBRTC, WEBRTC_PATCHES, fetch_webrtc.versions())):
         run([sys.executable, os.path.join(ENGINE, "tools", "build_webrtc.py")], env, "build_webrtc.py")
     ports = tus("port")
     write_build_id()
@@ -518,6 +535,30 @@ def main():
             f.write('%s RCDATA "%s"\n' % (name, os.path.join(FONTS, file).replace("\\", "\\\\")))
     run(["rc", "/nologo", "/fo" + os.path.join(OUT, "fonts.res"), fonts_rc], env, "rc fonts.rc")
     objs = sorted(glob.glob(os.path.join(OUT, "*.obj")))
+    ltcg = []
+    if a.ltcg:
+        # abs_globals reads the plain objects above, whose symbol tables /GL's leave out; the link
+        # takes these in their place. Their reads of __isa_available are the CRT's own, not the
+        # block's (abs_globals' rename_refs does not reach them).
+        gl = os.path.join(OUT, "gl")
+        os.makedirs(gl, exist_ok=True)
+        for f in glob.glob(os.path.join(gl, "*.obj")):
+            os.remove(f)
+        run(["cl"] + LANG + ["/GL", "/MP", "/Fo" + gl + "\\", "@" + rsp], env, "cl /c /GL %d lang TUs" % len(langs))
+        run(["cl"] + PORT + ["/GL", "/MP", "/Fo" + gl + "\\"] + [tu_path("port", p) for p in ports],
+            env, "cl /c /GL %d port TUs" % len(ports))
+        made = {os.path.basename(o).lower(): o for o in glob.glob(os.path.join(gl, "*.obj"))}
+        for t in [s.strip().lower() for s in a.ltcg_plain.split(",") if s.strip()]:
+            made.pop(os.path.splitext(t)[0] + ".obj", None)
+        objs = [made.get(os.path.basename(o).lower(), o) for o in objs]
+        pgd = os.path.join(OUT, "Hyperion.pgd")
+        ltcg = ["/LTCG", "/CGTHREADS:8"]
+        if a.pgo == "train":
+            ltcg = ["/LTCG", "/GENPROFILE:PGD=" + pgd, "/CGTHREADS:8"]
+        elif a.pgo == "use":
+            ltcg = ["/LTCG", "/USEPROFILE:PGD=" + pgd, "/CGTHREADS:8"]
+    elif a.pgo:
+        sys.exit("[build_engine_x64] --pgo needs --ltcg")
     lrsp = os.path.join(OUT, "link.rsp")
     with open(lrsp, "w", encoding="utf-8") as f:
         f.write("\n".join('"%s"' % o for o in objs + [os.path.join(OUT, "hyperion.o")]) + "\n")
@@ -529,7 +570,7 @@ def main():
     run(["link", "/nologo", "/MACHINE:X64", "/SUBSYSTEM:WINDOWS", "/ENTRY:wWinMainCRTStartup", "/DEBUG",
          "/MANIFEST:EMBED", "/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' "
          "version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'",
-         "/OPT:REF", "/OPT:ICF", "/DEF:" + os.path.join(hyp, "hyperion.def"),
+         "/OPT:REF", "/OPT:ICF"] + ltcg + ["/DEF:" + os.path.join(hyp, "hyperion.def"),
          "/OUT:" + os.path.join(OUT, "Hyperion.exe"), "/MAP:" + os.path.join(OUT, "Hyperion.map"),
          "@" + lrsp, os.path.join(OUT, "hyperion.res"), os.path.join(OUT, "fonts.res"),
          os.path.join(OUT, "stormlib", "stormlib.lib"), casclib, webm, image, dav1d, luau,
@@ -544,7 +585,7 @@ def main():
          "/link", "/MACHINE:X64", "/DEBUG", "/DEF:" + os.path.join(rt, "rt_observer.def"), "user32.lib"],
         env, "cl rt_observer.cpp")
     copy_web(OUT)
-    copy_huds(OUT)
+    copy_data(OUT)
     # SDL3.dll beside the exe, the patched one tools/build_sdl3.py made, so the build starts where it is
     dll = os.path.join(SDL3, "lib", "x64", "SDL3.dll")
     if not os.path.isfile(dll):

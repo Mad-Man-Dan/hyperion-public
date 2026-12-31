@@ -14,7 +14,8 @@
 //
 // "kind": "mode" makes the mod a game mode (port_mode.h): its "mode" block declares the
 // settings the set-up draws with the game's options, and its data sits at its own root ("data": "./",
-// which a mode takes when it names none).
+// which a mode takes when it names none). Hyperion's own game types are the same folders in
+// modes\, and the player does not see them as mods.
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,31 +47,23 @@ void Skip(const std::string &why) {
 void BuiltIn(void) {
   PortMod bw;
   bw.id = "bw";
-  bw.name = "Brood War";
+  bw.name = PT_("Base game");
   bw.by = "Blizzard Entertainment";
   bw.version = "1.17";
-  // the built-in mods' words, translated where they are shown
-  bw.line = PT_("StarCraft and its expansion, as the original plays them.");
+  // its words, translated where they are shown; which of its two games is played is chosen for
+  // each game, in the set-up (port_front_skirmish.cpp)
+  bw.line = PT_("StarCraft and Brood War, as the original plays them. Each skirmish and multiplayer game chooses which of the two it is played with.");
   bw.holds = {"campaign", "maps"};
   bw.rules = "standard";
   bw.world = "char";
   bw.bBuiltIn = bw.bExpansion = true;
   bw.mode = "campaign";
-  bw.button = PT_("Continue: Episode VI");
+  bw.button = PT_("Continue");  // the home screen adds the profile's episode
   g_mods.push_back(bw);
-
-  PortMod sc = bw;
-  sc.id = "sc";
-  sc.name = "StarCraft";
-  sc.line = PT_("The original game without the expansion: the classic game's \"Original\" choice.");
-  sc.world = "marsara";
-  sc.bExpansion = false;
-  sc.button = PT_("Continue: Episode I");
-  g_mods.push_back(sc);
 }
 
-void Installed(void) {
-  const std::string root = PortModsFolder();
+// The mods in a folder; bOwn for modes\, whose game modes are Hyperion's own game types.
+void Installed(const std::string &root, bool bOwn) {
   WIN32_FIND_DATAA fd;
   HANDLE h = FindFirstFileA((root + "*").c_str(), &fd);
   if (h == INVALID_HANDLE_VALUE)
@@ -134,6 +127,11 @@ void Installed(void) {
       else
         m.depends.push_back(dep);
     }
+    if (bOwn && m.kind != "mode") {
+      Skip(f + " is in modes and is no game mode");
+      continue;
+    }
+    m.bOwnMode = bOwn;
     m.bExpansion = true;
     m.bChannel = j["channel"].kind == PortJson::BOOL && j["channel"].b;
     const PortJson &mode = j["modes"].At(0);
@@ -170,7 +168,12 @@ void Read(void) {
   g_mods.clear();
   g_skipped.clear();
   BuiltIn();
-  Installed();
+  // Hyperion's own first, so no mod takes the id of one, and then to the list's end
+  const size_t nBuiltIn = g_mods.size();
+  Installed(PortModesFolder(), true);
+  const size_t nOwn = g_mods.size();
+  Installed(PortModsFolder(), false);
+  std::rotate(g_mods.begin() + nBuiltIn, g_mods.begin() + nOwn, g_mods.end());
 }
 
 }  // namespace
@@ -190,6 +193,15 @@ std::string PortModsFolder(void) {
     }
   }
   return s_folder;
+}
+
+std::string PortModesFolder(void) {
+  char sz[MAX_PATH];
+  const DWORD n = GetEnvironmentVariableA("HYPERION_MODES", sz, sizeof sz);
+  std::string folder = n > 0 && n < sizeof sz ? std::string(sz) : std::string(PortDataFolder()) + "modes\\";
+  if (folder.back() != '\\' && folder.back() != '/')
+    folder += '\\';
+  return folder;
 }
 
 const std::vector<PortMod> &PortMods(void) {

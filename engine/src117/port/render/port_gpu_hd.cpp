@@ -389,6 +389,7 @@ void GpuHdInit(void)
 
 static void GpuHdReleaseSized(void)
 {
+  GpuKeptDrop();
   if (g_hdFrame != NULL)
     SDL_ReleaseGPUTexture(g_device, g_hdFrame);
   if (g_hdPost != NULL)

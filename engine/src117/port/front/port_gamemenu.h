@@ -13,6 +13,8 @@ bool PortGameMenuFor(const char *pszTemplate);
 // ending (modeless_dlg_enter, modeless_dlg_shutdown): true when it was up, and the caller then lets
 // go of the accelerators and the cursor as for one of 1.17's.
 bool PortGameMenuDrop(void);
+// Whether it is up.
+bool PortGameMenuUp(void);
 // Once a pass of RunGameLoop, outside the frame: what the menu chose, carried out.
 void PortGameMenuStep(void);
 

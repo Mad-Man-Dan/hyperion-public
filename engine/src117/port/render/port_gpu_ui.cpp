@@ -2,6 +2,7 @@
 // resolution (docs/renderer.md). Presentation only.
 #include <windows.h>
 #include <stdio.h>
+#include <vector>
 #include "VSUi.dxil.h"
 #include "VSUi.spv.h"
 #include "PSUi.dxil.h"
@@ -18,6 +19,9 @@
 #endif
 #include "port_gpu_internal.h"
 #include "port_overlay.h"  // PortOverlayBuild
+#include "../gameplay/port_ways.h"  // PortWaysDraw
+#include "port_hwcursor.h"  // PortCursorAgain
+#include "port_present.h"  // PortPresentLens
 #include "../hud/port_hud.h"  // PortHudPreviewTake
 #ifdef HX_DESIGN
 #include "../../design/design_hooks.h"  // the design engine's hooks
@@ -261,6 +265,7 @@ bool PortGpuUiBegin(int nWindowW, int nWindowH, int *pnWidth, int *pnHeight)
 {
   if (g_device == NULL || !GpuUiInit())
     return false;
+  GpuKeptDrop();  // the window is the menus': a game's last frame is not shown again over them
   GpuSwapchainWaiting();
   g_uiCmd = SDL_AcquireGPUCommandBuffer(g_device);
   if (g_uiCmd == NULL)
@@ -395,8 +400,31 @@ static bool GpuUiUpload(SDL_GPUCommandBuffer *pCmd, const UiPrim *pPrims, int nP
   return true;
 }
 
-bool PortGpuUiEnd(int nWidth, int nHeight, const PlanetParams *pPlanet, float fPlanetScale, const UiPrim *pPrims,
-                  int nPrims, const char *pszSnap)
+// The planet of the world table, drawn from its parameters alone.
+static void GpuUiPlanetPlain(SDL_GPUCommandBuffer *pCmd, const PlanetParams &planet, int nPlanetW, int nPlanetH,
+                             int nWidth, int nHeight)
+{
+  SDL_GPUColorTargetInfo target;
+  SDL_zero(target);
+  target.texture = g_uiPlanet;
+  target.load_op = SDL_GPU_LOADOP_DONT_CARE;
+  target.store_op = SDL_GPU_STOREOP_STORE;
+  target.cycle = true;
+  SDL_GPURenderPass *pPass = SDL_BeginGPURenderPass(pCmd, &target, 1, NULL);
+  SDL_BindGPUGraphicsPipeline(pPass, g_planetPipeline);
+  PlanetParams params = planet;
+  // the shader works in the planet texture's pixels
+  params.res[0] = static_cast<float>(nPlanetW);
+  params.res[1] = static_cast<float>(nPlanetH);
+  params.sunScreen[0] *= static_cast<float>(nPlanetW) / nWidth;
+  params.sunScreen[1] *= static_cast<float>(nPlanetH) / nHeight;
+  SDL_PushGPUFragmentUniformData(pCmd, 0, &params, sizeof params);
+  SDL_DrawGPUPrimitives(pPass, 3, 1, 0, 0);
+  SDL_EndGPURenderPass(pPass);
+}
+
+bool PortGpuUiEnd(int nWidth, int nHeight, const PlanetParams *pPlanet, const PlanetReal *pReal, float fPlanetScale,
+                  const UiPrim *pPrims, int nPrims, const char *pszSnap, bool bPlanetKept)
 {
   SDL_GPUCommandBuffer *pCmd = g_uiCmd;
   g_uiCmd = NULL;
@@ -412,6 +440,7 @@ bool PortGpuUiEnd(int nWidth, int nHeight, const PlanetParams *pPlanet, float fP
   const int nPlanetW = SDL_max(1, static_cast<int>(nWidth * fPlanetScale + 0.5f));
   const int nPlanetH = SDL_max(1, static_cast<int>(nHeight * fPlanetScale + 0.5f));
   const SDL_GPUTextureUsageFlags usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+  const bool bKeep = bPlanetKept && g_uiPlanet != NULL && g_nUiPlanetW == nPlanetW && g_nUiPlanetH == nPlanetH;
   bool bOk = GpuUiFit(&g_uiPlanet, &g_nUiPlanetW, &g_nUiPlanetH, nPlanetW, nPlanetH, usage) &&
              GpuUiFit(&g_uiTarget, &g_nUiW, &g_nUiH, nWidth, nHeight, usage) && GpuUiUpload(pCmd, pPrims, nPrims);
   if (!bOk) {
@@ -419,33 +448,18 @@ bool PortGpuUiEnd(int nWidth, int nHeight, const PlanetParams *pPlanet, float fP
     return false;
   }
 
-  // the planet
-  SDL_GPUColorTargetInfo target;
-  SDL_zero(target);
-  target.texture = g_uiPlanet;
-  target.load_op = SDL_GPU_LOADOP_DONT_CARE;
-  target.store_op = SDL_GPU_STOREOP_STORE;
-  target.cycle = true;
-  SDL_GPURenderPass *pPass = SDL_BeginGPURenderPass(pCmd, &target, 1, NULL);
-  SDL_BindGPUGraphicsPipeline(pPass, g_planetPipeline);
-  PlanetParams params = *pPlanet;
-  // the shader works in the planet texture's pixels
-  params.res[0] = static_cast<float>(nPlanetW);
-  params.res[1] = static_cast<float>(nPlanetH);
-  params.sunScreen[0] *= static_cast<float>(nPlanetW) / nWidth;
-  params.sunScreen[1] *= static_cast<float>(nPlanetH) / nHeight;
-  SDL_PushGPUFragmentUniformData(pCmd, 0, &params, sizeof params);
-  SDL_DrawGPUPrimitives(pPass, 3, 1, 0, 0);
-  SDL_EndGPURenderPass(pPass);
+  if (!bKeep && (pReal == NULL || !GpuPlanetDraw(pCmd, g_uiPlanet, nPlanetW, nPlanetH, *pReal)))
+    GpuUiPlanetPlain(pCmd, *pPlanet, nPlanetW, nPlanetH, nWidth, nHeight);
 
   // the screen: black, then the primitives in order
+  SDL_GPUColorTargetInfo target;
   SDL_zero(target);
   target.texture = g_uiTarget;
   target.clear_color.a = 1.0f;
   target.load_op = SDL_GPU_LOADOP_CLEAR;
   target.store_op = SDL_GPU_STOREOP_STORE;
   target.cycle = true;
-  pPass = SDL_BeginGPURenderPass(pCmd, &target, 1, NULL);
+  SDL_GPURenderPass *pPass = SDL_BeginGPURenderPass(pCmd, &target, 1, NULL);
   if (nFirst > 0)
     GpuUiRuns(pCmd, pPass, static_cast<Uint32>(nWidth), static_cast<Uint32>(nHeight), pPrims, 0, nFirst, false);
   SDL_EndGPURenderPass(pPass);
@@ -571,19 +585,67 @@ void GpuUiDrawPart(SDL_GPUCommandBuffer *pCmd, SDL_GPURenderPass *pPass, Uint32 
   GpuUiRuns(pCmd, pPass, nWidth, nHeight, nFirst + nCount <= g_nStaged ? g_pStaged : NULL, nFirst, nCount, bSwap);
 }
 
+// The ground's list, drawn as the overlay's below is, and as it was last made when the frame is shown again.
+void GpuUiGround(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pSwap, Uint32 nWidth, Uint32 nHeight, const SDL_FRect &box)
+{
+  static std::vector<UiPrim> s_kept;
+  static Uint32 s_nKeptW, s_nKeptH;
+  if (!GpuFrameIsAgain()) {
+    s_kept.clear();
+    if (PortWaysDraw(static_cast<int>(nWidth), static_cast<int>(nHeight), box.x, box.y, box.w, box.h)) {
+      int nPrims = 0;
+      const UiPrim *pPrims = UiPrims(&nPrims);
+      s_kept.assign(pPrims, pPrims + nPrims);
+    }
+    s_nKeptW = nWidth;
+    s_nKeptH = nHeight;
+  }
+  const int nKept = static_cast<int>(s_kept.size());
+  if (nKept == 0 || s_nKeptW != nWidth || s_nKeptH != nHeight || !GpuUiStage(pCmd, s_kept.data(), nKept, true))
+    return;
+  SDL_GPUColorTargetInfo target;
+  SDL_zero(target);
+  target.texture = pSwap;
+  target.load_op = SDL_GPU_LOADOP_LOAD;
+  target.store_op = SDL_GPU_STOREOP_STORE;
+  SDL_GPURenderPass *pPass = SDL_BeginGPURenderPass(pCmd, &target, 1, NULL);
+  GpuUiDrawPart(pCmd, pPass, nWidth, nHeight, 0, nKept, true);
+  SDL_EndGPURenderPass(pPass);
+}
+
 // The overlay over a game's frame (port_overlay.cpp): its list drawn into the swapchain
 // pSwap, nWidth x nHeight, after the frame, the game's frame in box.
-void GpuUiOverlay(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pSwap, Uint32 nWidth, Uint32 nHeight, const SDL_FRect &box)
+// The frame shown again while the game's frame runs on the tick thread (GpuFrameIsAgain)
+// draws the list as the overlay last made it: its layers read the game, and are not asked.
+void GpuUiOverlay(SDL_GPUCommandBuffer *pCmd, SDL_GPUTexture *pSwap, Uint32 nWidth, Uint32 nHeight, const SDL_FRect &box,
+                  const std::function<void()> &under)
 {
-  if (!PortOverlayBuild(static_cast<int>(nWidth), static_cast<int>(nHeight), box.x, box.y, box.w, box.h))
-    return;
+  static std::vector<UiPrim> s_kept;
+  static Uint32 s_nKeptW, s_nKeptH;
   int nPrims = 0;
-  const UiPrim *pPrims = UiPrims(&nPrims);
+  const UiPrim *pPrims = NULL;
+  if (GpuFrameIsAgain()) {
+    if (s_nKeptW != nWidth || s_nKeptH != nHeight)
+      return;
+    PortCursorAgain(s_kept.data(), static_cast<int>(s_kept.size()));  // the cursor at the mouse
+    pPrims = s_kept.data();
+    nPrims = static_cast<int>(s_kept.size());
+  } else {
+    s_kept.clear();
+    PortPresentLens(0, 0, 0, 0, 0, 0);
+    if (!PortOverlayBuild(static_cast<int>(nWidth), static_cast<int>(nHeight), box.x, box.y, box.w, box.h))
+      return;
+    pPrims = UiPrims(&nPrims);
+    s_kept.assign(pPrims, pPrims + nPrims);
+    s_nKeptW = nWidth;
+    s_nKeptH = nHeight;
+  }
   if (nPrims == 0 || !GpuUiInit())
     return;
   SDL_GPUGraphicsPipeline *pPipeline = g_swapFormat == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM ? g_uiPipeline : g_overlayPipeline;
   if (pPipeline == NULL || !GpuUiUpload(pCmd, pPrims, nPrims))
     return;
+  under();
   SDL_GPUColorTargetInfo target;
   SDL_zero(target);
   target.texture = pSwap;

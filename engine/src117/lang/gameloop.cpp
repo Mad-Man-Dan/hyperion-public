@@ -18,7 +18,7 @@
 #include "../h/net_mgr.h"
 #include "../h/minimap.h"
 #include "../h/cursor.h"
-void accel_apply_profile();  // Hyperion: event_Win.cpp (the hotkeys milestone K2)
+void accel_apply_profile();  // Hyperion: event_Win.cpp
 #include "../h/img.h"
 #include "../h/CBullet.h"
 #include "../h/CFlingy.h"
@@ -27,6 +27,7 @@ void accel_apply_profile();  // Hyperion: event_Win.cpp (the hotkeys milestone K
 #include "../h/SAI_Main.h"
 #include "../h/net_rand.h"
 #include "../h/gamemap.h"
+#include "../h/gds_inifile.h"  // Hyperion: PortSpeedKeep
 #include "../h/glues.h"
 #include "../h/gluRdy.h"
 #include "../h/opt_dlgs.h"
@@ -41,6 +42,7 @@ void accel_apply_profile();  // Hyperion: event_Win.cpp (the hotkeys milestone K
 #include "../h/palette.h"       // init_game_font_palette
 #include "../gen/globals117.h"
 #include "../port/tools/port_bench.h"  // Hyperion
+#include "../port/render/port_glide.h"  // Hyperion: sprites drawn between their last two places
 #include "../port/gameplay/port_watchgame.h"  // Hyperion: a skirmish watched
 #include "../port/loop/port_clock.h"  // Hyperion: PortGameTicks, PortClockGameFrame, PortClockRest
 #include "../port/render/port_console.h"  // Hyperion: PortConsoleUpdate
@@ -52,6 +54,7 @@ void accel_apply_profile();  // Hyperion: event_Win.cpp (the hotkeys milestone K
 #include "../port/gameplay/port_launch.h"  // Hyperion: PortLaunchGameStarts
 #include "../port/platform/port_paths.h"  // Hyperion: PortCommandOptions
 #include "../port/loop/port_perf.h"  // Hyperion
+#include "../port/loop/port_tick.h"  // Hyperion: PortTickRun, the game's frame on the tick thread
 #include "../port/render/port_present.h"  // Hyperion
 #include "../port/replays/port_record.h"  // Hyperion: PortRecordFrame
 #include "../port/lab/port_labworker.h"  // Hyperion: PortLabFrame
@@ -60,6 +63,7 @@ void accel_apply_profile();  // Hyperion: event_Win.cpp (the hotkeys milestone K
 #include "../port/replays/port_snap.h"  // Hyperion: PortSnapFrame
 #include "../port/replays/port_replayseek.h"  // Hyperion: a replay moved
 #include "../port/gameplay/port_trainer.h"  // Hyperion: the trainer
+#include "../port/ai/port_hxai.h"  // Hyperion: HxAiFeed, HxAiFrameEnd
 #include "../port/lan/port_lanfeed.h"  // Hyperion: a watched LAN match
 #include "../port/lab/port_labwatch.h"  // Hyperion: a farm game watched
 #include "../port/gameplay/port_cutscene.h"  // Hyperion: PortCutsceneTick
@@ -71,9 +75,11 @@ void accel_apply_profile();  // Hyperion: event_Win.cpp (the hotkeys milestone K
 #include "../port/gameplay/port_score.h"  // Hyperion: PortScoreFrame
 #include "../port/gameplay/port_richbases.h"  // Hyperion: RichBasesFrame
 #include "../port/hud/port_hudstate.h"  // Hyperion: the HUD's data layer
+#include "../h/CUnitBounds.h"  // Hyperion: FinderIdxSync
 #include "../port/data/port_moddata.h"  // Hyperion: ModRaceMusicTrack
 #include "../port/data/port_modstatus.h"  // Hyperion: ModStatusFrame
 #include "../port/data/port_modlua.h"  // Hyperion: ModLuaFrame
+#include "../port/gameplay/port_groupattack.h"  // Hyperion: GroupAttackFrame
 #include "../port/hud/port_readout.h"  // Hyperion: PortReadoutFrame
 
 // GetTickCount, KERNEL32's, at IAT slot 0x4EB2FC; declared here, since this tree
@@ -309,6 +315,7 @@ void update_circle_flashes()
 // writer is told the final frame count only when this is not a playback.
 void gameloop_init(int nMode)
 {
+    HxAiSettle();  // Hyperion: the game is being left; no think job stays in flight
     if (gPlayback == 0) {
         sgbGameRunning_g = 0;
         sgwReturnMode_g = (WORD)nMode;
@@ -347,6 +354,9 @@ int gameloop_update(int bFlag)
         if (gPlayback != 0)
             net_mgr_replay_turns();
         PortTrainerFeed();  // Hyperion: a trainer line's commands, as a replay's
+        PortPerfBegin(PERF_AI);  // Hyperion: the seats' time is the computers' too
+        HxAiFeed();  // Hyperion: the command seats' commands due this frame (port_hxai.h)
+        PortPerfEnd(PERF_AI);
         if (!DoNetworkTurn(&bRedrew)) {
             sgdwBreakReason_g = 1;
             break;
@@ -374,7 +384,9 @@ int gameloop_update(int bFlag)
                 dword_52651C++;
                 nRan = 1;
                 nUpdates++;
-                gameloop_update_game();
+                // Hyperion: on the tick thread, while this one keeps the window's picture and
+                // input going (port_tick.cpp); where that is off, here as before
+                PortTickRun(gameloop_update_game);
                 PortHudFrame();  // Hyperion: the HUD's data layer looks at the frame (port_hudstate.cpp)
                 bStepped = 1;
             }
@@ -385,6 +397,9 @@ int gameloop_update(int bFlag)
             set_rand_enabled(0);
             if (bStepped) {
                 PortPerfBegin(PERF_CHECK);
+                // Hyperion: the units' finder indices, before they are read whole; a walk of every
+                // unit, so on the tick thread where the frame is (port_tick.cpp)
+                PortTickRun(FinderIdxSync);
                 ReplayHxFrame();  // Hyperion: the state's check, recorded or compared
                 PortRecordFrame();  // Hyperion: --record's end
                 PortBenchFrame();   // Hyperion: a benchmark's two games' ends
@@ -394,6 +409,9 @@ int gameloop_update(int bFlag)
                 PortReplaySeekFrame();  // Hyperion: a replay's snapshots and seek
                 PortTrainerFrameEnd();
                 PortPerfEnd(PERF_CHECK);
+                PortPerfBegin(PERF_AI);
+                HxAiFrameEnd();  // Hyperion: the command seats' observations and think jobs
+                PortPerfEnd(PERF_AI);
                 PortPerfGameFrame();
                 PortClockGameFrame();  // Hyperion: Debug Tools' game clock (port_clock.cpp)
                 PortLabFrame();  // Hyperion: an AI lab worker's samples and end
@@ -490,6 +508,7 @@ void gameloop_update_game()
         PortPerfEnd(PERF_FOG);
     }
     PortPerfBegin(PERF_UNITS);
+    GroupAttackFrame();  // Hyperion: the next targets of a group attack
     CUnit::EntityUpdate();
     PortPerfEnd(PERF_UNITS);
     PortPerfBegin(PERF_MOVERS);
@@ -540,8 +559,8 @@ void RunGameLoop()
     BYTE bDirty = 0;
     int nBreak = 0;
     cursor_forget_target();  // Hyperion: the unit under the cursor is the last game's
-    PortHotkeysLoad();       // Hyperion: the profile's command card keys (K1)
-    accel_apply_profile();   // and its keys for the accelerators' commands (K2)
+    PortHotkeysLoad();       // Hyperion: the player's controls
+    accel_apply_profile();
     while (sgbGameRunning_g) {
         // Hyperion: the picture's motion and a cutscene, a step each pass
         // (port_motion.cpp, port_cutscene.cpp)
@@ -560,10 +579,10 @@ void RunGameLoop()
         PortViewApply();
         PortConsoleUpdate();  // the console's layout as the HD art's (port_console.cpp)
         PortGameMenuStep();   // what Hyperion's game menu chose, outside the frame
-        // Hyperion: the game's frames are due by Settings' "Game frame timing"
-        // (port_clock.cpp): evenly, on the precise counter in whole ms, or on 1.17's system
-        // timer, which steps every 15.6 ms, so a frame due every 42 ms ran 31 or 47 ms after
-        // the last. The scroll's timer keeps 1.17's, and with it the scroll's speed.
+        // Hyperion: the game's frames are due evenly, on the precise counter in whole ms
+        // (port_clock.cpp). Classic's system timer steps every 15.6 ms, so a frame due every
+        // 42 ms ran 31 or 47 ms after the last. The scroll's timer keeps classic's, and with
+        // it the scroll's speed.
         DWORD dwNow = PortGameTicks();
         const DWORD dwScrollNow = GetTickCount();
         // The empty then-arm is 1.17's: it branches over an unconditional jump.
@@ -573,8 +592,14 @@ void RunGameLoop()
                 sgdwLastGameUpdateTime_g = dwNow;
         }
         cursor_update();
+        // Hyperion: the scroll's steps taken while a frame ran on the tick thread are the
+        // timer's too (port_view.cpp)
+        DWORD dwTickStep;
+        if (PortViewTickScrollStepped(&dwTickStep))
+            sgdwLastScrollUpdateTime_g = ~dwTickStep + 1;
         if (sgdwLastScrollUpdateTime_g + dwScrollNow > 10) {
             sgdwLastScrollUpdateTime_g = ~dwScrollNow + 1;
+            PortViewScrollTimer(dwScrollNow);
             if (!bIntro)
                 scroll_update();
             bDirty = 1;
@@ -587,7 +612,13 @@ void RunGameLoop()
                         PortTrainerSeeking() || PortLanWatchCatching() || PortLabWatchCatching() ||
                         PortReplaySeeking())) {
             PortPerfKeep(PERF_EVENTS, true);
+            // Hyperion: a game stepped as fast as it goes runs its frames on this thread
+            PortTickInline(PortControlFast() || PortBenchFast() || PortTrainerSeeking() || PortLanWatchCatching() ||
+                           PortLabWatchCatching() || PortReplaySeeking());
+            PortTickStepFrom();  // Hyperion: what the step takes, for the draws after it (port_tick.h)
+            PortGlideStepBegin();
             nBreak = gameloop_update(0);
+            PortTickStepTo(static_cast<int>(sgdwNumUpdatesLastFrame_g * sgTicksPerFrame_g[gOptions]));
             // Hyperion: a step from the live channel stops at its frame
             PortControlFrameRan();
             bDirty = 1;
@@ -605,7 +636,18 @@ void RunGameLoop()
         // when one is due, whatever is new waiting for it, so frames keep an even beat and
         // the camera glides between the steps above; as 1.17, when anything is new
         const bool bPaced = PortFrameRate() != 0;
-        const bool bDue = bPaced && PortFrameDue();
+        // Hyperion: the frames shown again while this pass's frame ran on the tick thread took
+        // the beat's turns, and what they showed is the frame before: the new one is drawn now,
+        // off the beat, which goes on from it (port_tick.cpp)
+        const bool bShownAgain = PortTickShownTake();
+        // Hyperion: a game that has not stepped is not drawn again where the draw would hold up
+        // the step that is due next; the frame rate's turn is left for that step's picture
+        const bool bHeld = bPaced && !bRanFrame && !bIntro &&
+                           PortTickDrawHolds(static_cast<int>(sgdwLastGameUpdateTime_g - PortGameTicks()));
+        // Hyperion: nor one that would show the last again, on a device on a battery
+        const bool bStill = PortFrameStill(bRanFrame, sgbMouseUpdated_g != 0);
+        const bool bOnBeat = bPaced && !bHeld && PortFrameDue() && !bStill;
+        const bool bDue = bOnBeat || (bPaced && bShownAgain);
         if (bDue)
             gamemap_force_redraw();
         // Hyperion: a benchmark run with no picture draws nothing of the game, and shows
@@ -619,12 +661,26 @@ void RunGameLoop()
             if (PortBenchPictureDue())
                 PortPresentFrame();
         } else if (bPaced ? bDue : (sgbMouseUpdated_g != 0 || bDirty)) {
-            sgbMouseUpdated_g = 0;
-            bDirty = 0;
-            PortPerfBegin(PERF_DRAW);
-            img_update();
-            PortPerfEnd(PERF_DRAW);
-            bDrew = true;
+            // Hyperion: a long draw waits while the game is late (port_tick.h)
+            const bool bLate = bRanFrame && (int)(PortGameTicks() - sgdwLastGameUpdateTime_g) >= 0;
+            if (!PortTickDrawWaits(bLate)) {
+                sgbMouseUpdated_g = 0;
+                bDirty = 0;
+                PortTickDrawFrom();
+                PortPerfBegin(PERF_DRAW);
+                // Hyperion: how far into the step's time this picture is (port_glide.h)
+                if (PortGlideOn())
+                    PortGlideLeft(static_cast<int>(sgdwLastGameUpdateTime_g - PortGameTicks()),
+                                  static_cast<int>(sgdwNumUpdatesLastFrame_g * sgTicksPerFrame_g[gOptions]));
+                img_update();
+                PortGlideLeft(0, 0);
+                PortPerfEnd(PERF_DRAW);
+                PortTickDrawTo();
+                bDrew = true;
+                PortFrameDrawn();
+                if (bPaced && !bOnBeat)
+                    PortFrameDueRestart();
+            }
         }
         // Hyperion: a pass that ran no turn (nBreak is gameloop_update's return, whether
         // a turn ran) and drew nothing rests until input or what is due next, at most a
@@ -669,6 +725,7 @@ WORD run_game()
             && (dword_6D3148 & 0x100) && !bCanvas && !PortCommandOptions()->szRecord[0] && !PortIntroArmed()
             && !PortBenchMaking() && !PortWatchMaking() && !PortTrainerSession())
         do_tips_dlg(1);
+    const bool bLoaded = IsALoadedGame() != 0;  // Hyperion: for its speed, below
     SetIsNotLoadedGame();
 
     vid_restore_palette(0, 0x100, sgGamePalette_g);
@@ -678,11 +735,15 @@ WORD run_game()
     if (gbMultiPlayerMode)
         gOptions = byte_6728F6;
     else if (oc_wCampaignMission == 0)
-        // Hyperion: 1.17 starts these at Fast; a game set up on Hyperion's skirmish
-        // screen at the speed chosen there (the user, 2026-10-15)
+        // Hyperion: classic starts these at Fast; a game set up on Hyperion's skirmish
+        // screen starts at the speed chosen there, and a loaded one at the player's own
         gOptions = gPlayback == 0 && PortFrontSkirmishGame() ? PortFrontSkirmishSpeed()
                    : PortTrainerSpeed() >= 0                       ? PortTrainerSpeed()
+                   : bLoaded && gPlayback == 0                     ? gOptions
                                                                    : 4;
+    // Hyperion: a mission's, a skirmish's and a loaded game's speed is the player's own
+    const bool bOwnSpeed = !gbMultiPlayerMode && gPlayback == 0 && PortTrainerSpeed() < 0 &&
+                           (oc_wCampaignMission != 0 || PortFrontSkirmishGame() || bLoaded);
 
     netmgr_set_sync(1);
     RunEvtDispatcher(0);
@@ -693,6 +754,7 @@ WORD run_game()
         img_update();
     RunGameLoop();
     PortTrainerGameEnd();  // Hyperion: a session saved
+    PortSpeedKeep(bOwnSpeed);
 
     netmgr_set_sync(0);
     snd_stop();
@@ -725,11 +787,12 @@ void gameloop_advance2()
     // Hyperion: a Hyperion save goes on from the frame it was taken at, without the
     // two steps, which would put it two frames ahead of the game saved
     const bool bSteps = !HxSaveGoesOn();
+    PortTickInline(false);  // Hyperion: these two on the tick thread as the rest (port_tick.cpp)
     if (bSteps)
-        gameloop_update_game();
+        PortTickRun(gameloop_update_game);
     gameloop_update_ui();
     if (bSteps)
-        gameloop_update_game();
+        PortTickRun(gameloop_update_game);
     gameloop_update_ui();
 }
 #pragma optimize("", on)

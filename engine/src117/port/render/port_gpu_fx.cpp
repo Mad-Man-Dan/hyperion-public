@@ -111,6 +111,7 @@ void GpuFxInit(SDL_GPUShader *pVertex)
 
 void GpuFxRelease(void)
 {
+  GpuKeptDrop();
   SDL_GPUGraphicsPipeline **app[] = {&g_brightPipeline, &g_downPipeline, &g_upPipeline, &g_lightsPipeline,
                                      &g_postSnapPipeline, &g_postPipeline};
   for (SDL_GPUGraphicsPipeline **pp : app) {
@@ -130,6 +131,7 @@ void GpuFxRelease(void)
 
 void GpuFxReleaseSized(void)
 {
+  GpuKeptDrop();
   for (int i = 0; i < BLOOM_LEVELS; ++i) {
     if (g_bloomDown[i] != NULL)
       SDL_ReleaseGPUTexture(g_device, g_bloomDown[i]);

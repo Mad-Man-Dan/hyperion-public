@@ -21,20 +21,15 @@
 #include "../gen/globals117.h"
 #include "../port/tools/port_benchview.h"  // Hyperion: PortBenchViewWheel
 #include "../port/tools/port_control.h"  // Hyperion: PortControlPlayerInput, PortControlKeepsRunning
-#include "../port/tools/port_debugview.h"  // Hyperion: PortDebugViewAvailable, PortDebugViewCycle
 #include "../port/front/port_front.h"  // Hyperion: PortFrontWndMsg
-#include "../port/render/port_gpu_hd.h"  // Hyperion: PortGpuHdToggle
 #include "../port/gameplay/port_hotkeys.h"  // Hyperion: PortAccelRemap, PortAccelProfiled
-#include "../port/gameplay/port_keys.h"  // Hyperion
+#include "../port/gameplay/port_controls.h"  // Hyperion: PortControlsMsg
 #include "../port/loop/port_perf.h"  // Hyperion: PortPerfIdle
 #include "../port/render/port_overlay.h"  // Hyperion: PortOverlayHold, PortOverlayMouse, PortOverlayKey
 #include "../port/render/port_present.h"  // Hyperion
-#include "../port/replays/port_tv.h"  // Hyperion: PortFollowToggle, PortTvToggle
 #include "../port/render/port_view.h"  // Hyperion
 #include "../port/lan/port_lanfeed.h"  // Hyperion: PortLanWatchLive
 #include "../port/hud/port_hudinput.h"  // Hyperion: PortHudMouse
-#include "../port/hud/port_hudstate.h"  // Hyperion: PortHudPressButton
-#include "../h/selectlimits.h"          // Hyperion: SelectionWide, SelectionSubgroupStep
 
 // Hyperion: 0x6BE658 gbInMsgMode (textbox.cpp), set while a message is typed
 #ifdef OC_DLL_MODE
@@ -310,10 +305,10 @@ void accel_init()
   accel_set_sound();
 }
 
-// Hyperion: the profile's keys for the accelerators' commands (the hotkeys milestone
-// K2, port_hotkeys.cpp), as a game starts: the three tables built again from 1.17's entries,
-// which the first time keeps, and every place that held an old table given the new one. A
-// profile that binds none leaves 1.17's tables, and so does a later one after them.
+// Hyperion: the accelerators without the keys the player gave to something else
+// (port_hotkeys.cpp), as a game starts and when Settings changes them in one: the three tables
+// built again from 1.17's entries, which the first time keeps, and every place that held an old
+// table given the new one. While no key has been changed they stay 1.17's.
 static void AccelRebuild(void **ppTable, const accel_t *pKept, int nKept)
 {
   accel_t buf[0x100];
@@ -667,91 +662,21 @@ win_lparam_t __stdcall WndProc(void *hWnd, unsigned int uMsg, uintptr_t wParam, 
     PortToggleFullscreen();
     return 0;
   }
-  // Hyperion: Hyperion's hotkeys in a game (port_keys.cpp), function keys 1.17
-  // leaves free: the art's, F5 as Remastered's, switches between classic and HD
-  // (port_gpu.cpp, blending over half a second), and the view's, Ctrl+F5, between
-  // 640x480 and the wide view (port_view.cpp); Settings can change either. A held key's
-  // repeats do not switch it back and forth. With Alt it comes as WM_SYSKEYDOWN.
   // Hyperion: the keys of the layers over a game (port_overlay.h), a benchmark run's, a
   // watched LAN match's L and the trainer's, and the characters they make, which 1.17 would take
   // as its own
   if (PortOverlayKey(uMsg, static_cast<unsigned long long>(wParam), static_cast<long long>(lParam)))
     return 0;
-  if ((uMsg == 0x100 || uMsg == 0x104) && gwGameMode == 3) {
-    const int nHotkey = PortHotkeyPressed(static_cast<unsigned>(wParam));
-    const bool bRepeat = (lParam & 0x40000000) != 0;
-    // Ctrl+Alt (VK_CONTROL 0x11, VK_MENU 0x12), either first, lets the cursor go (port_present.cpp); the keys still reach the
-    // game, which has no use for them alone
-    if (!bRepeat && ((wParam == 0x11 && WinMsgKeyState(0x12) < 0) || (wParam == 0x12 && WinMsgKeyState(0x11) < 0)))
-      PortCursorFreeSet(true);
-    // the camera's: the zoom's keys repeat while held, the rest do not
-    if (nHotkey == PORT_HOTKEY_ZOOM_OUT || nHotkey == PORT_HOTKEY_ZOOM_IN) {
-      PortViewZoomKey(nHotkey == PORT_HOTKEY_ZOOM_OUT ? 1 : -1);
-      return 0;
-    }
-    if (!bRepeat && nHotkey == PORT_HOTKEY_ZOOM_RESET) {
-      PortViewZoomReset();
-      return 0;
-    }
-    if (!bRepeat && nHotkey == PORT_HOTKEY_ZOOM_FIT) {
-      PortViewZoomFit();
-      return 0;
-    }
-    if (!bRepeat && nHotkey == PORT_HOTKEY_FOLLOW) {
-      PortFollowToggle();
-      return 0;
-    }
-    if (!bRepeat && nHotkey == PORT_HOTKEY_TV) {
-      if (gPlayback)
-        PortTvToggle();
-      return 0;
-    }
-    if (!bRepeat && nHotkey == PORT_HOTKEY_DEBUG_VIEW && PortDebugViewAvailable()) {
-      PortDebugViewCycle();
-      return 0;
-    }
-  }
-  // Hyperion: the selection's keys, not while a message is typed: the
-  // subgroup's in a game of Hyperion's selection, with Shift the subgroup before; the terrain's,
-  // 1.17's Tab, with Shift the units' colours; the idle worker's and the army's, as their
-  // buttons. A held key does not repeat them.
-  if ((uMsg == 0x100 || uMsg == 0x104) && gwGameMode == 3 && !gbInMsgMode) {
-    const unsigned nHeld = PortHotkeyHeld(static_cast<unsigned>(wParam));
-    const bool bRepeat = (lParam & 0x40000000) != 0;
-    const unsigned nSubgroup = PortHotkey(PORT_HOTKEY_SUBGROUP);
-    const unsigned nTerrain = PortHotkey(PORT_HOTKEY_TERRAIN);
-    const auto Is = [nHeld](unsigned nKey) {
-      return nKey != 0 && (nHeld == nKey || ((nKey & PORT_KEY_SHIFT) == 0 && nHeld == (nKey | PORT_KEY_SHIFT)));
-    };
-    if (SelectionWide() && Is(nSubgroup)) {
-      if (!bRepeat)
-        SelectionSubgroupStep(nHeld == nSubgroup ? 1 : -1);
-      return 0;
-    }
-    if (Is(nTerrain)) {
-      if (!bRepeat)
-        PortMinimapTerrainKey();
-      return 0;
-    }
-    const int nHotkey = PortHotkeyPressed(static_cast<unsigned>(wParam));
-    if (nHotkey == PORT_HOTKEY_IDLE || nHotkey == PORT_HOTKEY_ARMY) {
-      const char *pszWhy = NULL;
-      if (!bRepeat)
-        PortHudPressButton(nHotkey == PORT_HOTKEY_IDLE ? PORT_HUD_BTN_IDLE : PORT_HUD_BTN_ARMY, &pszWhy);
-      return 0;
-    }
-  }
-  if ((uMsg == 0x100 || uMsg == 0x104) && (lParam & 0x40000000) == 0 && gwGameMode == 3) {
-    const int nHotkey = PortHotkeyPressed(static_cast<unsigned>(wParam));
-    if (nHotkey == PORT_HOTKEY_ART) {
-      PortGpuHdToggle();
-      return 0;
-    }
-    if (nHotkey == PORT_HOTKEY_VIEW) {
-      PortViewToggle();
-      return 0;
-    }
-  }
+  // Hyperion: Ctrl+Alt (VK_CONTROL 0x11, VK_MENU 0x12), either first, lets the cursor go
+  // (port_present.cpp); the keys still reach the game, which has no use for them alone
+  if ((uMsg == 0x100 || uMsg == 0x104) && gwGameMode == 3 && (lParam & 0x40000000) == 0 &&
+      ((wParam == 0x11 && WinMsgKeyState(0x12) < 0) || (wParam == 0x12 && WinMsgKeyState(0x11) < 0)))
+    PortCursorFreeSet(true);
+  // Hyperion: the player's own keys and Hyperion's (port_controls.cpp). The single-player table is
+  // the one in use while no message is typed and no dialog is open.
+  if (PortControlsMsg(hWnd, uMsg, static_cast<unsigned long long>(wParam), static_cast<long long>(lParam),
+                      gAccelCur == gAccelSingle && !gbInMsgMode))
+    return 0;
   if (uMsg == 0x106 && wParam == 0x0D)
     return 0;
 
@@ -997,6 +922,24 @@ void close_window()
 void RunMsgDispatcher()
 {
   RunEvtDispatcher(3);
+}
+
+// Hyperion: a character given to the game as a key typed it, for a key of the player's own that does
+// what classic does by a character (port_controls.cpp).
+bool EventKeysFree(void) { return gAccelCur == gAccelSingle && !gbInMsgMode; }
+
+void EventGameChar(WORD wChar)
+{
+  dlgevt_t evt;
+  if (gwMouseFlags_l & 0x2A)
+    return;
+  memset(&evt, 0, sizeof evt);
+  evt.wTag = 0x0F;
+  EVT_KEY(evt) = wChar;
+  EVT_MODS(evt) = (WORD)get_key_modifiers();
+  dword_665F58 = 0;
+  if (!dlg_event(&evt) && EVT_HANDLER(0x0F))
+    EVT_HANDLER(0x0F)(&evt);
 }
 
 // 0x440060 get_key_modifiers (107 B). Returns an int, as 1.17's `mov eax, esi`

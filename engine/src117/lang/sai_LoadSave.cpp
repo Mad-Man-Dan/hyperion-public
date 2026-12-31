@@ -151,6 +151,7 @@ static const BYTE *GlobGet(const BYTE *pIn)
   pGlob->pScratch = (void *)(DWORD_PTR)adwHead[2];
   memcpy(pGlob->wMap, pIn, sizeof pGlob->wMap);
   pIn += sizeof pGlob->wMap;
+  FinderRegionTagsForget();  // Hyperion
   memcpy(pGlob->bScratch, pIn, sizeof pGlob->bScratch);
   pIn += sizeof pGlob->bScratch;
   for (int i = 0; i < EP_REGION_RECS; i++)

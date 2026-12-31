@@ -115,6 +115,15 @@ bool PortInstallCommandFolder(char *pszOut, size_t cchOut)
 bool PortInstallClassicFolder(char *pszOut, size_t cchOut)
 {
   char szFolder[MAX_PATH] = "";
+#if defined(__ANDROID__)
+  // the app's own folder for them, which a computer or a file manager fills
+  SDL_snprintf(szFolder, sizeof szFolder, "%sStarCraft", PortProgramFolder());
+  if (RunKind() != PORT_INSTALL_BATTLENET && PortInstallClassicCheck(szFolder)) {
+    SDL_snprintf(pszOut, cchOut, "%s\\", szFolder);
+    return true;
+  }
+  szFolder[0] = 0;
+#endif
   if (RunKind() == PORT_INSTALL_BATTLENET ||
       !PortSettingString("hyperion", "classic", szFolder, sizeof szFolder) || !PortInstallClassicCheck(szFolder))
     return false;
@@ -139,6 +148,8 @@ bool PortInstallMayAsk(void)
 {
 #if defined(__EMSCRIPTEN__)
   return false;  // the browser's page gives the game's files (platform.md)
+#elif defined(__ANDROID__)
+  return false;  // they are in the app's StarCraft folder
 #else
   const PortOptions *o = PortCommandOptions();
   if (o->szReplay[0] || o->szMap[0] || o->szLoad[0] || o->szCanvas[0] || o->bBench || o->szBenchReplay[0] ||
@@ -164,6 +175,9 @@ const char *PortInstallBattleNetFolder(void)
   static const char *const kFolders[] = {"C:\\Program Files (x86)\\StarCraft"};
 #elif defined(__APPLE__)
   static const char *const kFolders[] = {"/Applications/StarCraft"};
+#elif defined(__ANDROID__)
+  static const std::string s_app = std::string(PortProgramFolder()) + "StarCraft";
+  const char *const kFolders[] = {s_app.c_str()};
 #else
   // Battle.net under Wine: Lutris's prefix, then Wine's own
   static const char *const kFolders[] = {"~/Games/battlenet/drive_c/Program Files (x86)/StarCraft",

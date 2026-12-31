@@ -10,6 +10,13 @@
 #include "Priority.h"
 #include "../h/maplimits.h"  // Hyperion
 #include "../h/poollimits.h"  // Hyperion: the pools' sizes (stage C)
+#include "../h/hxrules.h"     // Hyperion: HxLimits
+#include <vector>
+#include <stdio.h>
+#include <stdlib.h>
+#if !defined(_M_IX86)
+#include "../h/prefetch.h"
+#endif
 
 extern "C" void *__cdecl memset(void *, int, size_t);
 
@@ -60,10 +67,73 @@ void priority_sort() {
   sgSprPriorities_g[i].dwPriority = dwPriority;
 }
 
+// Hyperion: a game past classic's limits has a key no two sprites share, the sprite's whole
+// index in it (CSprite::GetSpritePriority), so any way of putting its list in order gives the
+// heap's order. Its pairs are kept as they come and put in order once by the keys' digits
+// (PriorityFlatOrder): the heap's sifts, each new row's sprite rising to the top and each pop
+// sinking through seventeen levels, were a sixth of the pass of a view with 90,000 sprites.
+static bool g_bPriorityFlat;
+
 void priority_init() {
   sguiTop = 0;
   memset(g_spritePriorityVisHash, 0, MAP_SIDE_MAX);  // Hyperion: 0x100 in 1.17
+#if !defined(_M_IX86)
+  g_bPriorityFlat = HxLimits();
+#endif
 }
+
+#if !defined(_M_IX86)
+// The n pairs into sgSprPriorityIterator, the highest key first, as the heap's pops leave them.
+static void PriorityFlatOrder(DWORD n) {
+  enum { BITS = 11, DIGITS = 6, SIZE = 1 << BITS };
+  static std::vector<spr_priority_t> s_other;
+  static DWORD s_anCount[DIGITS][SIZE];
+  spr_priority_t *pFrom = &sgSprPriorities_g[1];
+  if (s_other.size() < n)
+    s_other.resize(n);
+  spr_priority_t *pTo = &s_other[0];
+  memset(s_anCount, 0, sizeof s_anCount);
+  for (DWORD i = 0; i < n; ++i) {
+    const sprite_key_t q = pFrom[i].dwPriority;
+    for (int d = 0; d < DIGITS; ++d)
+      ++s_anCount[d][(q >> (d * BITS)) & (SIZE - 1)];
+  }
+  for (int d = 0; d < DIGITS; ++d) {
+    DWORD *pnCount = s_anCount[d];
+    // a digit every key has the same needs no pass
+    if (pnCount[(pFrom[0].dwPriority >> (d * BITS)) & (SIZE - 1)] == n)
+      continue;
+    DWORD nAt = 0;
+    for (int k = 0; k < SIZE; ++k) {
+      const DWORD c = pnCount[k];
+      pnCount[k] = nAt;
+      nAt += c;
+    }
+    for (DWORD i = 0; i < n; ++i)
+      pTo[pnCount[(pFrom[i].dwPriority >> (d * BITS)) & (SIZE - 1)]++] = pFrom[i];
+    spr_priority_t *pSwap = pFrom;
+    pFrom = pTo;
+    pTo = pSwap;
+  }
+  for (DWORD i = 0; i < n; ++i)
+    sgSprPriorityIterator[i] = pFrom[n - 1 - i].pSprite;
+  // HYPERION_LIST_CHECK=1: each key over the one before it, so no two alike and the order the
+  // only one there is
+  static const bool s_bCheck = getenv("HYPERION_LIST_CHECK") != NULL;
+  if (s_bCheck) {
+    static unsigned s_nLists, s_nBad;
+    unsigned nBad = 0;
+    for (DWORD i = 1; i < n; ++i)
+      nBad += pFrom[i - 1].dwPriority >= pFrom[i].dwPriority;
+    s_nBad += nBad;
+    if (nBad != 0 || s_nLists++ % 600 == 0)
+      if (FILE *f = fopen("hyperion_list_check.log", "a")) {
+        fprintf(f, "flat order %u: %u sprites, %u keys not over the one before, %u so far\n", s_nLists, n, nBad, s_nBad);
+        fclose(f);
+      }
+  }
+}
+#endif
 
 // Pop the whole heap into sgSprPriorityIterator, highest priority first, and return the
 // lowest; priority_iter_next walks back up from there. The advance is written in both arms,
@@ -73,6 +143,13 @@ CSprite *priority_iter_begin() {
   if (n == 0)
     return 0;
   sguiIndex = n - 1;
+#if !defined(_M_IX86)
+  if (g_bPriorityFlat) {  // Hyperion
+    PriorityFlatOrder(n);
+    sguiTop = 0;
+    return sgSprPriorityIterator[sguiIndex];
+  }
+#endif
 
   CSprite **ppOut = sgSprPriorityIterator;
   spr_priority_t *pLast = &sgSprPriorities_g[n];
@@ -116,10 +193,55 @@ void priority_add(CSprite *pSprite) {
   sguiTop++;
   sgSprPriorities_g[sguiTop].pSprite = pSprite;
   sgSprPriorities_g[sguiTop].dwPriority = pSprite->GetSpritePriority();
-  if (sguiTop > 1)
+  if (sguiTop > 1 && !g_bPriorityFlat)  // Hyperion: a flat list is put in order at its end
     priority_sort();
   if (sgbVisHashTypeEnabled_g[pSprite->wSpriteID])
     g_spritePriorityVisHash[pSprite->GetYTile()] ^= (BYTE)gdwLocalMask;
+}
+
+bool priority_flat() {
+  return g_bPriorityFlat;
+}
+
+int priority_hash_row(CSprite *pSprite) {
+  return sgbVisHashTypeEnabled_g[pSprite->wSpriteID] ? pSprite->GetYTile() : -1;
+}
+
+void priority_take(CSprite *pSprite, sprite_key_t qKey, int nHashRow) {
+  if (pSprite != 0) {
+    sguiTop++;
+    sgSprPriorities_g[sguiTop].pSprite = pSprite;
+    sgSprPriorities_g[sguiTop].dwPriority = qKey;
+  }
+  if (nHashRow >= 0)
+    g_spritePriorityVisHash[nHashRow] ^= (BYTE)gdwLocalMask;
+}
+
+void priority_skip(CSprite *pSprite) {
+  if (sgbVisHashTypeEnabled_g[pSprite->wSpriteID])
+    g_spritePriorityVisHash[pSprite->GetYTile()] ^= (BYTE)gdwLocalMask;
+}
+
+void priority_show(CSprite *pSprite) {
+  sguiTop++;
+  sgSprPriorities_g[sguiTop].pSprite = pSprite;
+  sgSprPriorities_g[sguiTop].dwPriority = pSprite->GetSpritePriority();
+  if (sguiTop > 1 && !g_bPriorityFlat)
+    priority_sort();
+}
+
+// Hyperion: the sprites priority_iter_next has still to give, the next one last in the array,
+// and the walk ended (CSprite::DrawAll's parts).
+CSprite **priority_iter_rest(DWORD *pnCount) {
+  *pnCount = sguiIndex;
+  sguiIndex = 0;
+  return sgSprPriorityIterator;
+}
+
+// And the walk taken up again where priority_iter_rest ended it: the sprite it was at.
+CSprite *priority_iter_resume(DWORD nRest) {
+  sguiIndex = nRest;
+  return sgSprPriorityIterator[nRest];
 }
 
 // Pop the iterator stack.
@@ -129,5 +251,13 @@ CSprite *priority_iter_next() {
     return 0;
   n--;
   sguiIndex = n;
+#if !defined(_M_IX86)
+  // Hyperion: the sprite some turns ahead and the first image of one nearer are asked for now;
+  // a huge list's sprites are far apart in memory and each one's first read waited for it
+  if (n >= 8) {
+    HX_PREFETCH(sgSprPriorityIterator[n - 8]);
+    HX_PREFETCH(sgSprPriorityIterator[n - 4]->pImageHead);
+  }
+#endif
   return sgSprPriorityIterator[n];
 }

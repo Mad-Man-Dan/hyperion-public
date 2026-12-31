@@ -30,6 +30,7 @@
 #include "port_trainer.h"
 #include "../lan/port_stormnet.h"  // PortNetKeepSyncs
 #include "../../h/hxrules.h"      // g_hxRulesGame, RulesChooseNext
+#include "../../h/hxseat.h"       // SeatOfSource
 #include "../../h/hxsim.h"        // HX_SIM_REVISION
 #include "../../h/CNetRecord.h"   // a replay's commands, as the recorder holds them
 #include "../../h/CUnit.h"        // CUnit::CenterView
@@ -512,6 +513,8 @@ void GiveCommands(unsigned nFrame, bool bOthersOnly)
         g_ActiveNationID = gPlayerData[j].dwPlayerID;
         break;
       }
+    if (SeatOfSource(c.bStorm) >= 0)  // a command seat's, recorded under its slot (hxseat.h)
+      g_ActiveHumanID = g_ActiveNationID = SeatOfSource(c.bStorm);
     g_ActiveStormID = c.bStorm;
     std::vector<unsigned char> ab = c.ab;  // the game may write what it is given
     net_process_game_turn(reinterpret_cast<char *>(ab.data()), static_cast<unsigned>(ab.size()), 1);

@@ -95,6 +95,7 @@
 #include "../h/statbtn.h"         // TechUseAllowed
 #include "../h/Allowed.h"         // CUnit::IsDisabled's inline body
 #include "../h/TAI_Captain.h"     // tai_cloak_if_allowed
+#include "../h/hxseat.h"  // Hyperion: a command seat is not classic's AI
 #include "../h/CTarget.h"         // CTarget::XYInRadius
 #include "../h/CImage.h"          // CImage::GetOverlayOffset, shield_offset_t
 #include "../h/sai_influence.h"   // LineClip
@@ -104,9 +105,15 @@
 #include "../h/WeaponGndEx.h"    // CUnit::GetWeaponGndEx's inline body
 #include "../h/typelimits.h"  // Hyperion: a mod's types
 #include "../h/handicap.h"  // Hyperion: a player's handicap
+#include <stdio.h>
+#include <stdlib.h>
+#include <algorithm>
+#include <unordered_map>
+#include <vector>
 #include "../port/data/port_moddata.h"  // Hyperion: g_hxModGame
 #include "../port/data/port_modstatus.h"  // Hyperion: a mod's statuses and action blocks
 #include "../port/data/port_modlua.h"  // Hyperion: a mod's scripts
+#include "../port/gameplay/port_groupattack.h"  // Hyperion: GroupAttackHolds
 
 // 0x536720, the expansion gate; unregistered, spelled as gametype.cpp does.
 #ifndef gbIsExpansion
@@ -575,12 +582,12 @@ BOOL CUnit::CanTargetWithWeapon(weapon_id_t bWeapon, CUnit *pTarget) {
 // the guard's load is MSVC's own common-subexpression work across two adjacent
 // uses, not a difference in the source.
 BOOL CUnit::CanUseAutoTarget() {
-  CUnit *pTarget = (CUnit *)dwUnion7C;
+  CUnit *pTarget = (CUnit *)dwUnion7C.v;
   if (pTarget == 0 || dwUnion134 != 0)
     return 0;
 
-  if (IsEnemyUnit(pTarget) && CanTarget((CUnit *)dwUnion7C, 1)) {
-    NewTarget(this, (CUnit *)dwUnion7C, 1, 0);
+  if (IsEnemyUnit(pTarget) && CanTarget((CUnit *)dwUnion7C.v, 1)) {
+    NewTarget(this, (CUnit *)dwUnion7C.v, 1, 0);
     dwFlags |= 8;
     return 1;
   }
@@ -604,10 +611,65 @@ BOOL CUnit::CanUseAutoTarget() {
 // inverts the condition -- and the null test stays a branch nested outside the
 // flag test, since it jumps over the whole flag lookup while only the flag
 // result feeds the move.
+// Hyperion: while a defeated player's units are given away (victory.cpp), the units that
+// aim at each are looked up in an index made before, in place of a walk over every unit for
+// each one given. A clear writes only its own unit's target and its test reads players and
+// alliances, so the clears' order does not matter; the index holds every unit's target as it
+// stood, each entry tested again as the walk tests it. HYPERION_ALLIED_CHECK=1 walks as well
+// and logs a difference.
+namespace {
+std::unordered_map<const CUnit *, std::vector<CUnit *>> *g_pAimedAt;
+const bool g_bAlliedCheck = getenv("HYPERION_ALLIED_CHECK") != NULL;
+
+void AimedAtAdd(CUnit *pUnit)
+{
+  CUnit *pOwner = pUnit;
+  CUnit *pSub = pUnit->subunit;
+  if (pSub && (gulUnitTypeFlags[pSub->wType] & 0x10))
+    pOwner = pSub;
+  if (pOwner->pOrderTarget)
+    (*g_pAimedAt)[pOwner->pOrderTarget].push_back(pOwner);
+}
+}  // namespace
+
+void CancelAlliedTargetsBatchBegin()
+{
+  g_pAimedAt = new std::unordered_map<const CUnit *, std::vector<CUnit *>>();
+  for (CUnit *pUnit = CUnit::GetUsedList(); pUnit; pUnit = pUnit->pNext)
+    AimedAtAdd(pUnit);
+  for (CUnit *pUnit = CUnit::GetTransList(); pUnit; pUnit = pUnit->pNext)
+    AimedAtAdd(pUnit);
+}
+
+void CancelAlliedTargetsBatchEnd()
+{
+  delete g_pAimedAt;
+  g_pAimedAt = NULL;
+}
+
 void CUnit::CancelAlliedTargets()
 {
   if (pOrderTarget && gubOrderAttack[bOrderId] && !IsEnemyUnit(pOrderTarget))
     pOrderTarget = 0;
+  if (g_pAimedAt != NULL && !g_bAlliedCheck) {
+    auto it = g_pAimedAt->find(this);
+    if (it != g_pAimedAt->end())
+      for (CUnit *pOwner : it->second)
+        if (pOwner->pOrderTarget == this && gubOrderAttack[pOwner->bOrderId] &&
+            !pOwner->IsEnemyUnit(pOwner->pOrderTarget))
+          pOwner->pOrderTarget = 0;
+    return;
+  }
+  std::vector<CUnit *> kept;
+  if (g_pAimedAt != NULL) {
+    auto it = g_pAimedAt->find(this);
+    if (it != g_pAimedAt->end())
+      for (CUnit *pOwner : it->second)
+        if (pOwner->pOrderTarget == this && gubOrderAttack[pOwner->bOrderId] &&
+            !pOwner->IsEnemyUnit(pOwner->pOrderTarget))
+          kept.push_back(pOwner);
+  }
+  std::vector<CUnit *> walked;
 
   for (CUnit *pUnit = CUnit::GetUsedList(); pUnit; pUnit = pUnit->pNext) {
     CUnit *pOwner = pUnit;
@@ -617,8 +679,11 @@ void CUnit::CancelAlliedTargets()
         pOwner = pSub;
     }
     if (pOwner->pOrderTarget == this && gubOrderAttack[pOwner->bOrderId] &&
-        !pOwner->IsEnemyUnit(pOwner->pOrderTarget))
+        !pOwner->IsEnemyUnit(pOwner->pOrderTarget)) {
+      if (g_pAimedAt != NULL)
+        walked.push_back(pOwner);
       pOwner->pOrderTarget = 0;
+    }
   }
 
   for (CUnit *pUnit = CUnit::GetTransList(); pUnit; pUnit = pUnit->pNext) {
@@ -629,8 +694,26 @@ void CUnit::CancelAlliedTargets()
         pOwner = pSub;
     }
     if (pOwner->pOrderTarget == this && gubOrderAttack[pOwner->bOrderId] &&
-        !pOwner->IsEnemyUnit(pOwner->pOrderTarget))
+        !pOwner->IsEnemyUnit(pOwner->pOrderTarget)) {
+      if (g_pAimedAt != NULL)
+        walked.push_back(pOwner);
       pOwner->pOrderTarget = 0;
+    }
+  }
+  if (g_pAimedAt != NULL) {
+    std::sort(kept.begin(), kept.end());
+    kept.erase(std::unique(kept.begin(), kept.end()), kept.end());
+    std::sort(walked.begin(), walked.end());
+    walked.erase(std::unique(walked.begin(), walked.end()), walked.end());
+    static unsigned s_nChecked, s_nDiffer;
+    ++s_nChecked;
+    if (kept != walked)
+      ++s_nDiffer;
+    if (kept != walked || (s_nChecked & 0x3FF) == 0)
+      if (FILE *f = fopen("hyperion_allied_check.log", "a")) {
+        fprintf(f, "%u checked, %u differ%s\n", s_nChecked, s_nDiffer, kept != walked ? " (this one)" : "");
+        fclose(f);
+      }
   }
 }
 
@@ -684,21 +767,21 @@ void CUnit::ChangeTarget()
   // --- dwUnion7C stage: the field is re-read at every use, never cached ---
   if (!dwUnion7C)
     goto stage_refresh;
-  if (!CanTarget(reinterpret_cast<CUnit *>(dwUnion7C), 1))
+  if (!CanTarget(reinterpret_cast<CUnit *>(dwUnion7C.v), 1))
     goto stage_drop;
-  if (!IsEnemyUnit(reinterpret_cast<CUnit *>(dwUnion7C)))
+  if (!IsEnemyUnit(reinterpret_cast<CUnit *>(dwUnion7C.v)))
     goto stage_drop;
-  if (ai_target_unreachable(this, reinterpret_cast<CUnit *>(dwUnion7C)))
+  if (ai_target_unreachable(this, reinterpret_cast<CUnit *>(dwUnion7C.v)))
     goto stage_drop;
 
   {
-    int nAlt = sub_4319D0(reinterpret_cast<CUnit *>(dwUnion7C));
+    int nAlt = sub_4319D0(reinterpret_cast<CUnit *>(dwUnion7C.v));
     if (!nAlt) {
-      if (!IsUnitInWeaponRange(reinterpret_cast<CUnit *>(dwUnion7C)))
+      if (!IsUnitInWeaponRange(reinterpret_cast<CUnit *>(dwUnion7C.v)))
         nAlt = 1;               // cmovz ecx,edx
     }
     if ((int)nAlt < (int)nBest) {
-      pTgt = reinterpret_cast<CUnit *>(dwUnion7C);
+      pTgt = reinterpret_cast<CUnit *>(dwUnion7C.v);
       nBest = (unsigned int)nAlt;
     }
   }
@@ -1211,7 +1294,7 @@ void CUnit::DispatchDie() {
 // declaration; naming the pointee would need more than this one referent.
 void CUnit::DispatchGuard() {
   bUnion54 = (BYTE)net_randbetween(0, 15, 0x1D);
-  if (gPlayerData[bPlayer].nType != 1) {
+  if (!PlayerTypeClassicAi(bPlayer, gPlayerData[bPlayer].nType)) {  // Hyperion: != 1 in classic
     bOrderId = 3;
     return;
   }
@@ -1355,9 +1438,9 @@ void CUnit::DispatchNukeUnit()
 void CUnit::DispatchPlayerGuard()
 {
   if (dwUnion7C && !dwUnion134) {
-    if (IsEnemyUnit(reinterpret_cast<CUnit *>(dwUnion7C)) &&
-        CanTarget(reinterpret_cast<CUnit *>(dwUnion7C), 1)) {
-      NewTarget(this, reinterpret_cast<CUnit *>(dwUnion7C), 1, 0);
+    if (IsEnemyUnit(reinterpret_cast<CUnit *>(dwUnion7C.v)) &&
+        CanTarget(reinterpret_cast<CUnit *>(dwUnion7C.v), 1)) {
+      NewTarget(this, reinterpret_cast<CUnit *>(dwUnion7C.v), 1, 0);
       dwFlags |= 0x08;
       return;
     }
@@ -1477,7 +1560,7 @@ void CUnit::DispatchSapUnit() {
     int nAtTarget = AtMoveTarget();
     if (!IsWithinTargetRange(4, pOrderTarget) && nAtTarget != 2) {
       if (IsWithinTargetRange(0x100, pOrderTarget) &&
-          (reinterpret_cast<CFlingy *>(pOrderTarget)->bMoveFlags & 2)) {
+          (reinterpret_cast<CFlingy *>(pOrderTarget.v)->bMoveFlags & 2)) {
         reinterpret_cast<CFlingy *>(this)->InterceptTarget(pOrderTarget);
         return;
       }
@@ -2158,7 +2241,7 @@ void CUnit::sub_420120(CUnit *pTarget)
       (dwFlags & 0x10) || !CanAttack())
     return;
 
-  if (!sub_4212B0(reinterpret_cast<CUnit *>(dwUnion7C), pTarget))
+  if (!sub_4212B0(reinterpret_cast<CUnit *>(dwUnion7C.v), pTarget))
     return;
 
   CUnit *pTurret = subunit;
@@ -2284,7 +2367,7 @@ void CUnit::OnDamaged(CUnit *pAttacker, int bNotify)
     if ((pAttacker->dwFlags & 0x20))
         pAttacker = pAttacker->pUnion80;
 
-    if (this->sub_4212B0((CUnit *)dwUnion7C, pAttacker))
+    if (this->sub_4212B0((CUnit *)dwUnion7C.v, pAttacker))
         sub_420190(pAttacker);
 
     if (dwUnion134 == 0) {
@@ -2295,7 +2378,11 @@ void CUnit::OnDamaged(CUnit *pAttacker, int bNotify)
         rect.top    = pSpr->wPosY - 0x60;
         rect.bottom = pSpr->wPosY + 0x60;
 
+        // Hyperion: the search keeps the owner's units alone, the loop's own test, which no
+        // call below changes (sub_420120 writes a unit's target)
+        g_nFindPlayer = bPlayer;
         CUnit **ppList = get_units_in_rect(&rect);
+        g_nFindPlayer = -1;
         CUnit **ppIt = ppList;
         if (*ppList) {
             while (*ppIt) {
@@ -2362,16 +2449,16 @@ BOOL CUnit::sub_420600(int nOrderId)
     bOrderState = 1;
   }
 
-  if (dwUnion7C != 0 && IsEnemyUnit((CUnit *)dwUnion7C) &&
-      !(((CUnit *)dwUnion7C)->pSprite->flags.b & 0x20) &&
-      !(((CUnit *)dwUnion7C)->dwFlags & 0x4000000) &&
-      !((CUnit *)dwUnion7C)->IsVisibleTo(this)) {
+  if (dwUnion7C.v != 0 && IsEnemyUnit((CUnit *)dwUnion7C.v) &&
+      !(((CUnit *)dwUnion7C.v)->pSprite->flags.b & 0x20) &&
+      !(((CUnit *)dwUnion7C.v)->dwFlags & 0x4000000) &&
+      !((CUnit *)dwUnion7C.v)->IsVisibleTo(this)) {
     if (dwUnion134 != 0)
       return AIPickAttackTarget(0, 0, 0) == 0;
 
     Stop();
     SetNextOrder_Target(nOrderId, OrderTarget());
-    PrependOrder_CUnit(gubUnitOrderAttackUnit[wType], (CUnit *)dwUnion7C,
+    PrependOrder_CUnit(gubUnitOrderAttackUnit[wType], (CUnit *)dwUnion7C.v,
                        (COrder *)pUnion74);
     dwUnion7C = 0;
     EndUninterruptableDispatchOrder();
@@ -2427,6 +2514,9 @@ static __forceinline BOOL s770_has_gfx(int nType)
 BOOL CUnit::sub_420770()
 {
   if (!CanTarget(pOrderTarget, 1)) {
+    // Hyperion: a group attack gives the unit its next target before the units' next frame
+    if (g_nGroupAttackers != 0 && GroupAttackHolds(this))
+      return FALSE;
     CUnit *pTarget = pOrderTarget;
     if (!pTarget || (dwFlags & 0x8000000)) {
       Stop();
@@ -3028,7 +3118,7 @@ BOOL CUnit::AIPickAttackTarget(int a1, int a2, int a3) {
       wMoveTargetY = pSprite->wPosY;
       dwFlags &= ~0x80000;
       pOrderTarget->dwFlags |= 0x80;
-      if (pOrderTarget == (CUnit *)dwUnion7C)
+      if (pOrderTarget.v == (CUnit *)dwUnion7C.v)
         dwUnion7C = 0;
       ClearTarget();
     }
@@ -3047,28 +3137,28 @@ BOOL CUnit::AIPickAttackTarget(int a1, int a2, int a3) {
     else if (!pThreat || !CanTarget(pThreat, 1) || (!a2 && pThreat->IsCritter()))
       pThreat = NULL;
   }
-  CUnit *pOrder = gubOrderAttack[bOrderId] ? pOrderTarget : NULL;
+  CUnit *pOrder = gubOrderAttack[bOrderId] ? pOrderTarget.v : NULL;
   if (a3 && (!pOrder || sub_421320(this, pOrder)))
     pOrder = NULL;
   else if (!pOrder || !CanTarget(pOrder, 1) || (!a2 && pOrder->IsCritter()))
     pOrder = NULL;
-  if (a3 && dwUnion7C && sub_421320(this, (CUnit *)dwUnion7C))
+  if (a3 && dwUnion7C.v && sub_421320(this, (CUnit *)dwUnion7C.v))
     dwUnion7C = 0;
-  CUnit *pRemembered = (CUnit *)dwUnion7C;
+  CUnit *pRemembered = (CUnit *)dwUnion7C.v;
   if (pRemembered && !pRemembered->IsDisabled()) {
-    CUnit *pAttacker = (CUnit *)dwUnion7C;
+    CUnit *pAttacker = (CUnit *)dwUnion7C.v;
     CUnit *pItsTarget = pAttacker->pOrderTarget;
     if (pAttacker->wType != 0x7D &&
         (!pItsTarget || pItsTarget->bPlayer != bPlayer))
       dwUnion7C = 0;
     else if (a3 && sub_421320(this, pAttacker))
       dwUnion7C = 0;
-    if (!dwUnion7C || !CanTarget((CUnit *)dwUnion7C, 1) ||
-        (!a2 && ((CUnit *)dwUnion7C)->IsCritter()))
+    if (!dwUnion7C.v || !CanTarget((CUnit *)dwUnion7C.v, 1) ||
+        (!a2 && ((CUnit *)dwUnion7C.v)->IsCritter()))
       dwUnion7C = 0;
   }
   CUnit *pChosen = tai_pick_better_target(this, tai_pick_better_target(this, pOrder, pThreat),
-                              (CUnit *)dwUnion7C);
+                              (CUnit *)dwUnion7C.v);
   if (pChosen && HxRules())
     pChosen = HxMeetOnTheWay(this, pChosen, a2, a3);  // Hyperion
   if (!pChosen) {
@@ -3204,13 +3294,13 @@ void CUnit::DispatchPatrol() {
       return;
     bOrderState = 1;
   }
-  CUnit *pAuto = reinterpret_cast<CUnit *>(dwUnion7C);
+  CUnit *pAuto = reinterpret_cast<CUnit *>(dwUnion7C.v);
   if (pAuto && IsEnemyUnit(pAuto)) {
-    pAuto = reinterpret_cast<CUnit *>(dwUnion7C);
+    pAuto = reinterpret_cast<CUnit *>(dwUnion7C.v);
     if (!(pAuto->pSprite->flags.b & 0x20) && !(pAuto->dwFlags & 0x4000000) &&
         !pAuto->IsVisibleTo(this)) {
       PrependOrder_Target(0x98, OrderTarget(), pOrderQueueHead);
-      PrependOrder_CUnit(gubUnitOrderAttackUnit[wType], reinterpret_cast<CUnit *>(dwUnion7C),
+      PrependOrder_CUnit(gubUnitOrderAttackUnit[wType], reinterpret_cast<CUnit *>(dwUnion7C.v),
                          pOrderQueueHead);
       dwUnion7C = 0;
       EndUninterruptableDispatchOrder();

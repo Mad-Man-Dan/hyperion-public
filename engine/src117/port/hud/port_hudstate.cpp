@@ -12,35 +12,46 @@
 // 50 ms of its virtual clock, and a call here once moved four replays (2026-10-09).
 #include <windows.h>
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <algorithm>
 #include <string>
 #include <vector>
 #include "CUnit.h"
 #include "CSprite.h"
 #include "oc_data.h"
 #include "port_hudstate.h"
+#include "port_hudpad.h"
 #include "port_hudlive.h"
+#include "port_low.h"
 #include "../../h/count.h"      // count_get_supplies_used, count_get_supplies_available
+#include "../../h/CUnitMisc.h"  // get_unit_name_from_type
 #include "../../h/dialog.h"     // ctrl_t
 #include "../../h/dlg_ctrl.h"   // ctrl_find_ndx, ctrl_send_msg
 #include "../../h/filters.h"    // do_ally_filter_dlg, do_msg_filter_dlg (through minimap_btn_command)
 #include "../../h/game_evt.h"   // game_key_down_num
 #include "../../h/hxrules.h"    // HxRules
 #include "../../h/minimap.h"    // minimap_btn_command
+#include "../../h/rect16.h"
 #include "../../h/select.h"     // select_units
 #include "../../h/selectlimits.h"  // the selection's arrays, 12 units or 255
 #include "../../h/usel.h"       // sub_4BC5B0, a drag box's gather
 #include "../render/port_view.h"  // PortViewCameraCentre
+#include "../render/port_present.h"  // PortPointerToGame
+#include "../render/port_scene.h"  // PortSceneStateSerial, PortScenePassKeepCheck
 #include "../../h/net_cmds.h"   // PlayerData
 #include "../../h/opt_dlgs.h"   // do_gamemenu_dlg
 #include "../../h/playertables.h"
+#include "../../h/playervision.h"  // SpriteSeenBy
 #include "../../h/saveload.h"   // get_upgrade_level
 #include "../../h/order.h"      // status_get_str
 #include "../../h/statcmd.h"    // statcmd_btn_t
 #include "../../gen/globals117.h"
 #include "../platform/port_globals117.h"
 #include "../lab/port_labwatch.h"  // PortLabWatchLive
+#include "../gameplay/port_hotkeys.h"    // PortCardKey
+#include "../gameplay/port_ways.h"       // PORT_WAY_RALLY
 #include "../gameplay/port_watchgame.h"  // PortWatchLive
 #include "../lan/port_lanfeed.h"  // PortLanWatchLive
 #include "../platform/port_json.h"  // PortJsonQuote
@@ -136,12 +147,15 @@ int HudPlayer(void) {
 bool IsWorker(int nType) { return nType == 0x07 || nType == 0x29 || nType == 0x40; }
 
 // What SC2 counts as the army: a unit of the player's that a group could hold, shown, and
-// neither a worker nor an Overlord; Interceptors and Scarabs are their carriers'.
+// neither a building, a worker nor an Overlord, nor a larva or an egg of any kind; Interceptors and
+// Scarabs are their carriers'.
 bool IsArmy(CUnit *p, int nPlayer) {
   if (p->bPlayer != nPlayer || p->pSprite == NULL || (p->pSprite->flags.b & 0x20) != 0)
     return false;
   const int nType = p->wType;
-  if (IsWorker(nType) || nType == 0x2A || nType == 0x55 || nType == 0x56)
+  if (IsWorker(nType) || nType == 0x2A || nType == 0x55 || nType == 0x56 || (gulUnitTypeFlags[nType] & 1) != 0)
+    return false;
+  if (nType == 0x23 || nType == 0x24 || nType == 0x3B || nType == 0x61)
     return false;
   return p->IsMultiSelectable() && !p->IsDead();
 }
@@ -186,7 +200,7 @@ void NoteSeats(void) {
       g_abSeat[s] = true;
 }
 
-void ReadCard(PortHudState *s) {
+void ReadCard(PortHudButton *aCard) {
   if (sgpStatCmdDlg == NULL)
     return;
   for (ctrl_t *c = ctrl_find_ndx(sgpStatCmdDlg, 1); c != NULL; c = c->pNext) {
@@ -194,20 +208,29 @@ void ReadCard(PortHudState *s) {
       break;
     if (c->nIndex > 9)
       continue;
-    PortHudButton &b = s->aCard[c->nIndex - 1];
+    PortHudButton &b = aCard[c->nIndex - 1];
     const statcmd_btn_t *pBtn = ctrl_p26(c);
     if ((c->dwFlags & 8) == 0 || pBtn == NULL)
       continue;
     b.bShown = true;
     b.bEnabled = (c->dwFlags & 2) == 0;
     b.nIcon = pBtn->wIcon;
+    b.nUnit = -1;
+    b.nWay = pBtn->pfnAction == order_rally ? PORT_WAY_RALLY : pBtn->pfnAction == order_patrol ? PORT_WAY_PATROL : PORT_WAY_NONE;
     // as statcmd_show_btn_tooltip reads it: the hotkey, the kind, then the text; a grey
     // button shows its reason instead, the whole string, by the upgrade's level for one
     const char *psz = status_get_str(pBtn->wStatusStrId);
     if (psz == NULL || psz[0] == '\0')
       continue;
-    b.cHotkey = static_cast<char>(tolower(static_cast<unsigned char>(psz[0])));
+    b.cHotkey = static_cast<char>(tolower(static_cast<unsigned char>(PortCardKey(pBtn->wStatusStrId, c->nIndex, psz))));
     b.nCostKind = static_cast<unsigned char>(psz[1]);
+    if ((b.nCostKind == 1 || b.nCostKind == 5) && pBtn->w0E < 228)
+      b.nUnit = pBtn->w0E;
+    StatcmdCosts(pBtn, b.anCost, b.anCostRace);
+    // as the game would refuse them
+    b.abShort[0] = b.anCost[0] > static_cast<int>(gPlayerMinerals[g_LocalNationID]);
+    b.abShort[1] = b.anCost[1] > static_cast<int>(gPlayerGas[g_LocalNationID]);
+    b.abShort[3] = b.anCost[3] > 0 && gpStatUnit != NULL && gpStatUnit->wEnergy / 256 < b.anCost[3];
     const char *pszText = psz + 2;
     if (!b.bEnabled && pBtn->wDisabledStrId != 0) {
       WORD wStr = pBtn->wDisabledStrId;
@@ -240,6 +263,7 @@ void PortHudGameReset(void) {
   g_pGridStat = NULL;
   g_nGridSub = -1;
   PortHudStatsReset();
+  PortLowGameReset();
 }
 
 bool PortHudGameStarted(void) { return g_bStarted; }
@@ -309,6 +333,7 @@ void PortHudFrame(void) {
       Emit(PORT_HUD_GAME_VICTORY, NULL);
   }
   PortHudStatsFrame();
+  PortLowGameFrame();
 }
 
 void PortHudAttack(CUnit *pUnit) {
@@ -356,7 +381,7 @@ void PortHudCommand(const unsigned char *pCmd) {
   // keep-alive, saving, loading, restarting, pausing and resuming, the sync check, chat or the
   // lobby's commands; nor a replay's own (0x55, 0x56), nor a selection's chunk after its first
   const unsigned int nCmd = pCmd[0];
-  if (nCmd == NET_CMD_SELECT_CHUNK && (pCmd[2] & SELECT_CHUNK_NEXT) != 0)
+  if ((nCmd == NET_CMD_SELECT_CHUNK || nCmd == NET_CMD_GROUP_ATTACK) && (pCmd[2] & SELECT_CHUNK_NEXT) != 0)
     return;
   switch (nCmd) {
     case 0x05: case 0x06: case 0x07: case 0x08: case 0x10: case 0x11: case 0x37: case 0x5C:
@@ -412,6 +437,77 @@ void PortHudGroup(int nGroup, bool bSet) {
 
 // ---------------------------------------------------------------------------
 // The values.
+
+// The counts a walk of every unit gives: each player's workers, and the HUD's player's idle
+// workers and army. They change only with the game, so a frame drawn again, and the other
+// calls of a frame, keep them.
+struct UnitCounts {
+  int anWorkers[PORT_HUD_PLAYERS];
+  int nIdleWorkers, nArmy;
+};
+
+static void UnitCountsMake(int nPlayer, UnitCounts *c) {
+  memset(c, 0, sizeof *c);
+  for (CUnit *p = CUnit::GetUsedList(); p != NULL; p = p->pNext) {
+    if (p->bPlayer < PORT_HUD_PLAYERS && IsWorker(p->wType) && !p->IsDead())
+      ++c->anWorkers[p->bPlayer];
+    if (p->bPlayer != nPlayer)
+      continue;
+    if (IsWorker(p->wType) && (p->bOrderId == 0x02 || p->bOrderId == 0x03))
+      ++c->nIdleWorkers;
+    else if (IsArmy(p, nPlayer))
+      ++c->nArmy;
+  }
+}
+
+static const UnitCounts &UnitCountsOf(int nPlayer) {
+  static UnitCounts s_counts;
+  static unsigned int s_nFrame, s_nState;
+  static int s_nPlayer = -1;
+  const unsigned int nFrame = oc_dwReplayFrame, nState = PortSceneStateSerial();
+  if (nPlayer != s_nPlayer || nFrame != s_nFrame || nState != s_nState) {
+    UnitCountsMake(nPlayer, &s_counts);
+    s_nPlayer = nPlayer;
+    s_nFrame = nFrame;
+    s_nState = nState;
+  } else if (PortScenePassKeepCheck()) {  // HYPERION_PASS_KEEP_CHECK: counted again, against the kept
+    UnitCounts again;
+    UnitCountsMake(nPlayer, &again);
+    PortScenePassKeepDiffer("the HUD's unit counts", memcmp(&again, &s_counts, sizeof again) == 0 ? 0u : 1u);
+  }
+  return s_counts;
+}
+
+// A control group's units, their kinds in the order the console's subgroups have them
+// (SelectionSubgroupsSort), and whether it is what is selected.
+static void ReadGroup(PortHudState *s, int nGroup) {
+  std::vector<PortHudKind> kinds;
+  std::vector<CUnit *> units;
+  const DWORD *pIds = GroupRow(g_LocalHumanID, nGroup);
+  for (int i = 0; i < SelectionMax() && pIds[i] != 0; ++i) {
+    CUnit *p = CUnit::FromIdAlive(pIds[i]);
+    if (p == NULL || p->IsDead())
+      continue;
+    units.push_back(p);
+    // a tank in siege mode is a tank
+    const int nType = p->wType == 0x1E ? 0x05 : p->wType == 0x19 ? 0x17 : p->wType;
+    auto it = std::find_if(kinds.begin(), kinds.end(), [&](const PortHudKind &k) { return k.nType == nType; });
+    if (it == kinds.end())
+      kinds.push_back(PortHudKind{nType, 1});
+    else
+      ++it->nCount;
+  }
+  std::stable_sort(kinds.begin(), kinds.end(), [](const PortHudKind &a, const PortHudKind &b) {
+    return SelectionTypeRank(a.nType) > SelectionTypeRank(b.nType);
+  });
+  s->anGroups[nGroup] = static_cast<int>(units.size());
+  for (int k = 0; k < PORT_HUD_GROUP_KINDS && k < static_cast<int>(kinds.size()); ++k)
+    s->aGroupKinds[nGroup][k] = kinds[k];
+  bool bChosen = !units.empty() && s->anGroups[nGroup] == s->nSelected;
+  for (int i = 0; i < s->nSelected && bChosen; ++i)
+    bChosen = std::find(units.begin(), units.end(), StatUnits()[i]) != units.end();
+  s->abGroupChosen[nGroup] = bChosen;
+}
 
 void PortHudGet(PortHudState *s) {
   memset(s, 0, sizeof *s);
@@ -497,27 +593,13 @@ void PortHudGet(PortHudState *s) {
     s->nKills = u->bKillCount;
   }
 
-  int anWorkers[PORT_HUD_PLAYERS] = {};
-  for (CUnit *p = CUnit::GetUsedList(); p != NULL; p = p->pNext) {
-    if (p->bPlayer < PORT_HUD_PLAYERS && IsWorker(p->wType) && !p->IsDead())
-      ++anWorkers[p->bPlayer];
-    if (p->bPlayer != nPlayer)
-      continue;
-    if (IsWorker(p->wType) && (p->bOrderId == 0x02 || p->bOrderId == 0x03))
-      ++s->nIdleWorkers;
-    else if (IsArmy(p, nPlayer))
-      ++s->nArmy;
-  }
+  const UnitCounts &counts = UnitCountsOf(nPlayer);
+  const int *anWorkers = counts.anWorkers;
+  s->nIdleWorkers = counts.nIdleWorkers;
+  s->nArmy = counts.nArmy;
   if (g_LocalHumanID < 8)
     for (int g = 0; g < 10; ++g)
-      for (int i = 0; i < SelectionMax(); ++i) {
-        const DWORD dwId = GroupRow(g_LocalHumanID, g)[i];
-        if (dwId == 0)
-          break;
-        CUnit *p = CUnit::FromIdAlive(dwId);
-        if (p != NULL && !p->IsDead())
-          ++s->anGroups[g];
-      }
+      ReadGroup(s, g);
   s->nGroupLast = g_nGroupLast;
   s->bTerrain = gbMinimapMtxMode_g == 0;  // minimap_btn_command flips it; 0 at the start
 
@@ -530,7 +612,7 @@ void PortHudGet(PortHudState *s) {
   s->abButton[PORT_HUD_BTN_IDLE] = !s->bReplay;
   // the army button is Hyperion's: a game by classic rules keeps 1.17's selections and has none
   s->abButton[PORT_HUD_BTN_ARMY] = !s->bReplay && HxRules();
-  ReadCard(s);
+  ReadCard(s->aCard);
 
   // a replay's buttons as its card shows and greys them (bf_replay_play and the rest: 1 shown, -1
   // greyed, 0 not there), and Hyperion's camera, Replay TV in a replay and Follow in any game
@@ -612,6 +694,11 @@ void PortHudGet(PortHudState *s) {
   }
   // the players' stats: their army, income and losses, and whether they show
   PortHudStatsFigures(s);
+  if (PortLowInUse()) {
+    s->nLowPage = PortLowPage();
+    s->bLowMap = PortLowMapAbove();
+    s->bLowFollow = PortLowFollows(PortLowNow());
+  }
 }
 
 unsigned int PortHudSerial(void) { return g_nSerial; }
@@ -726,12 +813,13 @@ bool SelectIdle(const char **ppszWhy) {
 }
 
 // The army button (Hyperion's): the player's army, as many as a selection holds, selected as a
-// drag box over them selects them.
-bool SelectArmy(const char **ppszWhy) {
+// drag box over them selects them; with a rectangle of the map, those in it.
+bool SelectArmy(const char **ppszWhy, const RECT *prc = NULL) {
   const int nPlayer = static_cast<int>(g_LocalNationID);
   std::vector<CUnit *> army;
   for (CUnit *p = CUnit::GetUsedList(); p != NULL; p = p->pNext)
-    if (IsArmy(p, nPlayer))
+    if (IsArmy(p, nPlayer) && (prc == NULL || (p->wPositionX >= prc->left && p->wPositionX < prc->right &&
+                                               p->wPositionY >= prc->top && p->wPositionY < prc->bottom)))
       army.push_back(p);
   if (army.empty()) {
     *ppszWhy = "no army";
@@ -749,6 +837,296 @@ bool SelectArmy(const char **ppszWhy) {
 }
 
 }  // namespace
+
+bool PortHudSelectScreen(void) {
+  if (!InGame() || gPlayback || PortWatchLive())
+    return false;
+  int nLeft, nTop, nRight, nBottom;
+  PortViewScreenToMap(0, 0, &nLeft, &nTop);
+  PortViewScreenToMap(g_portView.nWidth - 1, g_portView.nViewRows - 1, &nRight, &nBottom);
+  const RECT rc = {nLeft, nTop, nRight + 1, nBottom + 1};
+  const char *pszWhy = NULL;
+  return SelectArmy(&pszWhy, &rc);
+}
+
+// ---------------------------------------------------------------------------
+// A controller's (port_pad.cpp).
+
+void PortHudCard(PortHudButton aCard[9]) {
+  memset(aCard, 0, 9 * sizeof aCard[0]);
+  if (InGame())
+    ReadCard(aCard);
+}
+
+bool PortHudCardIsPage(void) { return InGame() && StatcmdCardIsPage(); }
+
+int PortHudCardPlace(unsigned int nStr) {
+  if (!InGame() || sgpStatCmdDlg == NULL)
+    return -1;
+  for (int i = 0; i < 9; ++i) {
+    ctrl_t *c = ctrl_find_ndx(sgpStatCmdDlg, static_cast<short>(i + 1));
+    if (c != NULL && (c->dwFlags & 8) != 0 && ctrl_p26(c) != NULL && ctrl_p26(c)->wStatusStrId == nStr)
+      return i;
+  }
+  return -1;
+}
+
+std::string PortHudUnitName(int nType) {
+  std::string s = nType >= 0 && nType < 228 ? MapTextUtf8(get_unit_name_from_type(static_cast<WORD>(nType))) : std::string();
+  for (const char *psz : {"Terran ", "Zerg ", "Protoss "})
+    if (s.compare(0, strlen(psz), psz) == 0)
+      s = s.substr(strlen(psz));
+  const size_t n = s.find(" (");
+  return n != std::string::npos ? s.substr(0, n) : s;
+}
+
+std::string PortHudCardName(const PortHudButton &b) {
+  if (b.cHotkey == 0x1B)
+    return PortText("Cancel");
+  return b.nCostKind == 1 && b.nUnit >= 0 ? PortHudUnitName(b.nUnit) : PortHudPlain(b.szText);
+}
+
+std::string PortHudPlain(const char *psz) {
+  std::string s;
+  for (; *psz != '\0' && *psz != '\n'; ++psz)
+    if (static_cast<unsigned char>(*psz) >= 0x20)
+      s += *psz;
+  while (!s.empty() && (s.back() == ':' || s.back() == ' '))  // "Stim Packs:", with what it needs on the next line
+    s.pop_back();
+  return PortJsonUtf8(s);
+}
+
+bool PortHudNeeds(const PortHudButton &b, std::string *pTitle, std::vector<std::string> *pLines) {
+  if (!b.bShown || b.bEnabled || b.szText[0] == '\0')
+    return false;
+  pLines->clear();
+  *pTitle = PortHudCardName(b);
+  for (const char *p = b.szText; p != NULL; p = strchr(p, '\n')) {
+    p += *p == '\n';
+    std::string s;
+    for (const char *q = p; *q != '\0' && *q != '\n'; ++q)
+      if (static_cast<unsigned char>(*q) > 0x20 || (*q == ' ' && !s.empty()))
+        s += *q;
+    s = PortJsonUtf8(s);
+    // the first begins with the name, which is over it already
+    if (p == b.szText && s.compare(0, pTitle->size(), *pTitle) == 0)
+      s.erase(0, (std::min)(s.size(), s.find_first_not_of(" :", pTitle->size())));
+    if (!s.empty())
+      pLines->push_back(s);
+  }
+  return !pLines->empty();
+}
+
+bool PortHudIsArmy(CUnit *pUnit) { return IsArmy(pUnit, static_cast<int>(g_LocalNationID)); }
+
+bool PortHudOwnUnits(void) {
+  if (!InGame() || gPlayback || gpStatUnit == NULL || gpStatUnit->bPlayer != g_LocalNationID)
+    return false;
+  return (gulUnitTypeFlags[gpStatUnit->wType] & 1) == 0 || PortHudCardPlace(666) >= 0;  // a building that attacks
+}
+
+void PortHudSelectNone(void) {
+  CUnit *apNone[1] = {};
+  if (InGame() && !gPlayback && gpStatUnit != NULL)
+    select_units(0, apNone, 0, 1);
+}
+
+namespace {
+
+// Map pixels to one of the window's, and the map's place at the window's corner.
+struct MapAt {
+  double x, y, k;
+  MapAt() {
+    float fScaleX, fScaleY;
+    int nX0, nY0, nX1, nY1, nGameX, nGameY;
+    PortPointerScale(&fScaleX, &fScaleY);
+    PortPointerToGame(0, 0, &nGameX, &nGameY);
+    float fLeft, fTop;
+    PortPointerFromGame(0, 0, &fLeft, &fTop);
+    PortViewScreenToMap(0, 0, &nX0, &nY0);
+    PortViewScreenToMap(g_portView.nWidth, 0, &nX1, &nY1);
+    k = static_cast<double>(nX1 - nX0) / g_portView.nWidth * fScaleX;
+    x = nX0 - fLeft * k;
+    y = nY0 - fTop * k;
+  }
+};
+
+bool OnMap(float fX, float fY) {
+  int nX, nY;
+  PortPointerToGame(fX, fY, &nX, &nY);
+  return PortViewPointOnMap(nX, nY) != 0;
+}
+
+// Whether a unit selected can board one of the player's own: a bunker or a transport with room.
+bool Boards(CUnit *pInto) {
+  if (!pInto->IsATransport())
+    return false;
+  for (int i = 0; i < SelectionMax(); ++i) {
+    CUnit *p = StatUnits()[i];
+    if (p != NULL && p != pInto && p->bPlayer == pInto->bPlayer && p->CanEnterTransport(pInto))
+      return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+void PortHudFromMap(float fMapX, float fMapY, float *pfX, float *pfY) {
+  const MapAt at;
+  *pfX = static_cast<float>((fMapX - at.x) / at.k);
+  *pfY = static_cast<float>((fMapY - at.y) / at.k);
+}
+
+bool PortHudUnitNear(float fX, float fY, float fReach, float *pfX, float *pfY) {
+  if (!InGame() || !OnMap(fX, fY))
+    return false;
+  const MapAt at;
+  const double mx = at.x + fX * at.k, my = at.y + fY * at.k;
+  double fBest = fReach * at.k * (fReach * at.k);
+  const int nPlayer = static_cast<int>(g_LocalNationID);
+  bool bFound = false;
+  for (const CUnit *p = CUnit::GetUsedList(); p != NULL; p = p->pNext) {
+    const double dx = p->wPositionX - mx, dy = p->wPositionY - my, d = dx * dx + dy * dy;
+    if (d >= fBest || p->pSprite == NULL || (p->pSprite->flags.b & 0x20) != 0 || (gulUnitTypeFlags[p->wType] & 1) != 0)
+      continue;
+    // another's only where the player sees it, and never one that is cloaked or burrowed
+    if (p->bPlayer != nPlayer && !gPlayback && (!SpriteSeenBy(p->pSprite, nPlayer) || (p->dwFlags & 0x300) != 0))
+      continue;
+    fBest = d;
+    bFound = true;
+    *pfX = static_cast<float>((p->wPositionX - at.x) / at.k);
+    *pfY = static_cast<float>((p->wPositionY - at.y) / at.k);
+  }
+  return bFound;
+}
+
+PortHudTarget PortHudTouched(float fX, float fY, float fReach) {
+  PortHudTarget t;
+  if (!InGame() || !OnMap(fX, fY))
+    return t;
+  const MapAt at;
+  const double mx = at.x + fX * at.k, my = at.y + fY * at.k, fMost = fReach * at.k;
+  const int nPlayer = static_cast<int>(g_LocalNationID);
+  const int nFirst = gpStatUnit != NULL && gpStatUnit->bPlayer == nPlayer ? gpStatUnit->wType : 228;
+  const bool bWorkers = nFirst == 0x07 || nFirst == 0x29 || nFirst == 0x40;
+  double fBest = 1e9;
+  for (CUnit *p = CUnit::GetUsedList(); p != NULL; p = p->pNext) {
+    if (p->pSprite == NULL || (p->pSprite->flags.b & 0x20) != 0 || p->wType >= 228)
+      continue;
+    const bool bOwn = p->bPlayer == nPlayer && !gPlayback;
+    if (!bOwn && !gPlayback && (!SpriteSeenBy(p->pSprite, nPlayer) || (p->dwFlags & 0x300) != 0))
+      continue;
+    // from its box, whose sides are measured from its middle
+    const rect16_t &rc = gUnitBoundBox[p->wType];
+    const double dx = (std::max)({p->wPositionX - rc.left - mx, mx - p->wPositionX - rc.right, 0.0});
+    const double dy = (std::max)({p->wPositionY - rc.top - my, my - p->wPositionY - rc.bottom, 0.0});
+    const double fOff = hypot(dx, dy);
+    if (fOff > fMost)
+      continue;
+    // a unit before the building it stands at, then the nearest; a building only from on it, and
+    // as a unit where the selected are sent into it, so that those round it are not in the way
+    const bool bBuilding = (gulUnitTypeFlags[p->wType] & 1) != 0;
+    if (bBuilding && fOff > 0)
+      continue;
+    const bool bInto = bOwn && (Boards(p) || (bWorkers && (p->wType == 0x6E || p->wType == 0x95 || p->wType == 0x9D)));
+    const double f = fOff + (bBuilding && !bInto ? 1000.0 : 0.0) +
+                     0.25 * hypot(static_cast<double>(p->wPositionX) - mx, static_cast<double>(p->wPositionY) - my);
+    if (f >= fBest)
+      continue;
+    fBest = f;
+    t.nWho = bOwn ? PORT_HUD_OWN : PORT_HUD_OTHER;
+    t.bInto = bInto;
+    t.fX = static_cast<float>((p->wPositionX - at.x) / at.k);
+    t.fY = static_cast<float>((p->wPositionY - at.y) / at.k);
+    t.nId = static_cast<unsigned>(p->GetUnitID());
+  }
+  return t;
+}
+
+void PortHudSelectId(unsigned nId, bool bAllOfType) {
+  if (!InGame() || gPlayback)
+    return;
+  for (CUnit *p = CUnit::GetUsedList(); p != NULL; p = p->pNext)
+    if (static_cast<unsigned>(p->GetUnitID()) == nId && p->pSprite != NULL && !p->IsDead()) {
+      UselSelectUnit(p, bAllOfType);
+      return;
+    }
+}
+
+bool PortHudCanGo(void) {
+  return PortHudOwnUnits() ||
+         (InGame() && !gPlayback && gpStatUnit != NULL && gpStatUnit->bPlayer == g_LocalNationID && PortHudCardPlace(664) >= 0);  // Move
+}
+
+void PortHudSweep(float fX, float fY, float fReach, bool bStart, bool bAdd) {
+  static std::vector<unsigned int> s_ids;  // taken so far, by id: a unit may die on the way
+  if (!InGame() || gPlayback)
+    return;
+  const int nPlayer = static_cast<int>(g_LocalNationID);
+  if (bStart) {
+    s_ids.clear();
+    for (int i = 0; bAdd && i < SelectionMax(); ++i)
+      if (StatUnits()[i] != NULL && StatUnits()[i]->bPlayer == nPlayer && StatUnits()[i]->IsMultiSelectable())
+        s_ids.push_back(static_cast<unsigned int>(StatUnits()[i]->GetUnitID()));
+  }
+  if (!OnMap(fX, fY))
+    return;
+  const MapAt at;
+  const double mx = at.x + fX * at.k, my = at.y + fY * at.k, r = fReach * at.k;
+  std::vector<CUnit *> units;
+  bool bNew = false;
+  for (CUnit *p = CUnit::GetUsedList(); p != NULL; p = p->pNext) {
+    if (p->bPlayer != nPlayer || p->pSprite == NULL || (p->pSprite->flags.b & 0x20) != 0 || p->IsDead() ||
+        !p->IsMultiSelectable())
+      continue;
+    const unsigned int nId = static_cast<unsigned int>(p->GetUnitID());
+    if (std::find(s_ids.begin(), s_ids.end(), nId) == s_ids.end()) {
+      const double dx = p->wPositionX - mx, dy = p->wPositionY - my;
+      if (dx * dx + dy * dy > r * r || static_cast<int>(s_ids.size()) >= SelectionMax())
+        continue;
+      s_ids.push_back(nId);
+      bNew = true;
+    }
+    units.push_back(p);
+  }
+  if (!bNew)
+    return;
+  units.push_back(NULL);
+  CUnit *apUnits[USEL_SELECT_CAPACITY] = {};
+  const int nCount = sub_4BC5B0(units.data(), apUnits, NULL);
+  if (nCount != 0)
+    select_units(nCount, apUnits, bStart ? 1 : 0, 1);
+}
+
+bool PortHudLookAtBase(void) {
+  static const CUnit *s_pLast;  // only compared, never read: it may be gone
+  if (!InGame())
+    return false;
+  const int nPlayer = static_cast<int>(g_LocalNationID);
+  CUnit *pFirst = NULL, *pNext = NULL, *pAny = NULL;
+  bool bPast = false;
+  for (CUnit *p = CUnit::GetUsedList(); p != NULL && pNext == NULL; p = p->pNext) {
+    const int t = p->wType;
+    if (p == s_pLast)
+      bPast = true;
+    if (p->bPlayer != nPlayer || (gulUnitTypeFlags[t] & 1) == 0)
+      continue;
+    pAny = p;
+    // a Command Center, Hatchery, Lair, Hive or Nexus
+    if (t != 0x6A && t != 0x83 && t != 0x84 && t != 0x85 && t != 0x9A)
+      continue;
+    if (pFirst == NULL)
+      pFirst = p;
+    if (bPast && p != s_pLast)
+      pNext = p;
+  }
+  CUnit *p = pNext != NULL ? pNext : pFirst != NULL ? pFirst : pAny;
+  if (p == NULL)
+    return false;
+  s_pLast = p;
+  PortViewCameraCentre(p->wPositionX, p->wPositionY);
+  return true;
+}
 
 bool PortHudPressButton(int nKind, const char **ppszWhy) {
   if (!InGame()) {

@@ -632,6 +632,13 @@ public:
   // recycle the sprite when the last image removes itself. Bare `ret`, so no arguments. It
   // calls GetYTile rather than inlining it, which is MSVC's own size heuristic.
   void Update();
+  // Hyperion: the update's quiet part (cells.h): false when it stopped, at *ppImage, before
+  // that image's update procedure or (*pbScript) inside its script; and the rest from there.
+  // The quiet part passes over the view's images (*pbView when it met one), which UpdateView
+  // updates, as the rest does at its end.
+  bool UpdateQuiet(CImage **ppImage, bool *pbScript, bool *pbView);
+  void UpdateRest(CImage *pImage, bool bScript);
+  void UpdateView();
 };
 
 // Hyperion: bGrpWidth and bGrpHeight as fog, building sites and clicks read them. By
@@ -672,8 +679,19 @@ OC_X86_LAYOUT(offsetof(CSprite, pImageTail)      == 0x20, "CSprite::pImageTail  
 // a member: nothing loads ECX for it, the body never reads it, and the bare `ret` cleans no
 // stack.
 void CalcAllDrawRects();
-// Hyperion: CalcAllDrawRects for the sprite rows yTop to yBottom only
+// Hyperion: CalcAllDrawRects for the sprite rows yTop to yBottom only, and of them the
+// sprites the draw list takes (PriorityListCull)
 void CalcDrawRectsInRows(DWORD yTop, DWORD yBottom);
+// Hyperion: the draw list kept to what can show. Classic lists every seen sprite from four rows
+// above the view to the map's last row, across the whole map, and draws each: on a large map
+// most of a pass went to sprites far from the view. A sprite draws no further from its place
+// than an image's offset, half the largest group's side and the widest light together, so one
+// further than that from the view's sides or below it is left out, and the picture is the
+// same; above the view the list starts where classic's does. Given the view's corner on the
+// map and classic's rows, it sets the sides CSprite::PriorityAddRange lists between and
+// returns the last row. With a look's plumes and auras drawn, which have no such bound, it
+// leaves classic's.
+int PriorityListCull(int nScrollX, int nScrollY, int nTop, int nBottom);
 
 // oracle 0x4175E0 (46 B). Snapshot the visibility hash into a caller record. `ret 4h`
 // cleans exactly one stack slot and the entry shuffles ECX and EDX out of the way of

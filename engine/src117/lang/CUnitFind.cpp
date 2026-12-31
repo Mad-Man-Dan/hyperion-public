@@ -4,9 +4,11 @@
 // order.
 
 #include "oc_data.h"  // Hyperion: OC_VA
+#include <stdio.h>    // Hyperion: HYPERION_FINDER_CHECK
 #include <string.h>   // memset, for the finder array clears
 
 #include "../h/CUnitFind.h"
+#include "../h/hxrules.h"  // Hyperion: HX_OPT_EUD
 #include "../h/CUnit.h"
 #include "../h/CSprite.h"
 #include "../h/CUnitBounds.h"
@@ -16,6 +18,8 @@
 #include "../h/CTarget.h"
 #include "../h/rect16.h"
 #include "../gen/globals117.h"
+#include "../h/finderidx.h"  // Hyperion: FinderIdx, the finder's indices
+#include "../h/cells.h"      // Hyperion: a cell's walk takes its lists from the grid
 #include <algorithm>  // Hyperion: std::sort
 #include <vector>
 
@@ -59,18 +63,18 @@ extern int CUnit__nSorted;
 // CUnit +0x13C/+0x140/+0x144/+0x148 are the four unit-finder bound indices,
 // still inside CUnit.h's `_unmapped_138[0x18]` and reached through it here.
 // +0x13C/+0x140 index g_pos_sort_x, +0x144/+0x148 index g_pos_sort_y.
-#define BOUND_LEFT(u)   (*reinterpret_cast<int *>(&(u)->_unmapped_138[0x04]))
-#define BOUND_RIGHT(u)  (*reinterpret_cast<int *>(&(u)->_unmapped_138[0x08]))
-#define BOUND_TOP(u)    (*reinterpret_cast<int *>(&(u)->_unmapped_138[0x0C]))
-#define BOUND_BOTTOM(u) (*reinterpret_cast<int *>(&(u)->_unmapped_138[0x10]))
+#define BOUND_LEFT(u)   FinderIdx(u, 0)  // Hyperion: finderidx.h
+#define BOUND_RIGHT(u)  FinderIdx(u, 1)  // Hyperion: finderidx.h
+#define BOUND_TOP(u)    FinderIdx(u, 2)  // Hyperion: finderidx.h
+#define BOUND_BOTTOM(u) FinderIdx(u, 3)  // Hyperion: finderidx.h
 
 // The same four indices read unsigned. Kept separate from BOUND_* above: a
 // comparison's signedness is a one-byte lever, so the two spellings are not
 // interchangeable.
-#define UNIT_BOUND_LEFT(u)   (*reinterpret_cast<DWORD *>(reinterpret_cast<BYTE *>(u) + offsetof(CUnit, _unmapped_138) + 0x04))
-#define UNIT_BOUND_RIGHT(u)  (*reinterpret_cast<DWORD *>(reinterpret_cast<BYTE *>(u) + offsetof(CUnit, _unmapped_138) + 0x08))
-#define UNIT_BOUND_TOP(u)    (*reinterpret_cast<DWORD *>(reinterpret_cast<BYTE *>(u) + offsetof(CUnit, _unmapped_138) + 0x0C))
-#define UNIT_BOUND_BOTTOM(u) (*reinterpret_cast<DWORD *>(reinterpret_cast<BYTE *>(u) + offsetof(CUnit, _unmapped_138) + 0x10))
+#define UNIT_BOUND_LEFT(u)   (reinterpret_cast<DWORD &>(FinderIdx(u, 0)))  // Hyperion: finderidx.h
+#define UNIT_BOUND_RIGHT(u)  (reinterpret_cast<DWORD &>(FinderIdx(u, 1)))  // Hyperion: finderidx.h
+#define UNIT_BOUND_TOP(u)    (reinterpret_cast<DWORD &>(FinderIdx(u, 2)))  // Hyperion: finderidx.h
+#define UNIT_BOUND_BOTTOM(u) (reinterpret_cast<DWORD &>(FinderIdx(u, 3)))  // Hyperion: finderidx.h
 
 // The unit's collision box: its sprite position widened by the per-type
 // extents. Same four statements as collide.cpp's w73a_bounds, which is what
@@ -96,12 +100,44 @@ static CUnit *unit_from_bound_id(DWORD dwUnitId)
   return dwUnitId == 0 ? 0 : CUnit::Head() + dwUnitId - 1;
 }
 
+// Hyperion: a list of a cell's walk ended after its n units (cells.h)
+static CUnit **CellListDone(CUnit **ppList, int n, const char *pszWhere)
+{
+  if (g_bCellsCheck)
+    for (int i = 0; i < n; ++i)
+      CellCheckRead(ppList[i], pszWhere);
+  CellListClose(ppList + n);
+  return ppList;
+}
+
+// Hyperion: one of the sweep's scans, from entry i in direction nDir while the entries'
+// coordinates stay within nLimit, keeping each other unit whose side record meets [nLow,
+// nHigh]. Each entry is written and the write pointer moved on by whether it is kept, so the
+// scan takes no branch on the test: in a crowd it rejects most of what it reads.
+template <int nDir>
+static CUnit **SweepScan(const pos_sort_ent_t *pArr, const finder_side_t *pSide, int i,
+                         int nCount, int nLimit, int nLow, int nHigh, DWORD dwSelf,
+                         CUnit **ppWrite)
+{
+  CUnit *const pBase = CUnit::Head() - 1;
+  for (; nDir > 0 ? i < nCount : i >= 0; i += nDir) {
+    const int nCoord = pArr[i].nCoord;
+    if (nDir > 0 ? nCoord > nLimit : nCoord < nLimit)
+      break;
+    const DWORD dwId = pArr[i].dwUnitId;
+    const finder_side_t &side = pSide[i];
+    *ppWrite = dwId != 0 ? pBase + dwId : NULL;
+    ppWrite += (dwId != dwSelf) & (side.nHigh >= nLow) & (side.nLow <= nHigh);
+  }
+  return ppWrite;
+}
+
 // oracle 0x4217F0 (1002 B). The units a move by (nArg0, nArg1) would sweep into:
 // one outward scan per axis, on the side the delta's sign picks, each first
 // backing up over the entries that share the starting coordinate.
 // The bases share one short[4] (see GetUnitsInRectangle); the first scan's limit
 // is aEdge[2] itself. The deltas are if/else locals, not the parameters.
-intptr_t CUnit::sub_4217F0(int nArg0, int nArg1)
+intptr_t CUnit::GetUnitsInMoveSweep(int nArg0, int nArg1)
 {
   CUnit **ppHead;
   CUnit **ppWrite;
@@ -119,11 +155,19 @@ intptr_t CUnit::sub_4217F0(int nArg0, int nArg1)
     nDx = nArg0;
     nDy = nArg1;
   }
+  if (CellsWalking()) {  // Hyperion: from the grid, in the scans' order (FinderCellSweep)
+    CUnit **ppList = CellListOpen();
+    return (intptr_t)CellListDone(ppList, FinderCellSweep(this, nDx, nDy, ppList), "GetUnitsInMoveSweep");
+  }
 
   dword_5D6E4C[sgOpenLists] = g_find_idx_begin;
   ++sgOpenLists;
   ppHead = &g_find_arr_unit[g_find_idx_begin];
   ppWrite = ppHead;
+  // Hyperion: the scans without a branch on each entry's test, but for the side records'
+  // check, which reads each through FinderSideX
+  const bool bFast = !g_bFinderSideCheck;
+  const DWORD dwSelf = static_cast<DWORD>(this - CUnit::Head()) + 1;
 
   if ((short)nDx > 0) {
     aEdge[0] = g_pos_sort_x[UNIT_BOUND_RIGHT(this)].nCoord;
@@ -134,16 +178,19 @@ intptr_t CUnit::sub_4217F0(int nArg0, int nArg1)
     do {
       --i;
     } while (g_pos_sort_x[i].nCoord == aEdge[0]);
+    if (bFast)
+      ppWrite = SweepScan<1>(g_pos_sort_x, g_finder_side_x, i + 1, CUnit__nSorted, aEdge[2],
+                             lh.x, lh.y, dwSelf, ppWrite);
+    else
     for (++i; i < CUnit__nSorted; i++) {
       CUnit *pUnit;
 
       if (g_pos_sort_x[i].nCoord > aEdge[2]) {
         break;
       }
+      const finder_side_t &side = FinderSideX(i);  // Hyperion: its top and bottom, not the unit's
       pUnit = unit_from_bound_id(g_pos_sort_x[i].dwUnitId);
-      if (pUnit != this
-          && g_pos_sort_y[UNIT_BOUND_BOTTOM(pUnit)].nCoord >= lh.x
-          && g_pos_sort_y[UNIT_BOUND_TOP(pUnit)].nCoord <= lh.y) {
+      if (pUnit != this && side.nHigh >= lh.x && side.nLow <= lh.y) {
         *ppWrite = pUnit;
         ++ppWrite;
       }
@@ -157,16 +204,19 @@ intptr_t CUnit::sub_4217F0(int nArg0, int nArg1)
     do {
       ++i;
     } while (g_pos_sort_x[i].nCoord == aEdge[2]);
+    if (bFast)
+      ppWrite = SweepScan<-1>(g_pos_sort_x, g_finder_side_x, i - 1, CUnit__nSorted, lim.x,
+                              lh.x, lh.y, dwSelf, ppWrite);
+    else
     for (--i; i >= 0; i--) {
       CUnit *pUnit;
 
       if (g_pos_sort_x[i].nCoord < lim.x) {
         break;
       }
+      const finder_side_t &side = FinderSideX(i);  // Hyperion: its top and bottom, not the unit's
       pUnit = unit_from_bound_id(g_pos_sort_x[i].dwUnitId);
-      if (pUnit != this
-          && g_pos_sort_y[UNIT_BOUND_BOTTOM(pUnit)].nCoord >= lh.x
-          && g_pos_sort_y[UNIT_BOUND_TOP(pUnit)].nCoord <= lh.y) {
+      if (pUnit != this && side.nHigh >= lh.x && side.nLow <= lh.y) {
         *ppWrite = pUnit;
         ++ppWrite;
       }
@@ -182,16 +232,19 @@ intptr_t CUnit::sub_4217F0(int nArg0, int nArg1)
     do {
       --i;
     } while (g_pos_sort_y[i].nCoord == aEdge[1]);
+    if (bFast)
+      ppWrite = SweepScan<1>(g_pos_sort_y, g_finder_side_y, i + 1, CUnit__nSorted, lim.x,
+                             lh.x, lh.y, dwSelf, ppWrite);
+    else
     for (++i; i < CUnit__nSorted; i++) {
       CUnit *pUnit;
 
       if (g_pos_sort_y[i].nCoord > lim.x) {
         break;
       }
+      const finder_side_t &side = FinderSideY(i);  // Hyperion: its left and right, not the unit's
       pUnit = unit_from_bound_id(g_pos_sort_y[i].dwUnitId);
-      if (pUnit != this
-          && g_pos_sort_x[UNIT_BOUND_RIGHT(pUnit)].nCoord >= lh.x
-          && g_pos_sort_x[UNIT_BOUND_LEFT(pUnit)].nCoord <= lh.y) {
+      if (pUnit != this && side.nHigh >= lh.x && side.nLow <= lh.y) {
         *ppWrite = pUnit;
         ++ppWrite;
       }
@@ -205,16 +258,19 @@ intptr_t CUnit::sub_4217F0(int nArg0, int nArg1)
     do {
       ++i;
     } while (g_pos_sort_y[i].nCoord == aEdge[3]);
+    if (bFast)
+      ppWrite = SweepScan<-1>(g_pos_sort_y, g_finder_side_y, i - 1, CUnit__nSorted, lim.x,
+                              lh.x, lh.y, dwSelf, ppWrite);
+    else
     for (--i; i >= 0; i--) {
       CUnit *pUnit;
 
       if (g_pos_sort_y[i].nCoord < lim.x) {
         break;
       }
+      const finder_side_t &side = FinderSideY(i);  // Hyperion: its left and right, not the unit's
       pUnit = unit_from_bound_id(g_pos_sort_y[i].dwUnitId);
-      if (pUnit != this
-          && g_pos_sort_x[UNIT_BOUND_RIGHT(pUnit)].nCoord >= lh.x
-          && g_pos_sort_x[UNIT_BOUND_LEFT(pUnit)].nCoord <= lh.y) {
+      if (pUnit != this && side.nHigh >= lh.x && side.nLow <= lh.y) {
         *ppWrite = pUnit;
         ++ppWrite;
       }
@@ -325,6 +381,9 @@ intptr_t CUnit::sub_421C80(int nArg0, int nArg1)
   return (intptr_t)ppList;
 }
 
+// Hyperion: the walk's length past which the grid answers
+enum { FIND_GRID_WALK = 96 };
+
 // oracle 0x421DC0 (910 B). The units whose bound entries overlap this unit's,
 // walking out from its four bound entries until the limit grown by (nArg0, nArg1).
 // The four bases share one short[4] so each stays in memory for the dword-read
@@ -338,6 +397,11 @@ intptr_t CUnit::GetUnitsInRectangle(int nArg0, int nArg1)
   point16_t lim;
   short aEdge[4];
 
+  if (CellsWalking()) {  // Hyperion: from the grid, in the walks' order (FinderCellAround)
+    CUnit **ppList = CellListOpen();
+    const int n = (this->pSprite->flags.b & 0x20) != 0 ? 0 : FinderCellAround(this, nArg0, nArg1, ppList);
+    return (intptr_t)CellListDone(ppList, n, "GetUnitsInRectangle");
+  }
   dword_5D6E4C[sgOpenLists] = g_find_idx_begin;
   ++sgOpenLists;
   ppHead = &g_find_arr_unit[g_find_idx_begin];
@@ -348,6 +412,27 @@ intptr_t CUnit::GetUnitsInRectangle(int nArg0, int nArg1)
     g_find_idx_begin = (int)(ppWrite + 1 - g_find_arr_unit);
     return (intptr_t)ppHead;
   }
+
+  // Hyperion: long walks are answered from the grid (FinderGridAround), in their order; the
+  // walks' lengths from where each would stop
+  int nGrid = -1;
+  {
+    const int nWalk = (SearchFinder(g_pos_sort_x, static_cast<short>(nArg0 + g_pos_sort_x[UNIT_BOUND_RIGHT(this)].nCoord), 1) - UNIT_BOUND_RIGHT(this)) +
+                      (UNIT_BOUND_LEFT(this) - SearchFinder(g_pos_sort_x, static_cast<short>(g_pos_sort_x[UNIT_BOUND_LEFT(this)].nCoord - nArg0), 1)) +
+                      (SearchFinder(g_pos_sort_y, static_cast<short>(nArg1 + g_pos_sort_y[UNIT_BOUND_BOTTOM(this)].nCoord), 1) - UNIT_BOUND_BOTTOM(this)) +
+                      (UNIT_BOUND_TOP(this) - SearchFinder(g_pos_sort_y, static_cast<short>(g_pos_sort_y[UNIT_BOUND_TOP(this)].nCoord - nArg1), 1));
+    if (nWalk > FIND_GRID_WALK || g_bFinderSideCheck) {
+      nGrid = FinderGridAround(this, nArg0, nArg1, ppWrite);
+      if (!g_bFinderSideCheck) {
+        ppWrite[nGrid] = NULL;
+        g_find_idx_begin = (int)(ppWrite + nGrid + 1 - g_find_arr_unit);
+        return (intptr_t)ppHead;
+      }
+    }
+  }
+  static std::vector<CUnit *> s_grid;  // HYPERION_FINDER_CHECK: the grid's, to compare
+  if (nGrid >= 0)
+    s_grid.assign(ppWrite, ppWrite + nGrid);
 
   {
     point16_t lh;
@@ -443,6 +528,16 @@ intptr_t CUnit::GetUnitsInRectangle(int nArg0, int nArg1)
 
   *ppWrite = NULL;
   g_find_idx_begin = (int)(ppWrite + 1 - g_find_arr_unit);
+  if (nGrid >= 0) {
+    static unsigned s_nChecked;
+    if (nGrid != ppWrite - ppHead || !std::equal(s_grid.begin(), s_grid.end(), ppHead))
+      FinderSideDiffer("GetUnitsInRectangle's grid", nGrid);
+    else if (++s_nChecked % 65536 == 0)
+      if (FILE *f = fopen("hyperion_finder_check.log", "a")) {
+        fprintf(f, "GetUnitsInRectangle: %u more of the grid's answers the same\n", 65536u);
+        fclose(f);
+      }
+  }
   return (intptr_t)ppHead;
 }
 
@@ -519,6 +614,10 @@ CUnit **__fastcall get_units_at_point(spos_t sX, spos_t sY)
 // call sites set ECX, so it is real and the declaration keeps it.
 void __fastcall finish_unit_iteration(CUnit ** /*ppList*/)
 {
+  if (CellsWalking()) {  // Hyperion: the thread's own stack of lists
+    CellListPop();
+    return;
+  }
   int nOpen = --sgOpenLists;
 
   g_find_idx_begin = dword_5D6E4C[nOpen];
@@ -530,6 +629,60 @@ void __fastcall finish_unit_iteration(CUnit ** /*ppList*/)
 // The region compare is 16-bit because GetRegion_CUnit returns a WORD. Reading
 // the walked unit out of the loop condition binds the read cursor to ESI and
 // the write cursor to EDI.
+static int s_nFindRegion = -1;  // Hyperion: get_units_in_region's, while it searches
+
+void FinderSearchSkipped(void)
+{
+  int nFlag = g_find_flag + 1;
+  if (nFlag == 0)
+    nFlag = 1;
+  g_find_flag = nFlag;
+}
+
+void FinderRegionEach(WORD nRegion, void (*pfn)(CUnit *, void *), void *pv, int nEnemiesOf)
+{
+  rect16_t bounds;
+  GetRegionBounds(nRegion, &bounds);
+  const mrect_t rc = bounds;
+  FinderSearchSkipped();
+  // the search finds nothing when no y entry is in the box (get_units_in_rect's nYEnd)
+  const int nYBegin = SearchFinder(g_pos_sort_y, rc.top, 1);
+  if (nYBegin >= static_cast<int>(CUnit__nSorted) || g_pos_sort_y[nYBegin].nCoord >= rc.bottom)
+    return;
+  struct Ctx {
+    WORD nRegion;
+    void (*pfn)(CUnit *, void *);
+    void *pv;
+  } ctx = {nRegion, pfn, pv};
+  finder_owners_t owners;
+  if ((g_hxRuleOptions & HX_OPT_EUD) != 0)
+    nEnemiesOf = -1;  // the grid's owners may lag a trigger's write (FindOwners)
+  if (nEnemiesOf >= 0) {
+    // IsEnemyUnit of the player, an owner at a time; a neutral unit's is its sprite's to say
+    const int nSlots = PlayerSlots();
+    owners.nOnly = -1;
+    owners.dwFlags = 0;
+    owners.qFold = 0;
+    memset(owners.abKeep, 0, sizeof owners.abKeep);
+    for (int p = 0; p < nSlots; ++p)
+      if (p == 11 || sgbAlliances_g[nEnemiesOf][p] == 0) {
+        owners.abKeep[p] = 1;
+        owners.qFold |= FinderOwnersOf(p);
+      }
+  }
+  // the grid's squares know their regions, so the region's box is not all read (FinderGridRegionEach)
+  static const bool s_bPlain = getenv("HYPERION_REGION_PLAIN") != NULL;
+  if (!s_bPlain) {
+    FinderGridRegionEach(rc.left, rc.top, rc.right, rc.bottom, nRegion, pfn, pv, nEnemiesOf >= 0 ? &owners : NULL);
+    return;
+  }
+  FinderGridRectEach(rc.left, rc.top, rc.right, rc.bottom, [](CUnit *pUnit, void *p) {
+    const Ctx &c = *static_cast<const Ctx *>(p);
+    if (GetRegion_CUnit(pUnit) == c.nRegion)
+      c.pfn(pUnit, c.pv);
+  }, &ctx, nEnemiesOf >= 0 ? &owners : NULL);
+}
+
 CUnit **__fastcall get_units_in_region(WORD nRegion)
 {
   rect16_t bounds;
@@ -539,7 +692,10 @@ CUnit **__fastcall get_units_in_region(WORD nRegion)
   CUnit *pUnit;
 
   GetRegionBounds(nRegion, &bounds);
+  // Hyperion: the search keeps the region's units alone, which the loop below keeps
+  s_nFindRegion = nRegion;
   ppList = get_units_in_rect(&bounds);
+  s_nFindRegion = -1;
 
   ppRead = ppList;
   ppWrite = ppList;
@@ -559,8 +715,105 @@ CUnit **__fastcall get_units_in_region(WORD nRegion)
 //
 // The loop reads g_find_flag itself, not a local copy. The rectangle's top is
 // read between computing the stamp and storing it; either side costs two bytes.
-// Hyperion: the walk's length past which the grid answers
-enum { FIND_GRID_WALK = 96 };
+
+CUnit *g_pFindEnemiesOf;
+int g_nFindPlayer = -1;
+CUnit *g_pFindFoesOf;
+unsigned g_dwFindFlags;
+
+// Hyperion: whether the caller's filter (g_pFindEnemiesOf, g_nFindPlayer, a region's) keeps
+// the unit.
+static inline bool FindKeeps(CUnit *pUnit)
+{
+  return (g_pFindEnemiesOf == NULL || g_pFindEnemiesOf->IsEnemyUnit(pUnit)) &&
+         (g_nFindPlayer < 0 || pUnit->bPlayer == g_nFindPlayer) &&
+         (g_pFindFoesOf == NULL || pUnit->IsEnemyUnit(g_pFindFoesOf)) &&
+         (g_dwFindFlags == 0 || (pUnit->dwFlags & g_dwFindFlags) != 0) &&
+         (s_nFindRegion < 0 || GetRegion_CUnit(pUnit) == static_cast<WORD>(s_nFindRegion));
+}
+
+// Hyperion: the grid's units less those the caller's filter passes over, in their order.
+static int FinderKeptEnemies(finder_kept_t *p, int n)
+{
+  if (g_pFindEnemiesOf == NULL && g_nFindPlayer < 0 && s_nFindRegion < 0 && g_pFindFoesOf == NULL &&
+      g_dwFindFlags == 0)
+    return n;
+  int nKept = 0;
+  for (int i = 0; i < n; ++i)
+    if (FindKeeps(&sgUnitsMem[p[i].nId - 1]))
+      p[nKept++] = p[i];
+  return nKept;
+}
+
+// Hyperion: the owners the caller's filter keeps, where it names owners, for the grid to pass
+// over the others' squares and units unread; FindKeeps is still asked of each unit kept.
+static const finder_owners_t *FindOwners(finder_owners_t &o)
+{
+  // an EUD game's triggers may write a unit's owner, which the grid would hold as it was
+  // until the unit next moved: every owner's units are read there, and the filter asked
+  if ((g_hxRuleOptions & HX_OPT_EUD) != 0)
+    return NULL;
+  if (g_nFindPlayer >= 0) {
+    o.nOnly = g_nFindPlayer;
+    o.qFold = FinderOwnersOf(g_nFindPlayer);
+  } else if (g_pFindFoesOf != NULL) {
+    // CUnit::IsEnemyUnit of it, an owner at a time
+    BYTE bTheirs = g_pFindFoesOf->bPlayer;
+    if (bTheirs == 11)
+      bTheirs = g_pFindFoesOf->pSprite->bCreator;
+    const int nSlots = PlayerSlots();
+    o.nOnly = -1;
+    o.qFold = 0;
+    memset(o.abKeep, 0, sizeof o.abKeep);
+    for (int p = 0; p < nSlots; ++p)
+      if (sgbAlliances_g[p][bTheirs] == 0) {
+        o.abKeep[p] = 1;
+        o.qFold |= FinderOwnersOf(p);
+      }
+  } else {
+    return NULL;
+  }
+  o.dwFlags = g_dwFindFlags;
+  return &o;
+}
+
+// Hyperion: the grid's units in the order of their keys. The keys are indices into one
+// ordering, so no two are equal and any sort gives the one order; past a few dozen, a radix
+// sort of 8 bits a pass over the keys less the least, as many passes as their spread needs.
+static void FinderKeptSort(finder_kept_t *p, int n)
+{
+  const int RADIX_FROM = 48;
+  if (n < 2)
+    return;
+  int nLeast = p[0].nKey, nMost = p[0].nKey;
+  for (int i = 1; i < n; ++i) {
+    nLeast = p[i].nKey < nLeast ? p[i].nKey : nLeast;
+    nMost = p[i].nKey > nMost ? p[i].nKey : nMost;
+  }
+  const unsigned nSpread = static_cast<unsigned>(nMost - nLeast);
+  if (n < RADIX_FROM || nSpread >= (1u << 24)) {
+    std::sort(p, p + n, [](const finder_kept_t &a, const finder_kept_t &b) { return a.nKey < b.nKey; });
+    return;
+  }
+  static std::vector<finder_kept_t> s_tmp;
+  if (s_tmp.size() < static_cast<size_t>(n))
+    s_tmp.resize(n);
+  finder_kept_t *pFrom = p, *pTo = s_tmp.data();
+  for (int nShift = 0; nShift == 0 || (nSpread >> nShift) != 0; nShift += 8) {
+    int aCount[257] = {};
+    for (int i = 0; i < n; ++i)
+      ++aCount[((static_cast<unsigned>(pFrom[i].nKey - nLeast) >> nShift) & 0xFF) + 1];
+    for (int d = 1; d <= 256; ++d)
+      aCount[d] += aCount[d - 1];
+    for (int i = 0; i < n; ++i)
+      pTo[aCount[(static_cast<unsigned>(pFrom[i].nKey - nLeast) >> nShift) & 0xFF]++] = pFrom[i];
+    finder_kept_t *pSwap = pFrom;
+    pFrom = pTo;
+    pTo = pSwap;
+  }
+  if (pFrom != p)
+    memcpy(p, pFrom, sizeof(finder_kept_t) * n);
+}
 
 CUnit **__fastcall get_units_in_rect(mrect_t *pRect)
 {
@@ -574,6 +827,11 @@ CUnit **__fastcall get_units_in_rect(mrect_t *pRect)
   int nFlag;
   int nTop;
 
+  if (CellsWalking()) {  // Hyperion: from the grid, in the walk's order (FinderCellRect)
+    CUnit **ppCell = CellListOpen();
+    return CellListDone(ppCell, FinderCellRect(pRect->left, pRect->top, pRect->right, pRect->bottom, ppCell),
+                        "get_units_in_rect");
+  }
   dword_5D6E4C[sgOpenLists] = g_find_idx_begin;
   nBottom = pRect->bottom;
   ++sgOpenLists;
@@ -589,9 +847,11 @@ CUnit **__fastcall get_units_in_rect(mrect_t *pRect)
   nRight = pRect->right;
 
   nYBegin = SearchFinder(g_pos_sort_y, nTop, 1);
-  nYEnd = nYBegin;
-  while (nYEnd < CUnit__nSorted && g_pos_sort_y[nYEnd].nCoord < nBottom)
-    ++nYEnd;
+  // Hyperion: where the walk from nYBegin to the first entry at nBottom or past it ends, the
+  // ordering being in order (a band of the whole map's width is thousands of entries)
+  nYEnd = SearchFinder(g_pos_sort_y, nBottom, 1);
+  if (nYEnd < nYBegin)
+    nYEnd = nYBegin;
 
   nXIdx = SearchFinder(g_pos_sort_x, pRect->left, 1);
 
@@ -603,9 +863,34 @@ CUnit **__fastcall get_units_in_rect(mrect_t *pRect)
     static std::vector<finder_kept_t> s_kept;
     if (s_kept.size() < static_cast<size_t>(g_pools.units))
       s_kept.resize(g_pools.units);
-    const int n = FinderGridRect(pRect->left, nTop, nRight, nBottom, s_kept.data());
-    std::sort(s_kept.begin(), s_kept.begin() + n,
-              [](const finder_kept_t &a, const finder_kept_t &b) { return a.nKey < b.nKey; });
+    finder_owners_t owners;
+    const finder_owners_t *pOwners = FindOwners(owners);
+    const int n = FinderKeptEnemies(
+        s_kept.data(), FinderGridRect(pRect->left, nTop, nRight, nBottom, s_kept.data(), pOwners));
+    FinderKeptSort(s_kept.data(), n);
+    // HYPERION_FIND_CHECK: the same from every owner's units, the filter asked of each
+    static const bool s_bOwnersCheck = getenv("HYPERION_FIND_CHECK") != NULL;
+    if (s_bOwnersCheck && pOwners != NULL) {
+      static std::vector<finder_kept_t> s_all;
+      static unsigned s_nChecked, s_nDiffer;
+      if (s_all.size() < static_cast<size_t>(g_pools.units))
+        s_all.resize(g_pools.units);
+      const int nAll =
+          FinderKeptEnemies(s_all.data(), FinderGridRect(pRect->left, nTop, nRight, nBottom, s_all.data()));
+      FinderKeptSort(s_all.data(), nAll);
+      bool bSame = nAll == n;
+      for (int k = 0; bSame && k < n; ++k)
+        bSame = s_all[k].nId == s_kept[k].nId;
+      s_nDiffer += bSame ? 0 : 1;
+      if ((!bSame && s_nDiffer <= 1000) || (++s_nChecked & 4095) == 0)
+        if (FILE *f = fopen("hyperion_find_check.log", "a")) {
+          if (!bSame)
+            fprintf(f, "owners: a box search kept %d units, %d with every owner's read\n", n, nAll);
+          else
+            fprintf(f, "owners: %u box searches checked, %u differ\n", s_nChecked, s_nDiffer);
+          fclose(f);
+        }
+    }
     for (int k = 0; k < n; ++k) {
       g_find_arr_flag[s_kept[k].nId] = g_find_flag;
       *ppWrite++ = &sgUnitsMem[s_kept[k].nId - 1];
@@ -620,9 +905,10 @@ CUnit **__fastcall get_units_in_rect(mrect_t *pRect)
   if (g_bFinderSideCheck && nYEnd > nYBegin) {
     if (s_check.size() < static_cast<size_t>(g_pools.units))
       s_check.resize(g_pools.units);
-    nCheck = FinderGridRect(pRect->left, nTop, nRight, nBottom, s_check.data());
-    std::sort(s_check.begin(), s_check.begin() + nCheck,
-              [](const finder_kept_t &a, const finder_kept_t &b) { return a.nKey < b.nKey; });
+    finder_owners_t owners;
+    nCheck = FinderKeptEnemies(
+        s_check.data(), FinderGridRect(pRect->left, nTop, nRight, nBottom, s_check.data(), FindOwners(owners)));
+    FinderKeptSort(s_check.data(), nCheck);
   }
 
   if (nYEnd > nYBegin) {
@@ -644,7 +930,7 @@ CUnit **__fastcall get_units_in_rect(mrect_t *pRect)
         const bool bIn = side.nHigh >= nTop && side.nLow < nBottom;
         if (g_bFinderSideCheck && bIn != (BOUND_BOTTOM(pUnit) >= nYBegin && BOUND_TOP(pUnit) < nYEnd))
           FinderSideDiffer("get_units_in_rect", nXIdx);
-        if (bIn)
+        if (bIn && FindKeeps(pUnit))
           *ppWrite++ = pUnit;
       }
       ++nXIdx;
@@ -714,6 +1000,12 @@ CUnit **__fastcall find_units_in_rect(mrect_t *pRect)
   int nY1;
   int i;
 
+  if (CellsWalking()) {  // Hyperion: from the grid, in the walks' order (FinderCellFind)
+    CUnit **ppCell = CellListOpen();
+    return CellListDone(ppCell, FinderCellFind(pRect->left, pRect->top, pRect->right, pRect->bottom,
+                                               static_cast<WORD>(sgdwMaxSizeX_g), static_cast<WORD>(sgdwMaxSizeY_g),
+                                               ppCell), "find_units_in_rect");
+  }
   dword_5D6E4C[sgOpenLists] = g_find_idx_begin;
   ++sgOpenLists;
   ppHead = &g_find_arr_unit[g_find_idx_begin];

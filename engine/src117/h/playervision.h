@@ -21,6 +21,9 @@ void VisionHxHideAll();                // the sight refresh's reset (sub_46C180)
 void VisionHxReveal(bool bExplored);   // the fog cheats (mask_disable_fog)
 PlayerSet *VisionHxHidden();           // the hidden sets, a tile each, or NULL
 PlayerSet *VisionHxUnexplored();
+// The same without making the stamps a walk keeps first (mask.h), for the stamps themselves.
+PlayerSet *VisionHxHiddenRaw();
+PlayerSet *VisionHxUnexploredRaw();
 bool VisionHxTileSeen(int nTile, int nSlot);      // the tile is not hidden from the slot
 bool VisionHxTileExplored(int nTile, int nSlot);
 
@@ -32,12 +35,13 @@ PlayerSet VisionHxSprite(const CSprite *pSprite);
 PlayerSet VisionHxRect(int nX, int nY, int nW, int nH, bool bExplored);
 // Whether the sprite is seen by the slot: 1.17's byte for slots 0 to 7.
 bool SpriteSeenBy(const CSprite *pSprite, int nSlot);
+// Every slot SpriteSeenBy says sees the sprite.
+PlayerSet SpriteSeenSet(const CSprite *pSprite);
 
 // The fog reads of a frame's circle walk, made ahead on the worker threads.
 // CUnit::EntityUpdate notes each unit and its rectangle of
-// tiles; between VisionHxCirclesBegin and VisionHxCirclesEnd the pool reads, from the last
-// noted unit back, what CThingy::CalcVisibility will read there, and CalcVisibility takes a
-// value read ahead where one is ready. The circle walk writes no fog, so the value is the
+// tiles; VisionHxCirclesBegin has the pool read, before the walk, what
+// CThingy::CalcVisibility will read there, and CalcVisibility takes the value read ahead. The circle walk writes no fog, so the value is the
 // same. Off with one thread (Settings, Processor threads), with HYPERION_VISION_AHEAD=0, and
 // under HYPERION_VISION_AHEAD_FEWEST units (4,096); HYPERION_VISION_AHEAD_CHECK=1 also reads
 // in place and writes any difference to hyperion_vision_ahead.log.
@@ -47,6 +51,13 @@ void VisionHxCirclesBegin();
 void VisionHxCirclesEnd();
 bool VisionHxCircleRead(const void *pThingy, int nX, int nY, int nW, int nH, unsigned char *pbSeen,
                         PlayerSet *pqHigh);
+// The circle walk of a game whose movement walk is in cells, decided on the worker threads
+// in place of the reads above: for each unit, whether CUnit::CircleUpdate would write
+// anything (1), which is whether the slots that see its tiles are not the ones its sprite
+// holds, or its turret's sprite does not hold its own; and whether it is cloaked or burrowed
+// (2), whose count the walk keeps. The walk then steps the units owed alone. It writes no
+// fog, and a unit's step writes that unit's sprites alone, so each answer is the walk's.
+void VisionHxCirclesOwed(const CUnit *const *ppUnits, int nUnits, const point16_t *pSizes, unsigned char *pbOwed);
 
 // The rectangle of tiles CThingy::CalcVisibility reads: a footprint of nWidth by nHeight
 // pixels centred on a sprite at (nPosX, nPosY), clipped to a map of nMapW by nMapH tiles;
@@ -123,6 +134,12 @@ void ViewHxReset(bool bPlayback);             // the game's start (game.cpp)
 bool ViewHxTileSeen(int nTile);               // a viewer slot past 7 sees the tile
 bool ViewHxTileExplored(int nTile);           // a viewer slot past 7 has explored it
 bool ViewHxSpriteSeen(const CSprite *pSprite);
+// Show All shows the neutral slot's sprites wherever they are, by their creator. A unit given
+// to that slot, as a defeated player's are, keeps its creator for its colour, so Show All
+// finds its sprite through the unit: ViewGivenMark marks the sprites of the slot's units for
+// the list being made and says whether there are any, ViewGiven is a sprite's mark.
+bool ViewGivenMark(void);
+bool ViewGiven(const CSprite *pSprite);
 bool ViewHxDetected(const CUnit *pUnit);      // a viewer slot past 7 detects the unit
 bool ViewHxUnitSeen(const CUnit *pUnit);      // seen, and detected if cloaked, by the same slot
 // A sprite the viewer has just come to see or stopped seeing: its images redrawn, as

@@ -256,7 +256,7 @@ void FollowRoom(int nTargetW, int nTargetH) {
   if (nNow - g_nWantSince < 250 || nWant == g_nAsked)
     return;
   if (nWant != g_portView.nWidth)
-    PortViewRequest(nWant);
+    PortViewRequest(nWant, 480);
   g_nAsked = nWant;
 }
 

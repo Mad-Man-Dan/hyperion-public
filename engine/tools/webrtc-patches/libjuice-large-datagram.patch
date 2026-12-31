@@ -1,0 +1,26 @@
+libjuice: on Windows a datagram larger than the buffer made recvfrom fail, which ended the agent, so
+any machine that reached the port could end a stream (fixed upstream in 1.7.6).
+
+--- a/deps/libjuice/src/udp.c
++++ b/deps/libjuice/src/udp.c
+@@ -186,15 +186,18 @@ int udp_recvfrom(socket_t sock, char *buffer, size_t size, addr_record_t *src) {
+ 			addr_unmap_inet6_v4mapped((struct sockaddr *)&src->addr, &src->len);
+ 
+ 		} else if (sockerrno == SECONNRESET || sockerrno == SENETRESET ||
+-		           sockerrno == SECONNREFUSED) {
++		           sockerrno == SECONNREFUSED || sockerrno == SEMSGSIZE) {
+ 			// On Windows, if a UDP socket receives an ICMP port unreachable response after
+ 			// sending a datagram, this error is stored, and the next call to recvfrom() returns
+ 			// WSAECONNRESET (port unreachable) or WSAENETRESET (TTL expired).
+ 			// Therefore, it may be ignored.
++			// A datagram larger than the buffer gives WSAEMSGSIZE there: it is dropped.
+ 			JLOG_DEBUG("Ignoring %s returned by recvfrom",
+ 			           sockerrno == SECONNRESET
+ 			               ? "ECONNRESET"
+-			               : (sockerrno == SENETRESET ? "ENETRESET" : "ECONNREFUSED"));
++			               : (sockerrno == SENETRESET
++			                      ? "ENETRESET"
++			                      : (sockerrno == SEMSGSIZE ? "EMSGSIZE" : "ECONNREFUSED")));
+ 			continue;
+ 		}
+ 		return len;

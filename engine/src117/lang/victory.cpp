@@ -26,6 +26,10 @@
 #include <vector>
 #include "../h/VictDlg.h"    // victdlg_init
 
+
+// CUnitCombat.cpp: the attackers of a defeated player's units, indexed while they are given away
+void CancelAlliedTargetsBatchBegin();
+void CancelAlliedTargetsBatchEnd();
 #include "../gen/globals117.h"
 
 // The action handler, read off trigger_execute's dispatch: `lea ecx,[edx+148h]`
@@ -722,11 +726,13 @@ void __fastcall MarkPlayerAsDefeated(BYTE nPlayer) {
 
   if (!IsCTFGame() && !IsSuddenDeathGame()) {
     CUnit *p = CUnit::GetPlayerUnitList(nPlayer);
+    CancelAlliedTargetsBatchBegin();  // Hyperion: who aims at whom, once for the lot
     while (p != NULL) {
       CUnit *pNext = p->pPlayerUnitNext;
       p->GiveToNeutralSlot();
       p = pNext;
     }
+    CancelAlliedTargetsBatchEnd();
     status_set_update();
   } else {
     CUnit *p = CUnit::GetPlayerUnitList(nPlayer);

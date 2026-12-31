@@ -8,10 +8,36 @@
 #include "../h/SAI_Banker.h"     // GetRegion_xy
 #include "../h/sai_TownBuilder.h"  // GetAreaIndex
 #include "../h/CTarget.h"        // veclen
-#include "../h/sai_PathFindLocal.h"  // sub_491C10, the tail both entries jump to
+#include "../h/sai_PathFindLocal.h"  // LocalPathAdvance, the tail both entries jump to
 #include "../h/sai_PathCreate.h"    // ep_glob_t, ep_region_t
 #include "../gen/globals117.h"
 #include "../port/replays/port_snap.h"  // Hyperion: the trainer's snapshots hold it
+#include "../port/gameplay/port_pathbatch.h"  // Hyperion: a request's region searches kept
+#include "../port/gameplay/port_formations.h"  // Hyperion: FormationsAreaChain
+#include "../port/gameplay/port_pathing.h"  // Hyperion: PathingLanes, a straight walk's regions
+#include <string.h>
+#include "../h/cells.h"  // Hyperion: a cell's thread searches in a workspace of its own
+#include <vector>
+
+// Hyperion: with lanes (port_pathing.h), a unit's way where a straight walk to its goal is
+// clear: the regions the walk crosses, in place of a search's, which would leave the line at
+// the first region the two part at. For a unit's own walk only: the computers' searches of
+// the map (choke.cpp, sai_TownBuilder.cpp) ask sub_491300 for the regions' own ways.
+static BOOL LaneChain(path_search_t *pSearch)
+{
+  short aLane[50];
+  int nLane = 0;
+  if (!PathingLanes() ||
+      !PathingLaneClear(pSearch->ptStart.x, pSearch->ptStart.y, pSearch->ptGoal.x, pSearch->ptGoal.y, aLane, &nLane) ||
+      nLane < 2 || static_cast<WORD>(aLane[0]) != pSearch->nStartRegion)
+    return FALSE;
+  const int nKept = nLane < 50 ? nLane : 50;
+  memcpy(pSearch->nRegions, aLane, nKept * sizeof(short));
+  pSearch->nRegionCount = static_cast<short>(nKept);
+  pSearch->bChainLen = static_cast<BYTE>(nLane < 255 ? nLane : 255);
+  pSearch->nCursor = -1;
+  return TRUE;
+}
 
 // Open an area search: resolve the two regions and seat the unit's collision
 // box, then either take the one-region shortcut or run the search. The tail is
@@ -51,9 +77,11 @@ L_4:;
     pSearch->bChainLen = 1;
     bOk = TRUE;
   }
+  else if (LaneChain(pSearch))  // Hyperion
+    bOk = TRUE;
   else
     bOk = sub_491300(pSearch);
-  return bOk ? sub_491C10(pSearch) : 0;
+  return bOk ? LocalPathAdvance(pSearch) : 0;
 }
 
 // Sift the element at `i` up until its parent outranks it. 1.17 has no body
@@ -107,6 +135,27 @@ static __forceinline areauser_t *&region_user(ep_region_t *pRgn)
   return *reinterpret_cast<areauser_t **>(&pRgn->nMark);
 }
 
+// Hyperion: a thread walking a cell (cells.h) searches with nodes and a queue of its own, and
+// keeps each region's node in a table of its own, where the game's search keeps it in the
+// region. The map is only read, so the threads' searches answer as the game's would.
+namespace {
+struct AreaOwn {
+  areauser_t aNodes[EP_AREA_NODES_MAX + 1];
+  areaqueue_t queue;
+  std::vector<areauser_t *> marks;
+};
+
+AreaOwn *AreaOwnHere()
+{
+  static thread_local AreaOwn *t_pOwn;
+  if (t_pOwn == NULL) {
+    t_pOwn = new AreaOwn();
+    t_pOwn->marks.assign(EP_REGION_RECS, NULL);
+  }
+  return t_pOwn;
+}
+}  // namespace
+
 // Run the area-level A* between the two regions, fall back to the node that
 // got closest when the heap or the node pool fills, and rerun once forward
 // from the region a backward search stopped on. The rerun is a goto to a label
@@ -118,18 +167,42 @@ BOOL sub_491300(path_search_t *pSearch)
   // after them; one search runs at a time.
   static areauser_t s_aNodes[EP_AREA_NODES_MAX + 1];
   PORT_SNAP_KEEP(s_aNodes);  // Hyperion: the trainer's snapshots hold it
-  areauser_t *const aNodes = s_aNodes;
+  // Hyperion: a cell's thread's own workspace (above)
+  AreaOwn *const pOwn = CellsWalking() ? AreaOwnHere() : NULL;
+  areauser_t *const aNodes = pOwn != NULL ? pOwn->aNodes : s_aNodes;
+  areaqueue_t &queue = pOwn != NULL ? pOwn->queue : sgAreaFinderWorkspace_g;
+  ep_region_t *const aRegions = static_cast<ep_glob_t *>(epGlob)->aRegions;
+#define AREA_USER(pRgn) (pOwn != NULL ? pOwn->marks[(pRgn) - aRegions] : region_user(pRgn))
   const int nNodesMax = g_epAreaNodes;
   const int nQueueMax = g_epAreaQueue;
 
   if (pSearch->nStartRegion == pSearch->nGoalRegion)
     return FALSE;
 
+  // Hyperion: a request's search as it was taken, or the unit's own search made before with
+  // the same points and regions (port_pathbatch.h)
+  const PathAreaKept *pKept = PathBatchAreaKept(pSearch);
+  // or a formed unit's group's route (port_formations.h), which the unit's own memory does
+  // not keep, since a search would answer otherwise
+  if (pKept == NULL && FormationsAreaChain(pSearch)) {
+    PathBatchAreaKeep(pSearch, TRUE, NULL);
+    return TRUE;
+  }
+  if (pKept == NULL)
+    pKept = PathAreaLast(pSearch);
+  if (pKept != NULL && !PathBatchAreaCheck()) {
+    const int bOk = PathBatchAreaUse(pKept, pSearch);
+    PathBatchAreaKeep(pSearch, bOk, NULL);  // a request being taken keeps it as its own
+    PathAreaLastKeep(pSearch, bOk);
+    return bOk;
+  }
+
   WORD nStart = pSearch->nStartRegion;
   pSearch->b01C = 0;
   WORD nGoal = pSearch->nGoalRegion;
   int bRetry = 0;
-  ++g_pathStats.nArea;  // Hyperion
+  if (pOwn == NULL)
+    ++g_pathStats.nArea;  // Hyperion
 
   {
   restart:
@@ -161,31 +234,31 @@ BOOL sub_491300(path_search_t *pSearch)
       nTo = nStart;
     }
 
-    sgAreaFinderWorkspace_g.m_pSentinel = &aNodes[nNodesMax];
+    queue.m_pSentinel = &aNodes[nNodesMax];
     areauser_t *pFree = &aNodes[1];
     aNodes[0].nAreaId = nFrom;
     ep_region_t *pRgn0 = &static_cast<ep_glob_t *>(epGlob)->aRegions[nFrom];
-    sgAreaFinderWorkspace_g.m_count = 0;
+    queue.m_count = 0;
     aNodes[0].pArea = pRgn0;
     aNodes[nNodesMax].nKey = -1;
     aNodes[0].pPrev = NULL;
     aNodes[0].nToGoal = 0x400000;
     aNodes[0].nCost = 0;
     aNodes[0].nKey = 0x400000;
-    region_user(pRgn0) = &aNodes[0];
+    AREA_USER(pRgn0) = &aNodes[0];
     aNodes[0].bClosed = 0;
-    ++sgAreaFinderWorkspace_g.m_count;
-    sgAreaFinderWorkspace_g.m_elems[sgAreaFinderWorkspace_g.m_count] = &aNodes[0];
-    sgAreaFinderWorkspace_g.heapifyUp(sgAreaFinderWorkspace_g.m_count);
+    ++queue.m_count;
+    queue.m_elems[queue.m_count] = &aNodes[0];
+    queue.heapifyUp(queue.m_count);
 
     areauser_t *pFound = NULL;
-    while (sgAreaFinderWorkspace_g.m_count != 0)
+    while (queue.m_count != 0)
     {
-      areauser_t *pCur = sgAreaFinderWorkspace_g.m_elems[1];
-      sgAreaFinderWorkspace_g.m_elems[1] =
-          sgAreaFinderWorkspace_g.m_elems[sgAreaFinderWorkspace_g.m_count];
-      --sgAreaFinderWorkspace_g.m_count;
-      sgAreaFinderWorkspace_g.heapifyDown(1);
+      areauser_t *pCur = queue.m_elems[1];
+      queue.m_elems[1] =
+          queue.m_elems[queue.m_count];
+      --queue.m_count;
+      queue.heapifyDown(1);
 
       if (pCur->nAreaId == nTo)
       {
@@ -222,14 +295,14 @@ BOOL sub_491300(path_search_t *pSearch)
       {
         short nNext = *pPaths;
         ep_region_t *pNextRgn = &static_cast<ep_glob_t *>(epGlob)->aRegions[(WORD)nNext];
-        areauser_t *pNode = region_user(pNextRgn);
+        areauser_t *pNode = AREA_USER(pNextRgn);
         if (pNode == NULL)
         {
           areauser_t *pNew = pFree++;
           pNew->nAreaId = nNext;
           pNew->pPrev = pCur;
           pNew->pArea = pNextRgn;
-          region_user(pNextRgn) = pNew;
+          AREA_USER(pNextRgn) = pNew;
 
           int nX;
           int nY;
@@ -250,13 +323,15 @@ BOOL sub_491300(path_search_t *pSearch)
           }
 
           int nStep = veclen(nCurX, nX, nCurY, nY);
+          // Hyperion: doubled, as classic's * 512 / 256, which overflows once a step passes
+          // 4,194,303, as on a map larger than classic's
           if (pNextRgn->wArea != wStartArea)
-            nStep = nStep * 512 / 256;
+            nStep *= 2;
           pNew->nToGoal = veclen(nX, nTargetX, nY, nTargetY);
           pNew->nCost = pCur->nCost + nStep;
-          sgAreaFinderWorkspace_g.heapInsert(pNew, pNew->nToGoal + pNew->nCost);
+          queue.heapInsert(pNew, pNew->nToGoal + pNew->nCost);
 
-          if (sgAreaFinderWorkspace_g.m_count == nQueueMax || pFree == &aNodes[nNodesMax])
+          if (queue.m_count == nQueueMax || pFree == &aNodes[nNodesMax])
             break;
         }
         else if (pCur->pPrev != pNode)
@@ -281,7 +356,7 @@ BOOL sub_491300(path_search_t *pSearch)
 
           int nStep = veclen(nX, nCurX, nY, nCurY);
           if (static_cast<ep_region_t *>(pNode->pArea)->wArea != wStartArea)
-            nStep = nStep * 512 / 256;
+            nStep *= 2;  // Hyperion: as above
           if (pCur->nCost + nStep < pNode->nCost)
           {
             pNode->pPrev = pCur;
@@ -289,32 +364,33 @@ BOOL sub_491300(path_search_t *pSearch)
             int nKey = pNode->nToGoal + pNode->nCost;
             if (pNode->bClosed == 0)
             {
-              sgAreaFinderWorkspace_g.heapUpdate(pNode, nKey);
+              queue.heapUpdate(pNode, nKey);
             }
             else
             {
-              sgAreaFinderWorkspace_g.heapInsert(pNode, nKey);
+              queue.heapInsert(pNode, nKey);
             }
 
-            if (sgAreaFinderWorkspace_g.m_count == nQueueMax)
+            if (queue.m_count == nQueueMax)
               break;
           }
         }
       }
 
-      if (pSearch->nQueuePeak < sgAreaFinderWorkspace_g.m_count)
-        pSearch->nQueuePeak = (short)sgAreaFinderWorkspace_g.m_count;
+      if (pSearch->nQueuePeak < queue.m_count)
+        pSearch->nQueuePeak = (short)queue.m_count;
 
-      if (sgAreaFinderWorkspace_g.m_count == nQueueMax || pFree == &aNodes[nNodesMax])
+      if (queue.m_count == nQueueMax || pFree == &aNodes[nNodesMax])
       {
-        ++g_pathStats.nAreaCapped;  // Hyperion
-        if (sgAreaFinderWorkspace_g.m_count != 0)
+        if (pOwn == NULL)
+          ++g_pathStats.nAreaCapped;  // Hyperion
+        if (queue.m_count != 0)
         {
-          pFound = sgAreaFinderWorkspace_g.m_elems[1];
-          sgAreaFinderWorkspace_g.m_elems[1] =
-              sgAreaFinderWorkspace_g.m_elems[sgAreaFinderWorkspace_g.m_count];
-          --sgAreaFinderWorkspace_g.m_count;
-          sgAreaFinderWorkspace_g.heapifyDown(1);
+          pFound = queue.m_elems[1];
+          queue.m_elems[1] =
+              queue.m_elems[queue.m_count];
+          --queue.m_count;
+          queue.heapifyDown(1);
         }
         break;
       }
@@ -322,7 +398,8 @@ BOOL sub_491300(path_search_t *pSearch)
 
     if (pFound == NULL)
     {
-      ++g_pathStats.nAreaShort;  // Hyperion
+      if (pOwn == NULL)
+        ++g_pathStats.nAreaShort;  // Hyperion
       pSearch->b01C = 1;
       pFound = &aNodes[0];
       aNodes[0].nToGoal = area_len(static_cast<ep_region_t *>(aNodes[0].pArea)->nX, nTargetX,
@@ -341,7 +418,7 @@ BOOL sub_491300(path_search_t *pSearch)
     if (!bForward && pFound->nAreaId != nTo)
     {
       for (areauser_t *p = &aNodes[0]; p < pFree; ++p)
-        region_user(static_cast<ep_region_t *>(p->pArea)) = NULL;
+        AREA_USER(static_cast<ep_region_t *>(p->pArea)) = NULL;
       nGoal = pFound->nAreaId;
       bRetry = 1;
       goto restart;
@@ -382,10 +459,13 @@ BOOL sub_491300(path_search_t *pSearch)
     pSearch->nRegionCount = (short)(n <= 50 ? n : 50);
     pSearch->nCursor = -1;
     for (areauser_t *p = &aNodes[0]; p < pFree; ++p)
-      region_user(static_cast<ep_region_t *>(p->pArea)) = NULL;
+      AREA_USER(static_cast<ep_region_t *>(p->pArea)) = NULL;
+    PathBatchAreaKeep(pSearch, n > 0, pKept);  // Hyperion
+    PathAreaLastKeep(pSearch, n > 0);
     return n > 0;
   }
 }
+#undef AREA_USER
 #endif  // OC_PAYLOAD
 
 // Re-key one element already in the heap and move it back into place. The
@@ -436,7 +516,7 @@ void PriorityQueue<areauser_t,125>::heapifyDown(int i)
 
 // Open an area search that already knows both endpoints differ: resolve the two
 // regions, seat the current point and the unit's collision box, then hand over
-// to sub_491C10.
+// to LocalPathAdvance.
 BOOL sub_4919B0(path_search_t *pSearch)
 {
   if (pSearch->ptStart.x == pSearch->ptGoal.x && pSearch->ptStart.y == pSearch->ptGoal.y)
@@ -461,5 +541,5 @@ BOOL sub_4919B0(path_search_t *pSearch)
   pSearch->nQueuePeak = 0;
   pSearch->n16A = 0;
 
-  return sub_491C10(pSearch);
+  return LocalPathAdvance(pSearch);
 }

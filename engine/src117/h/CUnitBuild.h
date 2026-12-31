@@ -21,6 +21,7 @@ class CUnit;
 // type ({left@+0, up@+2, right@+4, down@+6}) against the map pixel size at 0x543230.
 #include "pos.h"  // Hyperion: mpoint_t, a point of map positions
 void ClipToMap(mpoint_t *pPos, WORD wType);
+bool UnitDamageOverlays(const CUnit *pUnit);  // Hyperion: whether SetLife changes its damage overlays
 #if defined(_WIN64) || defined(__LP64__)
 // Hyperion: 1.17's point, for the callers that still take it.
 inline void ClipToMap(point16_t *pPos, WORD wType) {

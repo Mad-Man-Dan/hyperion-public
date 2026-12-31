@@ -9,7 +9,8 @@
 
 struct PortCanvasMap {
   std::string tileset;               // "badlands", "jungle", ... or "0" to "7"
-  int nWidth = 64, nHeight = 64;     // in tiles: 64, 96, 128, 192 or 256 each
+  int nWidth = 64, nHeight = 64;     // in tiles: 64, 96, 128, 192, 256 or 512 each
+  int nStartX = -1, nStartY = -1;    // the player's start in tiles; by the middle when -1
   std::vector<unsigned short> tiles; // MTXM's values a row at a time (group * 16 + variation);
                                      // empty for the canvas's plain ground
   struct Rect {

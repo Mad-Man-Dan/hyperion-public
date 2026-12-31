@@ -23,6 +23,7 @@
 #include "../platform/port_paths.h"
 #include "../data/port_chatfilter.h"  // PortChatClean
 #include "port_front_lan.h"
+#include "../front/port_frontdevice.h"
 #include "../front/port_frontscreens.h"
 #include "../platform/port_json.h"
 #include "../platform/port_util.h"  // PortSpeedFrameMs
@@ -90,6 +91,10 @@ int g_nPwPort;
 std::string g_password;
 std::string g_refusal, g_refusalFix;
 std::vector<LanRoomFound> g_rooms;
+// and its screen's on a device: the tab, the room picked by its address, and what is up over it
+int g_nMpTab;
+std::string g_roomPick;
+bool g_bAddrAsk, g_bWays;
 
 // the lobby's chat line
 std::string g_chat;
@@ -661,7 +666,8 @@ void ToastsDraw(void)
     g_toasts.pop_front();
   if (g_toasts.empty())
     return;
-  // at the bottom right, above the task bar, clear of the panel's header buttons
+  // at the bottom right, above the task bar, clear of the panel's header buttons; larger on a device
+  const float fWas = UiZoom(LanFull() ? UiZoomNow() * 1.45f : UiZoomNow());
   Decl col = Floating("lntoasts", 0, -Sc(30), -Sc(96), 96, CLAY_ATTACH_POINT_RIGHT_BOTTOM, CLAY_ATTACH_POINT_RIGHT_BOTTOM);
   col.d.floating.attachTo = CLAY_ATTACH_TO_ROOT;
   col.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
@@ -683,6 +689,7 @@ void ToastsDraw(void)
     Close();
   }
   Close();
+  UiZoom(fWas);
 }
 
 bool ServerRunning(void)
@@ -927,6 +934,8 @@ void HostSync(void)
                             PortJsonQuote(kSpeedIds[r.nSpeed >= 0 && r.nSpeed <= 6 ? r.nSpeed : 6]) +
                             ",\"speedN\":" + std::to_string(r.nSpeed) + ",\"name\":" + PortJsonQuote(r.title) +
                             ",\"rules\":" + PortJsonQuote(r.bHyperion ? "hyperion" : "classic") +
+                            ",\"movement\":" + std::to_string(r.nMovement) +
+                            ",\"expansion\":" + (r.bExpansion ? "true" : "false") +
                             ",\"mutators\":" + MutatorsJson(r.mut) +
                             // the game mode the match is played in, every seat's alike (port_mode.h)
                             ",\"mode\":" + PortJsonQuote(r.mode) +
@@ -1008,6 +1017,8 @@ void GuestSync(void)
   r.nSpeed = static_cast<int>((*m)["speedN"].Num(6));
   r.type = (r.nKey & 0xFF) == 3 ? "Free For All" : "Melee";
   r.bHyperion = (*m)["rules"].Str() == "hyperion";
+  r.nMovement = static_cast<int>((*m)["movement"].Num(0)) & 3;
+  r.bExpansion = (*m)["expansion"].kind != PortJson::BOOL || (*m)["expansion"].b;
   r.mut = MutatorsFromJson((*m)["mutators"]);
   r.mode = (*m)["mode"].Str();
   r.modeSettings = (*m)["modeSettings"].Str();
@@ -1370,6 +1381,8 @@ void JoinAddress(void)
     }
 }
 
+void HostRoom(void);
+
 void MpCard(int i, const char *pszName, const char *pszLine, const char *pszSmall, const char *pszKey, bool bHost, float w)
 {
   Decl c = Box("lnmpcard", i);
@@ -1382,10 +1395,15 @@ void MpCard(int i, const char *pszName, const char *pszLine, const char *pszSmal
   c.d.backgroundColor = Col(bHot ? kLbItemHi : kLbItem);
   c.d.border = Border(kLbItemRim, Fs(2), Fs(2), Fs(2), Fs(2));
   Radius(c, 4);
-  if (Clicked(c.d.id)) {
+  bool bPressed = false;
+  const bool bClicked = Clicked(c.d.id);
+  const int nWears = bHost ? PadWears(PadOn(c, PAD_WEST), false, true, &bPressed) : -1;
+  PadSee(c.d.id, PortText("Press"));
+  if (bHost)
+    PadStart(c.d.id);
+  if (bClicked || bPressed) {
     if (bHost) {
-      ServerStart();
-      ToConsole();
+      HostRoom();
     } else {
       for (const LanRoomFound &r : g_rooms)
         if (r.bOk) {
@@ -1403,7 +1421,10 @@ void MpCard(int i, const char *pszName, const char *pszLine, const char *pszSmal
   Open(nm);
   Text(pszName, UI_FACE_BOLD, Fs(26), 0.0f, kLbInkInfo);
   Close();
-  KeyChip(pszKey);
+  if (nWears >= 0)
+    PadIcon(nWears, 30);
+  else if (!PadShown())
+    KeyChip(pszKey);
   Close();
   Fine(pszLine, kInkPlayer, 16);
   if (bHost) {
@@ -1515,11 +1536,23 @@ void RoomsBox(float x, float y, float w, float h)
   Decl aj = Box("lnaddrjoin");
   aj.d.layout.sizing.width = Fixed(Sc(120));
   aj.d.layout.sizing.height = Fixed(Sc(36));
-  if (ScMini(aj, PortText("Join"), 0))
+  if (ScMini(PadOn(aj, PAD_NORTH), PortText("Join"), 0))
     JoinAddress();
   Close();
   Close();
   Close();  // the box
+}
+
+// This copy's version, game and mod.
+std::string CopySays(void)
+{
+  const std::string mod = PortModActive() >= 0 && PortModActive() < static_cast<int>(PortMods().size()) &&
+                                  !PortMods()[PortModActive()].bBuiltIn
+                              ? PortTextF("the mod {0}", {PortMods()[PortModActive()].name})
+                              : std::string(PortText("no mod"));
+  // {0} the version, {1} the game, {2} the mod
+  return PortTextF("{0}, {1}, {2}", {VersionName(HYPERION_VERSION_TEXT),
+                                     IsBroodwar() ? PortText("StarCraft and Brood War") : "StarCraft", mod});
 }
 
 void HowBox(float x, float y, float w, float h)
@@ -1553,14 +1586,7 @@ void HowBox(float x, float y, float w, float h)
   Fine(PortText("Both kinds play in one match: every seat sends its commands through the host, and every seat computes the "
                 "same game from them."));
   Text(PortText("THIS COPY"), UI_FACE_WIDE, Fs(14), 0.04f, kScInkLabel);
-  const std::string mod = PortModActive() >= 0 && PortModActive() < static_cast<int>(PortMods().size()) &&
-                                  !PortMods()[PortModActive()].bBuiltIn
-                              ? PortTextF("the mod {0}", {PortMods()[PortModActive()].name})
-                              : std::string(PortText("no mod"));
-  // {0} the version, {1} the game, {2} the mod
-  Text(Keep(PortTextF("{0}, {1}, {2}", {VersionName(HYPERION_VERSION_TEXT),
-                                        IsBroodwar() ? PortText("StarCraft and Brood War") : "StarCraft", mod})),
-       UI_FACE_TEXT, Fs(15), 0.0f, kLbInkInfo);
+  Text(Keep(CopySays()), UI_FACE_TEXT, Fs(15), 0.0f, kLbInkInfo);
   // {0} the game data's fingerprint
   Fine(Keep(PortTextF("A room plays only with copies that match it: the same version, the same game data ({0}), "
                       "the same mod.",
@@ -1574,6 +1600,7 @@ void PasswordDialog(void)
 {
   if (g_pwFor.empty())
     return;
+  const ZoomIn zoom(640);
   const bool bOut = DialogOpen("lnpw", 640, 290, 260, 80);
   // {0} the room being joined
   Text(Keep(Upper(PortTextF("Join {0}", {g_pwFor}).c_str())), UI_FACE_WIDE, Fs(18), 0.03f, kScInkTipHead);
@@ -1593,7 +1620,7 @@ void PasswordDialog(void)
   Decl c = Box("lnpwcancel");
   c.d.layout.sizing.width = Fixed(Sc(220));
   c.d.layout.sizing.height = Fixed(Sc(48));
-  const bool bCancel = ScButton(c, PortText("Cancel"), 0, false);
+  const bool bCancel = ScButton(PadOn(c, PAD_EAST), PortText("Cancel"), 0, false);
   Close();
   Close();
   if (bJoin) {
@@ -1611,10 +1638,10 @@ void PasswordDialog(void)
   }
 }
 
-void MultiplayerScreen(float fW, float fH)
+// The rooms there are, and the one being joined: let in, refused, or nothing.
+void RoomsPump(void)
 {
   g_rooms = LanClientRooms();
-  // joining: let in, refused, or nothing
   if (!g_joining.empty()) {
     std::string fix;
     const std::string &why = LanClientRefused(&fix);
@@ -1635,11 +1662,230 @@ void MultiplayerScreen(float fW, float fH)
       LanClientLeave();
     }
   }
+}
+
+// What joining a room has come to, "" with none asked.
+std::string JoiningSays(void)
+{
+  return !g_joining.empty()   ? PortTextF("Joining {0}\xe2\x80\xa6", {g_joining})
+         : !g_refusal.empty() ? PortTextF("Couldn\xe2\x80\x99t join: {0} {1}", {g_refusal, g_refusalFix})
+                              : std::string();
+}
+
+void HostRoom(void)
+{
+#if defined(__ANDROID__)
+  // an app cannot start the room's process
+  Toast(PortText("This device cannot host a room yet"), PortText("Host one on a PC, and join it from here."));
+#else
+  ServerStart();
+  ToConsole();
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// Multiplayer on a device (port_frontdevice.h).
+
+int RoomAt(void)
+{
+  for (size_t i = 0; i < g_rooms.size(); ++i)
+    if (g_rooms[i].addr + ":" + std::to_string(g_rooms[i].nPort) == g_roomPick)
+      return static_cast<int>(i);
+  return g_rooms.empty() ? -1 : 0;
+}
+
+void RoomPick(int i) { g_roomPick = g_rooms[i].addr + ":" + std::to_string(g_rooms[i].nPort); }
+
+std::string DevicesIn(const LanRoomFound &r)
+{
+  const int n = static_cast<int>(r.info["people"].Num());
+  return PortTextNF("{0} device", "{0} devices", n, {std::to_string(n)});
+}
+
+FullRow RoomRow(int i)
+{
+  const LanRoomFound &r = g_rooms[i];
+  FullRow row;
+  row.name = r.info["name"].Str(PortText("A room"));
+  row.under = PortTextF("Hosted on {0}", {r.info["machine"].Str()}) + kDot + r.info["game"].Str("Brood War");
+  row.right = r.mark;
+  row.rightInk = r.bOk ? kGood : kBad;
+  // {0} how many devices are in the room
+  row.rightUnder = r.info["password"].b ? PortTextF("{0}, a password", {DevicesIn(r)}) : DevicesIn(r);
+  if (r.bOk)
+    row.pszSay = PortText("Join");
+  return row;
+}
+
+// The two ways to play, and what a room asks of this copy.
+void WaysText(void)
+{
+  FullHead(PortText("Installed, from the host"));
+  FullPara(PortText("Windows and Linux PCs, x64 or ARM, and this device. Each plays the game itself at its own "
+                    "resolution, and sends its commands to the host."));
+  FullHead(PortText("In a browser, streamed"));
+  FullPara(PortText("Phones, tablets, Macs, Chromebooks, a television: anything with a browser. The host runs that "
+                    "player\xe2\x80\x99s game and sends it as video. Not available yet."));
+  FullPara(PortText("Both kinds play in one match: every seat sends its commands through the host, and every seat computes the "
+                    "same game from them."));
+  FullHead(PortText("This copy"));
+  FullPara(CopySays(), kLbInkInfo);
+  // {0} the game data's fingerprint
+  FullPara(PortTextF("A room plays only with copies that match it: the same version, the same game data ({0}), "
+                     "the same mod.",
+                     {LanFingerprint()}));
+  FullPara(PortText("Rooms are for this network only, and everyone playing needs their own copy of StarCraft."));
+}
+
+void RoomSide(const LanRoomFound &r, float x, float y, float w, float h)
+{
+  static float s_fScroll;
+  FullSideBody("lnfullside", x, y, w, h, s_fScroll);
+  FullText(r.info["name"].Str(PortText("A room")), UI_FACE_BOLD, 39, w - 48, kScInkHi);
+  FullText(PortTextF("Hosted on {0}", {r.info["machine"].Str()}), UI_FACE_TEXT, 27, w - 48, kScInkLabel);
+  FullState(r.mark,
+            !r.bOk                 ? r.why + " " + r.fix
+            : r.info["password"].b ? std::string(PortText("The room asks for a password."))
+                                   : std::string(PortText("This copy matches the room\xe2\x80\x99s.")),
+            r.bOk ? kGood : kBad);
+  // {0} an address, {1} its port
+  FullFact(PortText("Address"), PortTextF("{0}, port {1}", {r.addr, std::to_string(r.nPort)}));
+  FullFact(PortText("Version"), VersionName(r.info["version"].Str()));
+  FullFact(PortText("Game"), r.info["game"].Str("Brood War"));
+  FullFact(PortText("In the room"), DevicesIn(r));
+  const int nLive = static_cast<int>(r.info["matches"].Num());
+  FullFact(PortText("Matches"), nLive > 0 ? PortTextNF("{0} running, which you can watch", "{0} running, which you can watch", nLive,
+                                                       {std::to_string(nLive)})
+                                          : std::string(PortText("None running")));
+  FullSideEnd("lnfullside", &s_fScroll);
+  FullPara(PortText("The host seats you in a match, and its lobby opens then."));
+  Close();
+}
+
+void MultiplayerFull(void)
+{
+  const float W = FullWidth(), H = FullPanelHeight(), fList = 1118, fX = 14 + fList + 22, fTop = 98;
+  const char *const apTabs[] = {PortText("This Network"), PortText("Online")};
+  const int nTab = FullPageTabs("lnfulltab", 14, 14, apTabs, 2, g_nMpTab);
+  if (nTab >= 0)
+    g_nMpTab = nTab;
+  const int nAt = g_nMpTab == 0 ? RoomAt() : -1;
+  bool bTwice = false;
+  if (g_nMpTab != 0) {
+    PadStart(Id("lnfulltab", g_nMpTab));
+    FullNotYet(100, H - 100, PortText("Online play comes later, on the same connection the network uses."));
+  } else {
+    int nOk = 0;
+    for (const LanRoomFound &r : g_rooms)
+      nOk += r.bOk;
+    const int nRooms = static_cast<int>(g_rooms.size());
+    // {0} how many rooms there are, {1} how many of them this copy can join
+    const std::string says = !JoiningSays().empty() ? JoiningSays()
+                             : nRooms == 0 ? std::string()
+                                           : PortTextNF("{0} room, {1} this copy can join", "{0} rooms, {1} this copy can join", nRooms,
+                                                        {std::to_string(nRooms), std::to_string(nOk)});
+    Decl say = At(NULL, 14 + fList - 660, 14, 654, 74);
+    say.d.layout.childAlignment.x = CLAY_ALIGN_X_RIGHT;
+    say.d.layout.childAlignment.y = CLAY_ALIGN_Y_CENTER;
+    Open(say);
+    FullText(says, UI_FACE_TEXT, 27, 654, !g_refusal.empty() && g_joining.empty() ? kLbWarn : kScInkLabel);
+    Close();
+    static FullListAt s_at;
+    const float fTools = H - 86;
+    const int n = FullList("lnfullrooms", "lnfullroom", 14, fTop, fList, fTools - 10 - fTop, 107, nRooms, nAt, &s_at, &bTwice, RoomRow);
+    if (n >= 0)
+      RoomPick(n);
+    if (nRooms == 0) {
+      Decl none = At(NULL, 40, fTop + 26, fList - 60, 0);
+      Open(none);
+      Text(PortText("No room answers on this network yet. A room appears here a moment after its host starts it."),
+           UI_FACE_TEXT, Fs(29), 0.0f, kScInkLabel, -1, 1.3f);
+      Close();
+    }
+    const float fBtn = (fList - 20) / 3;
+    if (FullMini("lnfulladdr", 14, fTools, fBtn, 74, PortText("Join by Address"), 0))
+      g_bAddrAsk = g_bAddrFocus = true;
+    if (FullMini("lnfullways", 14 + fBtn + 10, fTools, fBtn, 74, PortText("Two Ways to Play"), 0))
+      g_bWays = true;
+    if (FullMini("lnfullold", 14 + 2 * (fBtn + 10), fTools, fBtn, 74, PortText("The Original\xe2\x80\x99s Screens"), 0)) {
+      g_nResult = FRONT_LAN_ORIGINAL;
+      g_bCameBack = true;  // the original's screens left, Multiplayer again
+    }
+    const int nNow = RoomAt();
+    if (nNow >= 0)
+      RoomSide(g_rooms[nNow], fX, 14, W - 14 - fX, H - 26);
+  }
+  const int nNow = g_nMpTab == 0 ? RoomAt() : -1;
+  const bool bCan = nNow >= 0 && g_rooms[nNow].bOk;
+  float fFoot = 14;
+  if (FullFootButton("lnfulljoin", &fFoot, 388, PortText("Join"), 'J', PAD_WEST, true, bCan) || (bTwice && bCan))
+    JoinAsked(g_rooms[nNow]);
+  if (FullFootButton("lnfullhost", &fFoot, 400, PortText("Host a Room"), 'H', PAD_NORTH))
+    HostRoom();
+  if (FullFootButton("lnfullback", &fFoot, 226, PortText("Back"), 'B', PAD_EAST))
+    g_nResult = FRONT_LAN_HOME;
+}
+
+void AddressJoin(void)
+{
+  JoinAddress();
+  // an address that is none leaves the box open
+  if (!g_pwFor.empty() || !g_joining.empty())
+    g_bAddrAsk = g_bAddrFocus = false;
+}
+
+// What is up over it: the address typed in, or the two ways to play.
+void MultiplayerOver(void)
+{
+  if (g_bAddrAsk) {
+    const ZoomIn zoom(640);
+    const bool bOut = DialogOpen("lnaddrdlg", 640, 290, 260, 80);
+    Text(Keep(Upper(PortText("Join by Address"))), UI_FACE_WIDE, Fs(18), 0.03f, kScInkTipHead);
+    Fine(PortText("An address on this network is four numbers, like 192.168.1.20."), kLbInkInfo, 16);
+    Decl e = Box("lnaddr");
+    e.d.layout.sizing.width = Grow();
+    e.d.layout.sizing.height = Fixed(Sc(40));
+    ScEdit(e, &g_addr, 40, "192.168.1.20", true);
+    Decl row;
+    row.d.layout.childGap = Gap(Fs(10));
+    Open(row);
+    Decl j = Box("lnaddrjoin");
+    j.d.layout.sizing.width = Fixed(Sc(220));
+    j.d.layout.sizing.height = Fixed(Sc(48));
+    const bool bJoin = ScButton(j, PortText("Join"), 0, true);
+    Decl c = Box("lnaddrno");
+    c.d.layout.sizing.width = Fixed(Sc(220));
+    c.d.layout.sizing.height = Fixed(Sc(48));
+    const bool bCancel = ScButton(PadOn(c, PAD_EAST), PortText("Cancel"), 0, false);
+    Close();
+    Close();
+    if (bJoin)
+      AddressJoin();
+    else if (bCancel || bOut)
+      g_bAddrAsk = g_bAddrFocus = false;
+  } else if (g_bWays) {
+    const FullUnits units;
+    const float w = 1240, h = 880;
+    const bool bOut = DialogOpen("lnways", w, h, (FullHeight() - h) / 2, 80);
+    TextGlow(Keep(Upper(PortText("Two Ways to Play"))), UI_FACE_WIDE, Fs(34), 0.04f, kScInkHi);
+    WaysText();
+    Spacer();
+    Decl c = Box("lnwaysok");
+    c.d.layout.sizing.width = Fixed(Sc(292));
+    c.d.layout.sizing.height = Fixed(Sc(72));
+    const bool bClose = ScButton(PadOn(c, PAD_EAST), PortText("Close"), 'C', false);
+    Close();
+    if (bClose || bOut)
+      g_bWays = false;
+  }
+}
+
+void MultiplayerScreen(float fW, float fH)
+{
   const bool bHosting = ServerRunning();
+  const std::string says = JoiningSays();
   Head(fW, PortText("Multiplayer"),
-       !g_joining.empty()  ? PortTextF("Joining {0}\xe2\x80\xa6", {g_joining})
-       : !g_refusal.empty() ? PortTextF("Couldn\xe2\x80\x99t join: {0} {1}", {g_refusal, g_refusalFix})
-                            : std::string(PortText("Play with others on this network: host a room here, or join one")),
+       !says.empty() ? says : std::string(PortText("Play with others on this network: host a room here, or join one")),
        !g_refusal.empty() && g_joining.empty() ? kLbWarn : kLbInkInfo);
   Decl tabs = Floating("lntabs", 0, -Sc(34), Sc(32), 22, CLAY_ATTACH_POINT_RIGHT_TOP, CLAY_ATTACH_POINT_RIGHT_TOP);
   tabs.d.layout.childGap = Gap(Fs(8));
@@ -1712,6 +1958,18 @@ bool MultiplayerKeys(void)
     }
     return true;
   }
+  if (g_bWays) {
+    if (Key(VK_ESCAPE) || Key(VK_RETURN) || Key('C'))
+      g_bWays = false;
+    return true;
+  }
+  if (g_bAddrAsk) {
+    if (Key(VK_RETURN))
+      AddressJoin();
+    else if (Key(VK_ESCAPE))
+      g_bAddrAsk = g_bAddrFocus = false;
+    return true;
+  }
   if (g_bAddrFocus) {
     if (Key(VK_RETURN)) {
       g_bAddrFocus = false;
@@ -1721,9 +1979,14 @@ bool MultiplayerKeys(void)
     }
     return true;
   }
+  const int nAt = FullMenus() && g_nMpTab == 0 ? RoomAt() : -1;
   if (Key('H')) {
-    ServerStart();
-    ToConsole();
+    HostRoom();
+  } else if (nAt >= 0 && (Key(VK_UP) || Key(VK_DOWN))) {
+    RoomPick(SDL_clamp(nAt + (Key(VK_UP) ? -1 : 1), 0, static_cast<int>(g_rooms.size()) - 1));
+  } else if (FullMenus() && Key('J')) {
+    if (nAt >= 0)
+      JoinAsked(g_rooms[nAt]);
   } else if (Key('J')) {
     for (const LanRoomFound &r : g_rooms)
       if (r.bOk) {
@@ -1891,7 +2154,8 @@ void ToLobby(int nMatch)
 void LanOpen(void)
 {
   g_nResult = 0;
-  g_bAddrFocus = false;
+  g_bAddrFocus = g_bAddrAsk = g_bWays = false;
+  g_nMpTab = 0;
   g_refusal.clear();
   g_lbOpen.clear();
   // back in a room: its console or its room
@@ -1929,6 +2193,23 @@ int LanResult(void)
 const char *LanPanelId(void)
 {
   return g_nView == VIEW_LOBBY ? "skpanel" : "lnpanel";
+}
+
+bool LanFull(void) { return FullMenus() && g_nView == VIEW_MULTIPLAYER; }
+
+bool LanLow(void)
+{
+  if (!LanFull())
+    return false;
+  const LowPane pane(PortText("Two Ways to Play"));
+  Decl t = Floating(NULL, 0, Sc(22), Sc(82), 11, CLAY_ATTACH_POINT_LEFT_TOP, CLAY_ATTACH_POINT_LEFT_TOP);
+  t.d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+  t.d.layout.sizing.width = Fixed(Sc(LowWidth() - 44));
+  t.d.layout.childGap = Gap(Fs(9));
+  Open(t);
+  WaysText();
+  Close();
+  return true;
 }
 
 void LanScreen(void)
@@ -2003,6 +2284,21 @@ void LanScreen(void)
   }
   g_bLobbyOpened = false;
   MapPreviewFrame();
+  if (g_nView == VIEW_MULTIPLAYER)
+    RoomsPump();
+  if (LanFull()) {
+    {
+      const FullUnits units;
+      FullPanelOpen("lnpanel");
+      MultiplayerFull();
+      Close();
+    }
+    MultiplayerOver();
+    PasswordDialog();
+    DrawTip();
+    ToastsDraw();
+    return;
+  }
   const float fW = UiWidth() / Sc(1) - 116;
   const float fH = fminf(990.0f, UiHeight() / Sc(1) - 132 - 74);
   PanelOpen("lnpanel", fW, fH);
@@ -2017,6 +2313,20 @@ void LanScreen(void)
   DrawTip();
   ToastsDraw();
   PulldownCloseOutside();
+}
+
+// A controller's shoulder buttons in Multiplayer: the set-up's tabs in a match's lobby, nothing in
+// a room, which they are not to leave; false on the list of rooms, where they are the bar's.
+bool LanHasTabs(void)
+{
+  return g_nView == VIEW_LOBBY ? SkirmishHasTabs() : g_nView == VIEW_CONSOLE || g_nView == VIEW_ROOM;
+}
+
+bool LanTabStep(void)
+{
+  if (g_nView == VIEW_LOBBY)
+    return SkirmishTabStep();
+  return g_nView == VIEW_CONSOLE || g_nView == VIEW_ROOM;
 }
 
 bool LanKeys(void)

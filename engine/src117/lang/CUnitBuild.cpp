@@ -666,14 +666,14 @@ void CUnit::DispatchTrain() {
     return;
   switch (bUnionE2) {
   case 2: {
-    CUnit *pBuilt = reinterpret_cast<CUnit *>(dwUnionEC);
+    CUnit *pBuilt = reinterpret_cast<CUnit *>(dwUnionEC.v);
     if (pBuilt != NULL) {
       if (pBuilt->Build(pBuilt->GetBuildHpGain(), 1)) {
-        pBuilt = reinterpret_cast<CUnit *>(dwUnionEC);
+        pBuilt = reinterpret_cast<CUnit *>(dwUnionEC.v);
         if (!(pBuilt->dwFlags & 1))
           return;
         register_unit_for_ai(this, pBuilt);
-        pBuilt = reinterpret_cast<CUnit *>(dwUnionEC);
+        pBuilt = reinterpret_cast<CUnit *>(dwUnionEC.v);
         if (pBuilt->wType == 0x0E)
           pBuilt->Hide();
         else
@@ -798,7 +798,7 @@ CUnit *CUnit::GetConstructionTarget() {
 
   if (this->bBackgroundOrderId == 0x26 || this->bBackgroundOrderId == 0x3F ||
       this->IsConstructingAddon())
-    return reinterpret_cast<CUnit *>(this->dwUnionEC);
+    return reinterpret_cast<CUnit *>(this->dwUnionEC.v);
 
   return NULL;
 }
@@ -929,7 +929,7 @@ void CUnit::RemoveBuildQueue(int nQueueSlot) {
   if (wQueued == 0xE4)
     return;
   if (nQueueSlot == 0 && dwUnionEC != 0)
-    reinterpret_cast<CUnit *>(dwUnionEC)->CancelBuild();
+    reinterpret_cast<CUnit *>(dwUnionEC.v)->CancelBuild();
   else if (!(gulUnitTypeFlags[wQueued] & 1))
     bldg_add_resources(bPlayer, wQueued);
   for (int nLeft = 4 - nQueueSlot; nLeft != 0;) {
@@ -1039,6 +1039,12 @@ BOOL CUnit::sub_41BAB0(CUnit *pTarget) {
 // store is made before the compare and again on the clamped path, as a plain assignment and
 // `if (x > max) x = max;` on the field give. The visibility test is the sprite's visibility
 // byte ANDed with gdwLocalMask's low byte, as in src117/lang/usel.cpp.
+// Hyperion: whether SetLife changes the unit's damage overlays (CUnit::StepQuiet).
+bool UnitDamageOverlays(const CUnit *pUnit)
+{
+  return img_dmgOverlay[pUnit->pSprite->pMainImage->wImageID] != 0;
+}
+
 void CUnit::SetLife(int nLife) {
   this->lHitPoints = nLife;
   // Hyperion: the maximum at the owner's handicap
@@ -1141,7 +1147,7 @@ int CUnit::CountInBuildQueue(int nUnitType) {
     DWORD_PTR dwBusy = 0;
     order_id_t bOrder = bOrderId;
     if (bOrder == 0x1E || bOrder == 0x22 || bOrder == 0x21 || IsBuildingProtoss()) {
-      dwBusy = (DWORD_PTR)pOrderTarget;
+      dwBusy = (DWORD_PTR)pOrderTarget.v;
     } else {
       order_id_t bBg = bBackgroundOrderId;
       if (bBg == 0x26 || bBg == 0x3F || IsConstructingAddon())

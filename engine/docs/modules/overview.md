@@ -77,33 +77,35 @@ it):
 | Thread | Does | Doc |
 |---|---|---|
 | main | the window, the game, the UI, drawing and presenting | `loop.md`, `render.md` |
+| the tick thread | while the frames are long (`HYPERION_TICK_THREAD=1` always, `0` never), the game's frame (`gameloop_update_game`), handed over by the main thread, which waits for it and meanwhile pumps input and shows the last picture again (`port_tick.cpp`) | `loop.md` |
 | worker pool | the state check's domains, the fog reads ahead in large games; only reads, only between frames | `loop.md` |
 | audio | SDL's mixing callback (`MixCallback`, `port_dsound.cpp`) and Storm's streamed-audio thread (`DdaThread`, `port_stormfile.cpp`) | `data.md` |
 | HD loader | loads Remastered's HD art in the background (`port_hd.cpp`) | `render.md` |
 | mod art loader | makes a mod's art sheets HD art in the background (`port_modart.cpp`) | `render.md` |
-| the profiler | samples the main thread when `HYPERION_PROFILE=1` | `loop.md` |
+| the profiler | samples the main thread when `HYPERION_PROFILE=1`, and the tick thread while it has the game's frame | `loop.md` |
 | stream encoder | a streamed seat's video encoding (`port_lanstream.cpp`); the room and the LAN client poll their sockets on the main thread | `lan.md` |
 | the live channel | accepts the control connection (`port_control.cpp`); commands are acted on from the main thread (`PortControlPoll`) | `tools.md` |
 
 Code on any thread other than main must not write game state, and must read it only while
-the game stands still between frames.
+the game stands still between frames. The tick thread is the one exception: it runs the
+game's frame itself, while the main thread stays out of the game.
 
 ## Module docs
 
 | Doc | Covers | Main files |
 |---|---|---|
-| `loop.md` | the game loop, the clock and rest, frame pacing, the worker pool, the game's cores, the state hash, the per-frame measuring hooks, the large-game caches | `lang/gameloop.cpp`, `port_clock`, `port_workers`, `port_synchash`, `port_vision`, `port_perf`, `port_pools` |
-| `render.md` | from the game's screen to the display: SDL renderer and the GPU presenter (Vulkan by default), scenes, HD art, lights, effects, the console, the camera and view | `port_present`, `port_hwcursor`, `port_gpu*`, `port_draw`, `port_hd`, `port_lights`, `port_looks`, `port_mask`, `port_maptext`, `port_mapmark`, `port_overlay`, `port_scene`, `port_teamcolor`, `port_view`, `port_camera`, `port_console`, `port_window`, `port_motion`, `port_storm` (blits) |
+| `loop.md` | the game loop, the clock and rest, frame pacing, the worker pool, the game's cores, the state hash, the per-frame measuring hooks, the large-game caches | `lang/gameloop.cpp`, `port_clock`, `port_workers`, `port_synchash`, `port_vision`, `port_perf`, `port_pools`, `port_unitrefs` |
+| `render.md` | from the game's screen to the display: SDL renderer and the GPU presenter (Vulkan by default), scenes, HD art, lights, effects, the console, the camera and view | `port_present`, `port_hwcursor`, `port_gpu*`, `port_draw`, `port_hd`, `port_glide`, `port_lights`, `port_looks`, `port_mask`, `port_maptext`, `port_mapmark`, `port_overlay`, `port_scene`, `port_teamcolor`, `port_view`, `port_camera`, `port_console`, `port_window`, `port_motion`, `port_storm` (blits) |
 | `data.md` | Storm's replacement, MPQ and CASC, formats, video, sound, maps (`.hxm`), worlds, mods, mod data and game modes, intros and cutscenes | `port_storm*` (not net, lan or the blits), `port_casc`, `port_remastered`, `port_install`, `port_install_window`, `port_smacker`, `port_video`, `port_webm`, `port_mp4`, `port_sysvideo*`, `port_subtitles`, `port_chatfilter`, `port_pklib`, `port_formats`, `port_dsound`, `port_hxm`, `port_map`, `port_mods`, `port_moddata`, `port_mode`, `port_modedecl`, `port_modemap`, `port_modcheck`, `port_typenames`, `port_iscript` |
 | `front-end.md` | Hyperion's menus: home, Settings, skirmish, campaign, replays, profiles, notes, the kit and themes | `port_front*` (not LAN), `port_frontkit`, `port_frontlobby`, `port_ui`, `port_clay`, `port_world`, `port_intro` |
-| `gameplay.md` | launching games, players and teams past 8, the AI boundary, handicaps, mutators, triggers, cutscenes, the trainer, hotkeys, raised limits; the game bodies the port provides | `port_launch`, `port_session`, `port_players`, `port_teams`, `port_score`, `port_ai`, `port_handicap`, `port_mutators`, `port_richbases`, `port_trigrun`, `port_eud`, `port_cutscene`, `port_trainer*`, `port_hotkeys`, `port_keys`, `port_veclen`, `port_pathstats`, `port_names` |
+| `gameplay.md` | launching games, players and teams past 8, the AI boundary, handicaps, mutators, triggers, cutscenes, the trainer, hotkeys, raised limits; the game bodies the port provides | `port_launch`, `port_session`, `port_players`, `port_teams`, `port_score`, `port_ai`, `port_handicap`, `port_mutators`, `port_richbases`, `port_trigrun`, `port_eud`, `port_cutscene`, `port_trainer*`, `port_controls`, `port_hotkeys`, `port_keys`, `port_pad`, `port_padview`, `port_touch*`, `port_ways`, `port_veclen`, `port_pathstats`, `port_names` |
 | `replays.md` | 1.17 and Hyperion replays, saves, snapshots, Replay TV, the rules revision, the replay harness in brief | `port_hxreplay`, `port_hxsave`, `port_record`, `port_replay`, `port_observe`, `port_snap*`, `port_tv`, `port_rules`, the save half of `port_formats` |
 | `lan.md` | the LAN room, relays and seats, the feed and watching, streamed seats, the browser build in the room, Storm's network layer | `port_lan*`, `port_stormlan`, `port_stormnet`, `port_front_lan*`, `port_qr`, `port_instance`, `web/` |
 | `tools.md` | the live channel, Debug Tools and the canvas, the benchmark, hxbench, profiling, crash reports, traces | `port_control`, `port_debugview`, `port_trace`, `port_crash`, `port_bench*`, `port_canvas`, `tools/hxbench.py`, `tools/hxlive*` |
 | `platform.md` | start-up and 1.17's data, the window and messages, input, paths, settings, JSON, logs and the shared helpers, Discord, the POSIX and browser stand-ins for Win32 | `port_standalone`, `port_winmsg`, `port_posix`, `port_paths`, `port_settings`, `port_json`, `port_log`, `port_discord`, `port_util.h`, `compat/` |
 | `build.md` | every build target, third-party code, generated files, test folders, the gates, versions and packages | `tools/build_*.py`, `tools/replaytest/`, `tools/package.py`, `hyperion/version.h` |
 | `lab.md` | the AI lab: its screen, the farm of worker processes, the wall, watching a farm's game | `port_front_lab`, `port_lab*`, `mods/lab/` |
-| `hud.md` | the HUD designs: their files and format, drawing them, input over them, their tooltips, Settings' HUD tab; Hyperion's selection of 255 units with its subgroups | `port_hud*`, `port_gpu_hud`, `port_front_hud`, `port_zip`, `port_selwide`, `h/selectlimits.h`, `engine/huds/` |
+| `hud.md` | the HUD designs: their files and format, drawing them, input over them, their tooltips, Settings' HUD tab; Hyperion's selection of 255 units with its subgroups | `port_hud*`, `port_low*`, `port_wiresheet`, `port_gpu_hud`, `port_gpu_low`, `port_front_hud`, `port_zip`, `port_selwide`, `h/selectlimits.h`, `engine/huds/` |
 | `addons.md` | the add-ons a player calls up over a game: none at present, and what the engine keeps for them | |
 | `design.md` | the design engine, `HyperionDesign.exe`: the engine as a developer's build for trying ideas live, the game in a window of any size with Dear ImGui panels round it, and Claude's control through the live channel; `Hyperion.exe` carries none of it | `src117/design/`, `tools/build_design_x64.py`, `tools/design.py` |
 
@@ -168,6 +170,7 @@ and what it gets wrong is named in `hyperion_mods.log` and left as 1.17 has it.
 | units, weapons, flingy, sprites, images, orders, techs, upgrades and their art | | `types.json`, `iscript.txt`, GRPs | `data.md`, `docs/mod-data.md` |
 | a world: its maps, menus and campaign | | `mod.json` | `data.md` |
 | how the computer players play | the AI boundary (`port_ai.h`) | | `gameplay.md` |
+| Hyperion AI, the computer that plays by commands | command seats (`h/hxseat.h`, `port/ai/port_hxai.h`) | | `gameplay.md` |
 | a program of its own in Hyperion's process | an x64 DLL named by `HYPERION_DLLS` | | `../hyperion-exe.md` |
 
 The looks and the layers are presentation: they change no game frame, and a replay plays the

@@ -52,6 +52,11 @@ void __fastcall usel_cancel_drag_evt(void);
 // captured.
 void __fastcall usel_draw_rect(void);
 
+// Hyperion: the group attack's box (port_groupattack.h), from a right button press on the map:
+// true when the press is held for the release, a drag then being a box and anything less the
+// right click it would have been.
+bool usel_attack_start(dlgevt_t *pEvent);
+
 // 0x4BBDD0. The replacement policy at the selection cap: with the array full,
 // overwrite the first slot whose occupant has a lower sprite draw priority than
 // the candidate, never displacing pTarget. `ret 8h`, two register parameters and
@@ -89,6 +94,8 @@ void __fastcall sub_4BCEB0(CUnit *pTarget, weapon_id_t bWeaponId, WORD *pwErrStr
 // has no other consumer, so EDX is a parameter, and __fastcall cannot pass a
 // second register argument without the first.
 void __fastcall usel_click_select(int nX, int nY);
+// Hyperion: a unit already found, alone or with all of its type on the screen.
+void UselSelectUnit(CUnit *pTarget, bool bAllOfType);
 
 // 0x4BC2D0. The band-select half. One register parameter: the address the caller
 // puts in ECX is &sgSelectRect exactly.

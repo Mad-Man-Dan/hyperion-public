@@ -69,6 +69,8 @@ std::string MatchJson(const Match &m, uint64_t qwNow)
                   ",\"mapName\":" + PortJsonQuote(m.mapName) + ",\"type\":" + PortJsonQuote(m.type) + ",\"key\":" + std::to_string(m.nKey) +
                   ",\"speed\":" + PortJsonQuote(m.speed) + ",\"speedN\":" + std::to_string(m.nSpeed) +
                   ",\"rules\":" + PortJsonQuote(m.bHyperion ? "hyperion" : "classic") +
+                  ",\"movement\":" + std::to_string(m.nMovement) +
+                  ",\"expansion\":" + Bool(m.bExpansion) +
                   ",\"mutators\":" + MutatorsJson(m.mut) +
                   ",\"mode\":" + PortJsonQuote(m.mode) + ",\"modeName\":" + PortJsonQuote(m.modeName) +
                   ",\"modeSettings\":" + PortJsonQuote(m.modeSettings) +
@@ -486,6 +488,10 @@ void Admin(Device &d, const std::string &t, const PortJson &j)
       m->nSpeed = static_cast<int>(j["speedN"].Num());
     if (j["rules"].kind == PortJson::STRING)
       m->bHyperion = j["rules"].Str() == "hyperion";
+    if (j["movement"].kind == PortJson::NUMBER)
+      m->nMovement = static_cast<int>(j["movement"].Num()) & 3;
+    if (j["expansion"].kind == PortJson::BOOL)
+      m->bExpansion = j["expansion"].b;
     if (j["mutators"].kind == PortJson::OBJECT)
       m->mut = MutatorsFromJson(j["mutators"]);
     // the game mode the match is played in, the host's (port_mode.h)

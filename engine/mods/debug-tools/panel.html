@@ -1087,8 +1087,8 @@ $("modpush").onclick = () => modPush(false);
 $("modpushtext").onclick = () => modPush(true);
 
 // Settings: the rows of one tab at a time, each sent as it changes.
-const TAB_NAMES = { game: "Game", graphics: "Graphics", sound: "Sound", interface: "Interface", hotkeys: "Hotkeys",
-                    access: "Accessibility", hyperion: "Data and mods" };
+const TAB_NAMES = { game: "Game", features: "Gameplay features", controls: "Controls", screen: "Screen", hud: "HUD",
+                    sound: "Sound", access: "Accessibility", menus: "Menus and language", system: "Files and system" };
 let settingRows = [];
 async function refreshSettings() {
   const a = await call("settings");
@@ -1111,7 +1111,7 @@ function showSettings() {
     const div = document.createElement("div");
     div.className = "value" + (s.live ? "" : " off");
     const label = document.createElement("label");
-    label.textContent = s.name;
+    label.textContent = s.label;
     const from = document.createElement("span");
     from.className = "from"; from.textContent = s.from + (s.applies !== "live" ? ", " + s.applies : "");
     label.appendChild(from);
